@@ -65,6 +65,10 @@ pub enum SessionError {
     MissingItem { id: String },
     /// A script action command has no session handler.
     UnsupportedCommand { command: String },
+    /// An AI script command failed.
+    Ai(String),
+    /// A combat script command or predicate failed.
+    Combat(String),
     /// A required file is missing.
     MissingFile { path: PathBuf },
     /// A choice operation was requested without an active menu or valid row.
@@ -102,6 +106,8 @@ impl fmt::Display for SessionError {
             Self::UnsupportedCommand { command } => {
                 write!(f, "unsupported script command '{command}'")
             }
+            Self::Ai(message) => write!(f, "AI error: {message}"),
+            Self::Combat(message) => write!(f, "combat error: {message}"),
             Self::MissingFile { path } => write!(f, "{}: file not found", path.display()),
             Self::Choice(message) => write!(f, "choice error: {message}"),
             Self::InvalidState(message) => write!(f, "invalid session state: {message}"),

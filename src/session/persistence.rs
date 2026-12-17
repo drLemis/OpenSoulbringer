@@ -454,6 +454,7 @@ impl GameSession {
         }
 
         // Reset per-level live state but keep script definitions and data.
+        self.reset_ai_combat_state()?;
         self.reset_entity_store_preserving_definitions()?;
         self.inventory.clear_characters();
         self.inventory.shops.clear();
@@ -552,6 +553,14 @@ impl GameSession {
         // World placements for the active map (entity-side script objects).
         self.spawn_visible_objects_for_active_map()?;
         self.sync_inventory_gold_to_entities();
+        self.sync_ai_from_entities();
+        if let Some(body) = self
+            .baseline_save
+            .as_ref()
+            .map(|save| save.ai.body().to_vec())
+        {
+            self.ai.set_save_passthrough(body);
+        }
         Ok(())
     }
 

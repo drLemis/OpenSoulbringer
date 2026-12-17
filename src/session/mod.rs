@@ -8,6 +8,7 @@
 //! See `docs/notes/session-implementation.md` for the ownership diagram,
 //! supported command/predicate table, loop rules, and save mapping.
 
+mod ai_combat;
 mod config;
 mod error;
 mod events;
@@ -21,6 +22,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest};
+use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
 use crate::dialogue::{
     Dialogue, ProfileRegistry, TextDictionary, VoicePartMap, load_stage1_dictionary,
@@ -40,9 +43,10 @@ pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 pub use snapshot::{
-    CharacterInventorySnapshot, EquipmentSnapshot, GameSnapshot, MapSummary, PendingWaitSnapshot,
-    SaveInfo, ScriptStateSnapshot, SessionCharacterRef, SessionInventorySnapshot, SessionObjectRef,
-    ShopSnapshot, SlotMetadataSnapshot,
+    AiActorLinkSnapshot, AiCombatBridgeSnapshot, CharacterInventorySnapshot, EquipmentSnapshot,
+    GameSnapshot, MapSummary, PendingWaitSnapshot, SaveInfo, ScriptStateSnapshot,
+    SessionCharacterRef, SessionInventorySnapshot, SessionObjectRef, ShopSnapshot,
+    SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
 
@@ -114,6 +118,13 @@ pub struct GameSession {
     tick: u64,
     rng: DeterministicRng,
     last_random: u64,
+    ai: AiEngine,
+    combat: CombatState,
+    combat_rng: MsVcRand,
+    ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
+    ai_attack_log: Vec<AiAttackRequest>,
+    pending_rewards: Vec<RewardHook>,
+    combat_event_log: Vec<CombatEvent>,
     baseline_save: Option<SaveData>,
     save_dat: SaveDat,
     last_teleport: LastTeleport,
@@ -149,6 +160,12 @@ impl GameSession {
         let dat_path = crate::save::save_dat_path(&config.data_root);
         let save_dat = SaveDat::read_or_default(&dat_path).unwrap_or_else(|_| SaveDat::empty());
         let rng = DeterministicRng::new(config.seed);
+        let seed = config.seed;
+        let ai = AiEngine::new(AiConfig {
+            seed,
+            ..AiConfig::default()
+        });
+        let combat_rng = MsVcRand::new(seed as u32);
         let mut session = Self {
             config,
             maps,
@@ -185,6 +202,13 @@ impl GameSession {
             tick: 0,
             rng,
             last_random: 0,
+            ai,
+            combat: CombatState::new(),
+            combat_rng,
+            ai_actor_for_character: BTreeMap::new(),
+            ai_attack_log: Vec::new(),
+            pending_rewards: Vec::new(),
+            combat_event_log: Vec::new(),
             baseline_save: None,
             save_dat,
             last_teleport: LastTeleport::new(0, ""),
@@ -462,11 +486,56 @@ impl GameSession {
         self.last_random
     }
 
+    /// AI engine access.
+    pub fn ai(&self) -> &AiEngine {
+        &self.ai
+    }
+
+    /// Mutable AI engine access for tests and external hooks.
+    pub fn ai_mut(&mut self) -> &mut AiEngine {
+        &mut self.ai
+    }
+
+    /// Combat state access.
+    pub fn combat(&self) -> &CombatState {
+        &self.combat
+    }
+
+    /// Mutable combat state access for tests and external hooks.
+    pub fn combat_mut(&mut self) -> &mut CombatState {
+        &mut self.combat
+    }
+
+    /// Current combat RNG state.
+    pub fn combat_rng_state(&self) -> u32 {
+        self.combat_rng.state()
+    }
+
+    /// Pending reward hooks drained from combat events.
+    pub fn pending_rewards(&self) -> &[RewardHook] {
+        &self.pending_rewards
+    }
+
+    /// Take pending reward hooks, leaving the list empty.
+    pub fn take_pending_rewards(&mut self) -> Vec<RewardHook> {
+        std::mem::take(&mut self.pending_rewards)
+    }
+
+    /// Recent combat events drained into the session event stream.
+    pub fn recent_combat_events(&self) -> &[CombatEvent] {
+        &self.combat_event_log
+    }
+
     /// Advance the session by one deterministic tick.
+    ///
+    /// Tick order: input/dialogue waits/choice state, AI update and attack
+    /// bridge, combat timers/events, entity tick, script VIG polling/message
+    /// dispatch, and event collection.
     pub fn tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.last_random = self.rng.next_u64();
         self.timers = TimerAtoms::for_tick(self.tick);
+        // 1. Input / dialogue waits / choice state.
         self.dialogue.tick();
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
             if *remaining > 0 {
@@ -478,13 +547,11 @@ impl GameSession {
         } else if self.wait_is_ready() {
             self.pending_wait = None;
         }
-        if self.config.script.enabled
-            && self.config.script.poll_vigs
-            && !self.script_paused
-            && self.pending_job.is_none()
-        {
-            self.poll_vigs();
-        }
+        // 2. AI engine update and attack-request bridge.
+        self.tick_ai_phase();
+        // 3. Combat timers, cooldowns, and event drain.
+        self.tick_combat_phase();
+        // 4. Entity tick (characters/objects/doors).
         let report = self.entities.tick();
         for transition in report.door_transitions {
             self.pending_events.push(SessionEvent::DoorTransition {
@@ -493,7 +560,16 @@ impl GameSession {
                 state: transition.state,
             });
         }
+        // 5. Script VIG polling and message dispatch.
+        if self.config.script.enabled
+            && self.config.script.poll_vigs
+            && !self.script_paused
+            && self.pending_job.is_none()
+        {
+            self.poll_vigs();
+        }
         self.consume_message_queue();
+        // 6. Collect events into the bounded event log.
         self.process_pending_events();
         self.tick
     }
@@ -533,9 +609,11 @@ impl GameSession {
         self.timers = TimerAtoms::default();
         self.world = Some(world);
         self.active_map = Some(level.clone());
+        self.reset_ai_combat_state()?;
         self.add_doors_from_level_text(&level)?;
         self.spawn_visible_objects_for_active_map()?;
         self.create_player_if_absent()?;
+        self.sync_ai_from_entities();
         if self.config.script.enabled
             && self.config.script.run_level_setup
             && !self.levels_setups_run.contains(&level.to_ascii_lowercase())
@@ -1252,14 +1330,16 @@ impl fmt::Display for GameSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "GameSnapshot(tick={}, map={:?}, entities={}/{}/{}, items={}, flags={})",
+            "GameSnapshot(tick={}, map={:?}, entities={}/{}/{}, items={}, flags={}, ai_actors={}, combat_slots={})",
             self.tick,
             self.map.as_ref().map(|map| map.map_id.as_str()),
             self.entities.characters.len(),
             self.entities.objects.len(),
             self.entities.doors.len(),
             self.inventory.item_pool.slots.len(),
-            self.flags.len()
+            self.flags.len(),
+            self.ai.actors.len(),
+            self.combat.actors.len()
         )
     }
 }

@@ -1,5 +1,6 @@
 //! Session-level events, script errors, and timing helpers.
 
+use crate::combat::CombatEvent;
 use crate::entity::EntityMessage;
 
 /// One recorded script execution failure.
@@ -36,6 +37,11 @@ pub enum SessionEvent {
     },
     /// An inventory operation completed (`Gold+`, `AwardOb`, `Stock`, ...).
     InventoryCommand { command: String, summary: String },
+    /// A combat event drained from `CombatState` (damage, death, attack,
+    /// reward, or cooldown transition).
+    Combat(CombatEvent),
+    /// A non-fatal simulation warning from an AI/combat bridge step.
+    Warning(String),
 }
 
 /// Global timer atoms computed for one simulation tick.

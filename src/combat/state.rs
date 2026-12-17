@@ -218,7 +218,7 @@ impl RewardHook {
 }
 
 /// Pending combat event for snapshots and session integration.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CombatEvent {
     AttackStarted {
         actor: CombatantId,

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::ai::{AiSnapshot, AttackRequest as AiAttackRequest};
+use crate::combat::{CombatEvent, CombatSnapshot, RewardHook};
 use crate::dialogue::DialogueView;
 use crate::entity::{CharacterId, EntityStoreSnapshot, ObjectId, PlacementKey, WorldPosition};
 use crate::inventory::{
@@ -184,6 +186,23 @@ pub struct SaveInfo {
     pub save_dat_slots: Vec<SlotMetadataSnapshot>,
 }
 
+/// Link between an entity character ID and its AI actor ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiActorLinkSnapshot {
+    pub character_id: u32,
+    pub actor_id: u32,
+}
+
+/// Bridge-specific AI/combat state not contained in the raw module snapshots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiCombatBridgeSnapshot {
+    pub actor_links: Vec<AiActorLinkSnapshot>,
+    pub combat_rng_state: u32,
+    pub recent_attack_requests: Vec<AiAttackRequest>,
+    pub pending_rewards: Vec<RewardHook>,
+    pub recent_combat_events: Vec<CombatEvent>,
+}
+
 /// Combined read-only snapshot of the entire session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameSnapshot {
@@ -192,6 +211,9 @@ pub struct GameSnapshot {
     pub inventory: SessionInventorySnapshot,
     pub dialogue: DialogueView,
     pub flags: BTreeMap<String, i16>,
+    pub ai: AiSnapshot,
+    pub combat: CombatSnapshot,
+    pub ai_combat: AiCombatBridgeSnapshot,
     pub tick: u64,
     pub rng_state: u64,
     pub last_random: u64,
@@ -222,6 +244,20 @@ impl GameSnapshot {
         copy.save.has_baseline = false;
         copy.entities.definitions.clear();
         copy.scripts.loaded_script_files.clear();
+        // Typed AI/combat runtime state is regenerated on load: timers, RNG,
+        // queues, attack slots, and bridge logs are transient.
+        copy.ai.clock = crate::ai::AiClock::default();
+        copy.ai.rng_state = 0;
+        copy.ai.queued_attack_requests.clear();
+        copy.ai.save_passthrough.clear();
+        copy.combat = CombatSnapshot {
+            actors: Vec::new(),
+            pending_events: Vec::new(),
+        };
+        copy.ai_combat.combat_rng_state = 0;
+        copy.ai_combat.recent_attack_requests.clear();
+        copy.ai_combat.pending_rewards.clear();
+        copy.ai_combat.recent_combat_events.clear();
         copy
     }
 }
@@ -302,6 +338,15 @@ pub(crate) fn build_game_snapshot(session: &GameSession) -> GameSnapshot {
         inventory,
         dialogue: session.dialogue.view(),
         flags,
+        ai: session.ai.snapshot(),
+        combat: session.combat.snapshot(),
+        ai_combat: AiCombatBridgeSnapshot {
+            actor_links: session.ai_actor_links_snapshot(),
+            combat_rng_state: session.combat_rng_snapshot_state(),
+            recent_attack_requests: session.ai_attack_log.clone(),
+            pending_rewards: session.pending_rewards.clone(),
+            recent_combat_events: session.combat_event_log.clone(),
+        },
         tick: session.tick,
         rng_state: session.rng.state(),
         last_random: session.last_random,

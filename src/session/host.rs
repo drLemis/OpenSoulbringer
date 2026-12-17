@@ -362,37 +362,21 @@ impl GameSession {
             let requested = atom.get(5..).unwrap_or("");
             return Ok(self.dialogue.language().eq_ignore_ascii_case(requested));
         }
-        if lower.starts_with("locked-") {
-            let name = atom.get("locked-".len()..).unwrap_or("");
-            return Ok(self
-                .entities
-                .find_character_by_name(name)
-                .map(|character| character.ai.locked)
-                .unwrap_or(false));
+        if lower.starts_with("damaged-")
+            || lower.starts_with("isdead-")
+            || lower.starts_with("incombat-")
+        {
+            return self
+                .combat_predicate(atom, variables)
+                .map_err(|error| VmError::at_line(0, error.to_string()));
         }
-        if lower.starts_with("canbehit-") {
-            let name = atom.get("canbehit-".len()..).unwrap_or("");
-            return Ok(self
-                .entities
-                .find_character_by_name(name)
-                .map(|character| character.ai.can_be_hit)
-                .unwrap_or(false));
-        }
-        if lower.starts_with("isfrozen-") {
-            let name = atom.get("isfrozen-".len()..).unwrap_or("");
-            return Ok(self
-                .entities
-                .find_character_by_name(name)
-                .map(|character| character.ai.frozen)
-                .unwrap_or(false));
-        }
-        if lower.starts_with("damaged-") {
-            let name = atom.get("damaged-".len()..).unwrap_or("");
-            return Ok(self
-                .entities
-                .find_character_by_name(name)
-                .map(|character| character.hp < character.max_hp)
-                .unwrap_or(false));
+        if lower.starts_with("locked-")
+            || lower.starts_with("canbehit-")
+            || lower.starts_with("isfrozen-")
+        {
+            return self
+                .ai_predicate(atom)
+                .map_err(|error| VmError::at_line(0, error.to_string()));
         }
         if lower.starts_with("afford-")
             || lower.starts_with("isequiped-")
@@ -552,17 +536,17 @@ impl GameSession {
         };
         self.pending_events.extend(events);
         let result = result?;
-        match result {
+        match &result {
             crate::entity::CommandResult::CharacterDefined { script_id, profile } => {
                 let _ = self
                     .dialogue
                     .profiles_mut()
-                    .register_character(&script_id, &profile);
+                    .register_character(script_id, profile);
             }
             crate::entity::CommandResult::CharacterPlaced { character_id, .. } => {
                 let name_and_profile = self
                     .entities
-                    .character(character_id)
+                    .character(*character_id)
                     .ok()
                     .map(|character| (character.script_id.clone(), character.profile.clone()));
                 if let Some((character_name, profile)) = name_and_profile {
@@ -576,10 +560,11 @@ impl GameSession {
                 }
             }
             crate::entity::CommandResult::CharacterRemoved { name, .. } => {
-                self.inventory.remove(&name);
+                self.inventory.remove(name);
             }
             _ => {}
         }
+        self.sync_ai_after_entity_result(&result);
         Ok(())
     }
 
@@ -589,6 +574,9 @@ impl GameSession {
         args: &[String],
     ) -> Result<ActionOutcome, SessionError> {
         let lower = name.to_ascii_lowercase();
+        if self.dispatch_ai_combat_action(&lower, args)? {
+            return Ok(ActionOutcome::Continue);
+        }
         match lower.as_str() {
             "wait" => {
                 if args.is_empty() || args.len() > 1 {
@@ -788,20 +776,6 @@ impl GameSession {
                 }
                 return Ok(ActionOutcome::Continue);
             }
-            "awardep" => {
-                if args.len() >= 2 {
-                    let amount = args[1].parse::<i64>().unwrap_or(0);
-                    if let Ok(character) = self.entities.character_by_name_mut(&args[0]) {
-                        if amount >= 0 {
-                            character.ep = character.ep.saturating_add(amount as u32);
-                        } else {
-                            character.ep =
-                                character.ep.saturating_sub(amount.unsigned_abs() as u32);
-                        }
-                    }
-                }
-                return Ok(ActionOutcome::Continue);
-            }
             "rememberep" => {
                 if let Some(name) = args.first() {
                     if let Some(character) = self.entities.find_character_by_name(name) {
@@ -825,6 +799,7 @@ impl GameSession {
                     if let Ok(character) = self.entities.character_by_name_mut(character_name) {
                         character.ai.frozen = lower == "freezec";
                     }
+                    self.sync_character_ai_flags(character_name);
                 }
             }
             let wait = match outcome {
