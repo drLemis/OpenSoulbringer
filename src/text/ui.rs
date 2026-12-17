@@ -77,7 +77,7 @@ impl MainMenuLayout {
                 Rect::from_min_max(240.83, 286.88, 398.33, 332.81),
                 Rect::from_min_max(240.83, 357.19, 398.33, 403.12),
             ],
-            copyright: Rect::new(220.0, 461.0, 410.0, 19.0),
+            copyright: Rect::new(220.0, 460.0, 420.0, 19.0),
             quit_prompt: Rect::new(220.0, 159.0, 200.0, 19.0),
             quit_yes: Rect::from_min_max(213.0, 232.0, 319.0, 284.0),
             quit_no: Rect::from_min_max(321.0, 248.0, 427.0, 284.0),

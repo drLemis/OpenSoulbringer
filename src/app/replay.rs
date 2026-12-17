@@ -617,6 +617,79 @@ struct ReplaySummary {
     save: Option<String>,
 }
 
+/// Replace path-valued command arguments with a stable placeholder so two
+/// replay runs into different staging directories write identical metadata.
+fn normalize_command_args<I>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    fn is_path_flag(arg: &str) -> bool {
+        matches!(
+            arg,
+            "--config"
+                | "--data-root"
+                | "--save-dir"
+                | "--checkpoint-dir"
+                | "--frames-dir"
+                | "--inputs"
+                | "--save"
+                | "--save-on-exit"
+        )
+    }
+
+    fn looks_like_path(arg: &str) -> bool {
+        arg.contains('/') || arg.contains('\\') || arg.contains(':')
+    }
+
+    let mut args = args.into_iter();
+    let mut result = Vec::new();
+    if let Some(program) = args.next() {
+        let name = Path::new(&program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or(program);
+        result.push(name);
+    }
+    let args: Vec<String> = args.collect();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some((flag, _value)) = arg.split_once('=') {
+            if is_path_flag(flag) {
+                result.push(format!("{flag}=<path>"));
+                index += 1;
+                continue;
+            }
+        }
+        if is_path_flag(arg) {
+            result.push(arg.clone());
+            if let Some(value) = args.get(index + 1) {
+                if value.starts_with('-') {
+                    index += 1;
+                    continue;
+                }
+                result.push("<path>".to_owned());
+                index += 2;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if looks_like_path(arg) {
+            result.push("<path>".to_owned());
+        } else {
+            result.push(arg.clone());
+        }
+        index += 1;
+    }
+    result
+}
+
+fn normalized_path_echo(path: &Option<PathBuf>) -> Option<String> {
+    path.as_ref().map(|_| "<path>".to_owned())
+}
+
 /// `meta.json` written beside replay checkpoints/frames.
 #[derive(Debug, Clone, Serialize)]
 struct ReplayMeta {
@@ -653,23 +726,23 @@ fn write_replay_meta(
         .save_on_exit
         .as_ref()
         .or(args.save.as_ref())
-        .map(|path| path.display().to_string());
+        .map(|_| "<path>".to_owned());
+    let mut snapshot = resolved.snapshot();
+    // Keep the stable config identity hash but drop the run-specific path.
+    snapshot.config_path = "<config>".to_owned();
     let meta = ReplayMeta {
         mode: "replay",
-        snapshot: resolved.snapshot(),
+        snapshot,
         seed,
         map: session.map().map(|world| world.entry().level.clone()),
         tick,
         dimensions: Dimensions { width, height },
-        commands: std::env::args().collect(),
+        commands: normalize_command_args(std::env::args()),
         replay: ReplaySummary {
             requested_ticks: args.ticks.unwrap_or(tick),
             checkpoint_ticks: checkpoints.to_vec(),
-            inputs: args.inputs.as_ref().map(|path| path.display().to_string()),
-            frames_dir: args
-                .frames_dir
-                .as_ref()
-                .map(|path| path.display().to_string()),
+            inputs: normalized_path_echo(&args.inputs),
+            frames_dir: normalized_path_echo(&args.frames_dir),
             save_on_exit: save.clone(),
             save,
         },

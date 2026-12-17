@@ -57,14 +57,20 @@ replay path lands.
 BASELINE 2026-12-17 (staged locally under captures/parity/main-menu):
 Original frame_0.png is the 640x480 client crop of
 captures/original/main-menu-windowed.png. Reimpl frame_0.png is the
-examples/text_demo.rs main_menu.png (640x480 RGBA). Gate result: FAIL,
+examples/text_demo.rs main_menu.png (640x480 RGBA). Initial gate result: FAIL,
 128,181 / 307,200 differing pixels = 41.7256% at tolerance 2, threshold 2%.
-Region breakdown: buttons column 47.6094%, left background 38.2839%, right
-background 41.2530%, copyright band 47.8802%, left medallion 52.1927%, right
-medallion 51.4635%. Text clusters: label glyphs differ in slant/stroke and
-color; copyright starts 16 px too far left. Open bugs P6-BUG-004 (menu
-text) and P6-BUG-005 (background/button art). P6-BUG-003 launcher/engine CLI
-acceptance was verified separately and is closed. Diff image:
+After the P6-BUG-004/005 partial fixes (pre-composed vertex-anchored RGB565
+tile background, stretched width+1/height+1 glyph quads, space advance fix,
+copyright rect (220,460,420,19)): FAIL, 107,616 / 307,200 = 35.0312%.
+Updated region breakdown: buttons column 42.1129%, button labels band
+28.1019%, left background 31.5156%, right background 33.4970%, top band
+29.8835%, bottom band 27.8187%, copyright band 31.4792%, copyright text crop
+36.4316%, left medallion 45.8229%, right medallion 45.3125%. Text ink boxes now
+match the original (`New Game` (282,92)-(356,103), copyright
+(274,463)-(639,477)); residual text colour variance and background
+texel-selection differences remain. Open bugs P6-BUG-004 (menu text) and
+P6-BUG-005 (background/button art). P6-BUG-003 launcher/engine CLI acceptance
+was verified separately and is closed. Diff image:
 captures/parity/main-menu/diff/frame_0.png.
 
 META: meta.json must record 640x480 dimensions, profile "default", and

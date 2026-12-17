@@ -37,8 +37,8 @@ Legend: `pending` = capture not staged or replay not available. `FAIL` = measure
 
 | Checkpoint | Part | Category | Original path and recipe | Reimpl command | Tick | Dimensions | Frame diff (threshold 2%, tolerance 2) | Gate result | Bug IDs / status |
 |---|---|---|---|---|---|---|---|---|---|
-| `main-menu` | P6.1 | menu | `captures/parity/main-menu/original/frame_0.png`: 640x480 crop `(8,31,648,511)` of `captures/original/main-menu-windowed.png` (656x519 window grab, windowed/soundless recipe) | `cargo run --example text_demo -- --data 'E:\SteamLibrary\steamapps\common\Soulbringer\data' --out captures/text`, then copy `captures/text/main_menu.png` to `captures/parity/main-menu/reimpl/frame_0.png` (interim example capture) | 0 | 640x480 RGB original, 640x480 RGBA reimpl | **41.7256%** (128,181 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/main-menu/diff/frame_0.png` | `P6-BUG-004` open (text), `P6-BUG-005` open (background/button art), `P6-BUG-003` verified (launch CLI) |
-| `eriv-arrival` | P6.3 | world | `captures/parity/eriv-arrival/original/frame_100.png`: copy of `captures/original/map-eriv.png`, 640x480 client crop after the `ER_JETTY` ferryman arrival dialogue. No original tick clock exists. Tick 100 is the alignment approximation. | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'`<br>`target\debug\opensoulbringer.exe replay --inputs parity/inputs/eriv-arrival.txt --load save-1 --checkpoint-dir <dir> --frames-dir <dir> --checkpoint-ticks 100 --parity --seed 0 --ticks 100` | 100 (approx.) | 640x480 RGB original, 640x480 RGBA reimpl | **88.8678%** (273,002 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/eriv-arrival/diff/frame_100.png` | `P6-BUG-001` open (world), `P6-BUG-006` open (HUD), `P6-BUG-002` fixed (capture exists and frames/checkpoint JSON are deterministic), `P6-BUG-007` open (meta path echo blocks harness determinism staging) |
+| `main-menu` | P6.1 | menu | `captures/parity/main-menu/original/frame_0.png`: 640x480 crop `(8,31,648,511)` of `captures/original/main-menu-windowed.png` (656x519 window grab, windowed/soundless recipe) | `cargo run --example text_demo -- --data 'E:\SteamLibrary\steamapps\common\Soulbringer\data' --out captures/text`, then copy `captures/text/main_menu.png` to `captures/parity/main-menu/reimpl/frame_0.png` (interim example capture) | 0 | 640x480 RGB original, 640x480 RGBA reimpl | **35.0312%** (107,616 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/main-menu/diff/frame_0.png` | `P6-BUG-004` open (text, improved), `P6-BUG-005` open (background/button art, improved), `P6-BUG-003` verified (launch CLI) |
+| `eriv-arrival` | P6.3 | world | `captures/parity/eriv-arrival/original/frame_100.png`: copy of `captures/original/map-eriv.png`, 640x480 client crop after the `ER_JETTY` ferryman arrival dialogue. No original tick clock exists. Tick 100 is the alignment approximation. | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'`<br>`target\debug\opensoulbringer.exe replay --inputs parity/inputs/eriv-arrival.txt --load save-1 --checkpoint-dir <dir> --frames-dir <dir> --checkpoint-ticks 100 --parity --seed 0 --ticks 100` | 100 (approx.) | 640x480 RGB original, 640x480 RGBA reimpl | **81.0137%** (248,874 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/eriv-arrival/diff/frame_100.png` | `P6-BUG-001` open (world), `P6-BUG-006` open (HUD), `P6-BUG-002` fixed, `P6-BUG-007` fixed (meta normalized; determinism passes) |
 | `tpalace-preview` | P6.3 | world | Pending. `captures/parity/tpalace-preview/original/frame_0.png` is intentionally missing. No original tpalace capture exists locally. | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'`<br>`target\debug\opensoulbringer.exe replay --inputs parity/inputs/tpalace-preview.txt --map tpalace --checkpoint-dir <dir> --frames-dir <dir> --checkpoint-ticks 0 --parity --seed 0 --ticks 0` (staged reimpl frame_0.png, checkpoint_0.json, meta.json) | 0 | 640x480 RGBA reimpl; original missing | Not measured; original missing | **FAIL** on missing original capture (not fabricated) | None. Full P6.3 world renderer required. Diagnostic preview `captures/world/tpalace.png` is not staged as parity. |
 | `hud-static` | P6.1 | hud | Pending original 640x480 gameplay HUD crop. | Pending replay. `captures/text/hud.png` is a mock only. | 60 | 640x480 target | Not measured | Pending (missing capture fails gate) | Replay capture pending P6.1 UI/replay events. |
 | `dialogue-ferryman` | P6.1 | dialogue | Pending first stable `ER_JETTY` ferryman dialogue crop. | Pending replay. `captures/text/dialogue.png` is a mock only. | 2 | 640x480 target | Not measured | Pending (missing capture fails gate) | Related `P6-BUG-002` (fixed for `eriv-arrival`, pending for this checkpoint). |
@@ -50,29 +50,30 @@ Legend: `pending` = capture not staged or replay not available. `FAIL` = measure
 
 ## Measured baseline details
 
-### `main-menu` (2026-12-17)
+### `main-menu` (2026-12-17, updated after P6-BUG-004/005 fixes)
 
-- **Pair:** `captures/parity/main-menu/original/frame_0.png` (640x480 RGB, client crop of the 656x519 window grab) against `captures/parity/main-menu/reimpl/frame_0.png` (640x480 RGBA, interim `examples/text_demo.rs` main-menu frame).
-- **Result:** 128,181 differing pixels of 307,200 = **41.7256%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). Diff image: `captures/parity/main-menu/diff/frame_0.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480).
-- **Region breakdown:**
+- **Pair:** `captures/parity/main-menu/original/frame_0.png` (640x480 RGB, client crop of the 656x519 window grab) against `captures/parity/main-menu/reimpl/frame_0.png` (640x480 RGBA, `examples/text_demo.rs` main-menu frame with the pre-composed RGB565 background and stretched glyph path).
+- **Result:** 107,616 differing pixels of 307,200 = **35.0312%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). Previous baseline was 41.7256% (128,181 / 307,200), so the fixes removed 20,565 differing pixels (-6.6944 percentage points). Diff image: `captures/parity/main-menu/diff/frame_0.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480).
+- **Region breakdown (updated):**
 
 | Region | Rect | Differing / total | % of region | % of frame |
 |---|---|---:|---:|---:|
-| Full frame | `(0,0)-(640,480)` | 128,181 / 307,200 | 41.7256% | 41.7256% |
-| Buttons column | `(160,55)-(500,430)` | 60,702 / 127,500 | 47.6094% | 19.7598% |
-| Button labels band | `(255,65)-(405,425)` | 18,779 / 54,000 | 34.7759% | 6.1130% |
-| Left background | `(0,0)-(160,480)` | 29,402 / 76,800 | 38.2839% | 9.5710% |
-| Right background | `(500,0)-(640,480)` | 27,722 / 67,200 | 41.2530% | 9.0241% |
-| Top band | `(0,0)-(640,55)` | 12,141 / 35,200 | 34.4915% | 3.9521% |
-| Bottom band | `(0,430)-(640,480)` | 13,159 / 32,000 | 41.1219% | 4.2835% |
-| Copyright band | `(0,450)-(640,480)` | 9,193 / 19,200 | 47.8802% | 2.9925% |
-| Copyright text crop | `(240,455)-(620,480)` | 5,762 / 9,500 | 60.65% | 1.8757% |
-| Left medallion | `(0,180)-(160,300)` | 10,021 / 19,200 | 52.1927% | 3.2620% |
-| Right medallion | `(480,180)-(640,300)` | 9,881 / 19,200 | 51.4635% | 3.2165% |
+| Full frame | `(0,0)-(640,480)` | 107,616 / 307,200 | 35.0312% | 35.0312% |
+| Buttons column | `(160,55)-(500,430)` | 53,694 / 127,500 | 42.1129% | 17.4785% |
+| Button labels band | `(255,65)-(405,425)` | 15,175 / 54,000 | 28.1019% | 4.9398% |
+| Left background | `(0,0)-(160,480)` | 24,204 / 76,800 | 31.5156% | 7.8789% |
+| Right background | `(500,0)-(640,480)` | 22,510 / 67,200 | 33.4970% | 7.3275% |
+| Top band | `(0,0)-(640,55)` | 10,519 / 35,200 | 29.8835% | 3.4242% |
+| Bottom band | `(0,430)-(640,480)` | 8,902 / 32,000 | 27.8187% | 2.8978% |
+| Copyright band | `(0,450)-(640,480)` | 6,044 / 19,200 | 31.4792% | 1.9674% |
+| Copyright text crop | `(240,455)-(620,480)` | 3,461 / 9,500 | 36.4316% | 1.1266% |
+| Left medallion | `(0,180)-(160,300)` | 8,798 / 19,200 | 45.8229% | 2.8639% |
+| Right medallion | `(480,180)-(640,300)` | 8,700 / 19,200 | 45.3125% | 2.8320% |
 
-- **Tolerance detail:** 49.8470% of pixels are exact-equal, 58.2744% differ by channel delta <= 2, 18.3268% differ by delta 3-16, 9.1465% differ by delta 17-64, and 12.4544% differ by delta > 64.
-- **Where mismatches concentrate:** Background tiles, gold borders, medallions, and button frame art differ along arc and frame edges, with both small gradient color deltas and strong edge deltas (`P6-BUG-005`). An integer shift search over `dx,dy` in `-6..6` lowers the frame diff only to 37.2578% at `(1,1)`, so the art mismatch is not one global pixel shift. Menu labels sit at the same horizontal/vertical extents (±1 px), but original glyphs look slanted and gold with denser strokes. The reimplementation glyphs are upright, thinner, and brighter yellow-green. Measured in the `New Game` crop `(252,80)-(388,118)`: original yellow-mask pixels = 265, mean RGB `[191.3, 177.4, 34.2]`; reimplementation = 192 pixels, mean RGB `[190.9, 182.6, 40.0]`. The copyright line starts 16 px too far left in the reimplementation: original text bbox `(274,463)-(599,477)` with 1,182 pixels, reimplementation bbox `(258,465)-(599,478)` with 827 pixels (`P6-BUG-004`).
-- **Scope note:** The reimplementation frame is an interim `text_demo` example, not a launcher or replay capture. Menu-mode replay capture is pending.
+- **Tolerance detail:** 64.9688% of pixels are exact-equal, 22.3359% differ by channel delta 3-16, 10.1449% differ by delta 17-64, and 3.0153% differ by delta >64.
+- **What changed:** (1) Main-menu tile background is pre-composed on the CPU from the six `.b16` pages using the measured vertex-anchored nearest texel mapping (`floor(local_x * 1.1972)`, `floor(local_y * 1.0625)` inside fractional 213.33 x 240 cells) and RGB565 green expansion, replacing the renderer's fractional-center nearest quads (`P6-BUG-005` partial). (2) Main-menu glyphs now cover `width+1` by `height+1` pixels with first/last texel-centre alignment and RGB565-rounded palette colours; material-0 spaces advance without the `+1` step; the copyright rect is `(220,460,420,19)` right-aligned to x=640. Label and copyright ink boxes now match the original (`New Game` `(282,92)-(356,103)`, copyright `(274,463)-(639,477)`) (`P6-BUG-004` partial).
+- **Where mismatches remain:** Background edges still differ where the original D3D7 rasterizer selects a neighboring 5-bit texel at slightly different positions; an affine nearest model matches 77.6% of pixels exactly and 97.9% within +/-2 5-bit levels, and per-cell/per-row affine fitting does not remove the residual (`P6-BUG-005` open). Text still differs in per-pixel bright/antialiased colour levels: the original 16-bit capture shows both `rgb(239,235,41)` and `rgb(247,235,41)` variants while the flat-colour glyph path emits one colour (`P6-BUG-004` open).
+- **Scope note:** The reimplementation frame is still an interim `text_demo` example, not a launcher or replay capture. Menu-mode replay capture is pending.
 
 ### `eriv-arrival` (2026-12-17)
 
@@ -88,9 +89,9 @@ target\debug\opensoulbringer.exe replay `
   --checkpoint-ticks 100 --parity --seed 0 --ticks 100
 ```
 
-- **Determinism:** Two independent runs into separate temp directories wrote byte-identical `frame_100.png` (SHA-256 `442a49531da51bffa282aab3752ac4bfec966529d137bea1cfb7fd40bd035de0`) and `checkpoint_100.json` (SHA-256 `7791de4e6ca5d07b35147ae5c5d54ba89880af79cc370071b35a1642e1297114`). `meta.json` hashes differed (`d3435ec5...` vs `05871cc8...`) only because `commands` and `replay.frames_dir` echo the per-run staging path. The harness `--run-replay --verify-determinism` check therefore rejected the replay as nondeterministic on `meta.json` and promoted nothing. This is recorded as `P6-BUG-007`. Staging was done manually after the frame and checkpoint JSON determinism check.
-- **Result:** 273,002 differing pixels of 307,200 = **88.8678%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). Diff image: `captures/parity/eriv-arrival/diff/frame_100.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480).
-- **Region breakdown:**
+- **Determinism:** Replay `meta.json` no longer echoes per-run staging paths (`P6-BUG-007` fixed in `src/app/replay.rs`). Path-valued flags and arguments are normalized to `<path>`, `replay.inputs`/`replay.frames_dir`/`replay.save`/`replay.save_on_exit` become `<path>`, `snapshot.config_path` becomes `<config>`, and `snapshot.config_sha256` plus the effective settings are preserved. `python tools/parity_run.py --parity-dir captures/parity --only eriv-arrival --run-replay --verify-determinism --write-diff --json --replay-cmd "target\debug\opensoulbringer.exe replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"` ran two replays in separate staging directories with `replay.runs = 2`, `replay.deterministic = true`, and no meta determinism error. `tests/replay_cli.rs` also asserts byte-identical `meta.json` across two staging directories.
+- **Result (restaged 2026-12-17 with the current tree):** 248,874 differing pixels of 307,200 = **81.0137%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). The earlier staged capture measured 88.8678%; the current tree includes concurrent world/HUD changes. Diff image: `captures/parity/eriv-arrival/diff/frame_100.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480). Region table below is from the earlier baseline and is pending refresh by the world/HUD owners.
+- **Region breakdown (earlier baseline, 88.8678%):**
 
 | Region | Rect | Differing / total | % of region | % of frame |
 |---|---|---:|---:|---:|
@@ -192,13 +193,13 @@ Result: exit 1. `replay.runs = 2`, `replay.deterministic = false`, error: `nonde
 
 | ID | Severity | Status | Checkpoint | Owner | Summary |
 |---|---|---|---|---|---|
-| `P6-BUG-001` | blocker (gate failure) | open | `eriv-arrival` | P6.3 | `eriv` arrival frame differs 88.8678% (273,002 / 307,200). World viewport 96.9510% of region. |
+| `P6-BUG-001` | blocker (gate failure) | open | `eriv-arrival` | P6.3 | `eriv` arrival frame differs (88.8678% baseline; current restaged tree 81.0137%). World/HUD owners updating. |
 | `P6-BUG-002` | blocker | fixed | `eriv-arrival`, `dialogue-ferryman` | P6.8, P6.1 | Replay capture and deterministic frame/checkpoint JSON staged for `eriv-arrival`. `dialogue-ferryman` original still pending. |
 | `P6-BUG-003` | blocker | verified | `main-menu` | P5.1, P6.7 | Launcher prints engine command and engine accepts `--config/--data-root/--profile` (exit 0). |
-| `P6-BUG-004` | blocker (gate failure) | open | `main-menu` | P6.1 | Menu label and copyright font/glyph/color/placement mismatch. Copyright starts 16 px left. |
-| `P6-BUG-005` | blocker (gate failure) | open | `main-menu` | P6.3, P6.1 | Background tiles, borders, medallions, and button art differ. Best integer shift still 37.2578%. |
-| `P6-BUG-006` | blocker (gate failure) | open | `eriv-arrival` | P6.1 | HUD right action panel differs 59.0705% of region and bottom bar differs 75.3750% of region. |
-| `P6-BUG-007` | blocker (spec break) | open | `eriv-arrival` | P6.8, P5.1 | Replay `meta.json` echoes staging paths, so `--run-replay --verify-determinism` rejects a deterministic replay on `meta.json`. |
+| `P6-BUG-004` | blocker (gate failure) | open | `main-menu` | P6.1 | Menu label/copyright geometry, space advance, RGB565 colour, and right-edge alignment improved; main-menu frame 41.7256% -> 35.0312%. Per-pixel text colour variance remains. |
+| `P6-BUG-005` | blocker (gate failure) | open | `main-menu` | P6.3, P6.1 | Pre-composed vertex-anchored RGB565 tile background; main-menu frame 41.7256% -> 35.0312%. Residual edge texel-selection differences remain. |
+| `P6-BUG-006` | blocker (gate failure) | open | `eriv-arrival` | P6.1 | HUD right action panel and bottom bar mismatch; current restaged frame 81.0137%. |
+| `P6-BUG-007` | blocker (spec break) | fixed | `eriv-arrival` | P6.8, P5.1 | Replay `meta.json` path echoes normalized to `<path>`/`<config>`; two-run harness determinism passes (`deterministic = true`). |
 
 ## Pending work and next actions
 
@@ -211,3 +212,9 @@ Result: exit 1. `replay.runs = 2`, `replay.deterministic = false`, error: `nonde
 7. Run `python tools/parity_run.py --run-replay --verify-determinism --threshold 2 --tolerance 2 --write-diff --json --report-out captures/parity/report.json` at each part boundary. Missing captures and nondeterministic replays fail.
 8. Triage and close open blocking bugs in owning parts. Rerun each bug's checkpoint and blast radius before moving a bug to `verified`. Aim for the stage-exit set of at least 10 passing checkpoints.
 9. Run the manual checks: launcher flow to window and main menu, full main path, every menu, combat, transitions, dialogue, audio, cutscene, save, exit, and reload. Record results here and complete the release checklist.
+
+## Update 2026-12-17: main-menu partial parity and replay meta determinism
+
+- `main-menu` restaged and re-measured: **35.0312%** (107,616 / 307,200), down from 41.7256% (128,181 / 307,200). `python tools/parity_run.py --parity-dir captures/parity --only main-menu --write-diff --json` passes metadata validation and fails only on the frame diff. Diff image refreshed at `captures/parity/main-menu/diff/frame_0.png`. Bugs `P6-BUG-004` and `P6-BUG-005` remain open with updated evidence.
+- `P6-BUG-007` fixed: replay metadata path echoes are normalized to `<path>`/`<config>` in `src/app/replay.rs`. `python tools/parity_run.py --parity-dir captures/parity --only eriv-arrival --run-replay --verify-determinism --write-diff --json --replay-cmd "target\debug\opensoulbringer.exe replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"` reported `replay.runs = 2`, `replay.deterministic = true`, and staged the replay outputs. The restaged `eriv-arrival` frame measured 81.0137% (248,874 / 307,200) on the current working tree; its frame failure stays with `P6-BUG-001` and `P6-BUG-006`.
+- Tests verified: `cargo test --test text` 16 passed; `cargo test --test text_real_data -- --ignored` 2 passed; `cargo test --test replay_cli` 5 passed; `cargo test --test qol_parity` 2 passed; `python tools/test_frame_diff.py` 20 tests passed.

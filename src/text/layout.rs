@@ -289,6 +289,12 @@ fn advance_for(
     } else {
         1.0
     };
+    // Non-textured space records (material 0) advance by their width without
+    // the +1 inter-glyph step; this matches the measured main-menu label and
+    // copyright spans in the original 640x480 captures.
+    if resolved.record.is_some_and(|record| record.material == 0) {
+        return width + spacing;
+    }
     width + spacing + step
 }
 

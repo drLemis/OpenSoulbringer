@@ -156,6 +156,8 @@ fn replay_synthetic_deterministic_checkpoints_frames_and_save_reload() {
         out_b.to_str().unwrap(),
         "--inputs",
         inputs.to_str().unwrap(),
+        "--save-on-exit",
+        save_dir.to_str().unwrap(),
         "--quiet",
     ];
     let output_b = run_replay(&fixture, &args_b);
@@ -220,6 +222,24 @@ fn replay_synthetic_deterministic_checkpoints_frames_and_save_reload() {
             .as_array()
             .is_some_and(Vec::is_empty)
     );
+    let meta_bytes_a = fs::read(out_a.join("meta.json")).expect("read meta A");
+    let meta_bytes_b = fs::read(out_b.join("meta.json")).expect("read meta B");
+    assert_eq!(
+        meta_bytes_a, meta_bytes_b,
+        "meta.json must be byte-identical across staging directories"
+    );
+    let meta_text = String::from_utf8(meta_bytes_a).expect("meta utf8");
+    assert!(
+        !meta_text.contains(out_a.to_str().unwrap()),
+        "meta.json must not echo staging path: {meta_text}"
+    );
+    assert!(
+        !meta_text.contains(out_b.to_str().unwrap()),
+        "meta.json must not echo staging path: {meta_text}"
+    );
+    assert_eq!(meta["replay"]["frames_dir"], "<path>");
+    assert_eq!(meta["replay"]["inputs"], "<path>");
+    assert_eq!(meta["replay"]["save_on_exit"], "<path>");
 
     for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
         assert!(

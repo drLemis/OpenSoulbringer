@@ -514,3 +514,75 @@ Real-data test coverage in `tests/text_real_data.rs`:
 - `TextUiAssets` is not connected to `GameSession`, input, or the windowed loop.
   Integration belongs to the Phase 5 game-loop work.
 - Glyph drawing emits one quad per glyph. Batched glyph drawing is deferred.
+
+## Phase 6 main-menu parity fixes (2026-12-17)
+
+The baseline `main-menu` comparison at tolerance 2 / threshold 2% fell from
+**41.7256%** (128,181 / 307,200) to **35.0312%** (107,616 / 307,200). It stays
+above the gate; the residual is documented below and in `docs/BUGS.md`
+(`P6-BUG-004`, `P6-BUG-005`).
+
+Changes:
+
+- `src/text/render.rs`: `TextUiAssets` now loads a pre-composed 640 x 480
+  `main_menu_background` texture when all six `fetlu/fetmu/fetru/feblu/febmu/febru`
+  `.b16` pages are present. It samples each source page with the measured
+  vertex-anchored nearest mapping (`floor(local_x * 1.1972)` and
+  `floor(local_y * 1.0625)` inside the fractional 213.33 x 240 cells), maps
+  transparent `A1R5G5B5` texels to opaque black, expands 5-bit red/blue by bit
+  replication, and expands green through 6-bit RGB565 bit replication
+  (`g6 = (g5 << 1) | (g5 >> 4)`). `draw_main_menu_tiles` draws this single
+  texture; synthetic fixtures without the six pages still use the old six-quad
+  or placeholder path. `release` releases the extra texture.
+- `src/text/render.rs`: main-menu labels and the copyright line now use
+  `draw_menu_glyphs`. Each glyph covers `(width + 1) x (height + 1)` pixels
+  (first/last source texel centres aligned), matching the original D3D7
+  rasterized glyph quads, and palette colours pass through RGB565 rounding
+  (`r5 = (r + 4) >> 3`, `g6 = (g + 2) >> 2`, `b5 = (b + 4) >> 3`) before
+  bit-replication expansion. Main-menu glyph tops sit one pixel higher than
+  the earlier layout.
+- `src/text/layout.rs`: material-0 space glyphs advance by `width + spacing`
+  without the `+1` inter-glyph step. This makes the measured "New Game"
+  span 75 px and the copyright span 366 px, matching the original capture.
+- `src/text/ui.rs`: `MainMenuLayout::copyright` is now
+  `(220, 460, 420, 19)`, so the right-aligned line starts at x=274 and reaches
+  the x=639 right edge like the original. The reimplementation copyright ink
+  box is `(274,463)-(639,477)` in both frames.
+- `src/app/replay.rs`: replay `meta.json` no longer echoes staging paths.
+  `commands` keeps flags and non-path values but replaces path-valued flags
+  (`--config`, `--data-root`, `--save-dir`, `--checkpoint-dir`, `--frames-dir`,
+  `--inputs`, `--save`, `--save-on-exit`) and path-looking arguments with
+  `<path>`; the program argument is reduced to its file name. `replay.inputs`,
+  `replay.frames_dir`, `replay.save`, and `replay.save_on_exit` become
+  `<path>` when present, and `snapshot.config_path` becomes `<config>` while
+  `config_sha256` and the effective settings stay intact.
+
+Remaining main-menu mismatches (evidence from the 640 x 480 client crop):
+
+- Background tiles: per-channel texel selection still differs by roughly one
+  5-bit level around edges (`P6-BUG-005`). Neighbouring texel colours within
+  a 5 x 5 window explain 97.9% of reflected pixels to +/-2 levels, which
+  indicates the original D3D7 rasterizer selects some adjacent texels
+  differently from the measured affine floor mapping; a general per-row or
+  per-cell affine mapping does not remove this residual. The original capture
+  also passes through a 16-bit RGB565 output surface, whereas the engine's
+  headless renderer is RGBA8; the background texture pre-composition emulates
+  the measured RGB565 green expansion.
+- Main-menu labels: the stretched glyph geometry and dominant bright-yellow
+  colour (`rgb(239,235,41)`) now match, but the original 16-bit capture also
+  shows a second bright level (`rgb(247,235,41)`) and anti-aliased edge
+  colours that vary per pixel; the flat-colour glyph path does not reproduce
+  that per-pixel variation (`P6-BUG-004`). The reimplementation label ink box
+  matches `(282,92)-(356,103)`.
+
+Totals for the updated main-menu frame: exact pixels 64.9688%, differing
+22.3359% by delta 3-16, 10.1449% by delta 17-64, and 3.0153% by delta >64.
+Region diffs: buttons column 42.1129%, labels band 28.1019%, left background
+31.5156%, right background 33.4970%, top band 29.8835%, bottom band 27.8187%,
+copyright band 31.4792%, left medallion 45.8229%, right medallion 45.3125%.
+
+Tests updated: `tests/text.rs` (space advance 4 px, copyright rect geometry,
+synthetic assets have no pre-composed background), `tests/text_real_data.rs`
+(17 textures while assets live: 4 atlas + 12 UI pages + pre-composed menu
+background), and `tests/replay_cli.rs` (two runs with different staging
+directories must write byte-identical `meta.json` with no staging paths).

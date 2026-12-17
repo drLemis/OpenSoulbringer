@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::config::SubtitleContrast;
+use crate::data::b16::RawPage;
 use crate::dialogue::DialogueHistoryEntry;
 use crate::renderer::{Color, Quad, Rect, Renderer, TextureId, UvRect};
 
@@ -17,8 +18,21 @@ use super::TextError;
 use super::fnt::{FontRole, FontSet};
 use super::layout::{TextAlign, TextStyle, draw_layout, layout_text, measure_text};
 use super::localize::Localizer;
-use super::page::{FontAtlas, GlyphPages, find_file_case_insensitive};
+use super::page::{FontAtlas, GlyphPages, QUAD_PIXEL_BIAS, find_file_case_insensitive};
 use super::ui::{HudFill, HudTile, MainMenuState, UI_LAYOUT};
+
+/// Width of the pre-composed main-menu background texture.
+pub const MAIN_MENU_BACKGROUND_WIDTH: u32 = 640;
+/// Height of the pre-composed main-menu background texture.
+pub const MAIN_MENU_BACKGROUND_HEIGHT: u32 = 480;
+/// Fractional canvas boundaries of the three tile columns.
+const MENU_COLUMN_LEFT: [f32; 3] = [0.0, 640.0 / 3.0, 1280.0 / 3.0];
+/// Canvas boundaries of the two tile rows.
+const MENU_ROW_TOP: [f32; 2] = [0.0, 240.0];
+/// Measured source texels per destination pixel for the six menu tiles.
+const MENU_TILE_SCALE_X: f32 = 1.1972;
+/// Measured vertical source texels per destination pixel for the menu tiles.
+const MENU_TILE_SCALE_Y: f32 = 1.0625;
 
 /// Font-page and optional UI page materials for the main-menu tiles.
 pub const MENU_TILE_PAGES: [(u32, &str); 6] = [
@@ -73,6 +87,10 @@ pub struct TextUiAssets {
     pub pages: GlyphPages,
     /// Optional `.b16` UI page textures keyed by material slot.
     pub textures: BTreeMap<u32, TextureId>,
+    /// Pre-composed 640 x 480 main-menu background when the six menu tiles
+    /// are present. It emulates the original 16-bit RGB565 output and
+    /// vertex-anchored texel mapping of the full-screen tile quads.
+    pub main_menu_background: Option<TextureId>,
     /// Localized strings from optional `e_panel.uni` and `Stage1.uni`.
     pub localizer: Localizer,
 }
@@ -85,6 +103,7 @@ impl TextUiAssets {
         let fonts = FontSet::load_dir(data_dir)?;
         let pages = GlyphPages::load(data_dir)?;
         let localizer = load_optional_localizer(data_dir)?;
+        let background = compose_main_menu_background(data_dir)?;
         let atlas = FontAtlas::upload(renderer, &pages)?;
         let mut textures = BTreeMap::new();
         let entries = MENU_TILE_PAGES.iter().chain(HUD_PAGES.iter());
@@ -103,11 +122,29 @@ impl TextUiAssets {
                 }
             }
         }
+        let main_menu_background = match background {
+            Some(rgba) => match renderer.create_texture_rgba(
+                MAIN_MENU_BACKGROUND_WIDTH,
+                MAIN_MENU_BACKGROUND_HEIGHT,
+                &rgba,
+            ) {
+                Ok(texture) => Some(texture),
+                Err(err) => {
+                    for texture in textures.values().copied() {
+                        let _ = renderer.release_texture(texture);
+                    }
+                    atlas.release(renderer);
+                    return Err(renderer_error(err));
+                }
+            },
+            None => None,
+        };
         Ok(Self {
             fonts,
             atlas,
             pages,
             textures,
+            main_menu_background,
             localizer,
         })
     }
@@ -125,9 +162,15 @@ impl TextUiAssets {
     /// Release all GPU textures owned by these assets.
     pub fn release(self, renderer: &mut Renderer) {
         let TextUiAssets {
-            atlas, textures, ..
+            atlas,
+            textures,
+            main_menu_background,
+            ..
         } = self;
         atlas.release(renderer);
+        if let Some(texture) = main_menu_background {
+            let _ = renderer.release_texture(texture);
+        }
         for texture in textures.values().copied() {
             let _ = renderer.release_texture(texture);
         }
@@ -181,6 +224,59 @@ fn load_optional_b16(
         .create_texture_b16_page(&bytes)
         .map(Some)
         .map_err(|err| TextError::Renderer(err.to_string()))
+}
+
+/// Compose the 640 x 480 main-menu tile background with the measured
+/// vertex-anchored nearest sampling of the original screen-space tile quads
+/// and RGB565 green-channel quantization. Returns `None` when any of the six
+/// tile pages is absent so synthetic fixtures keep their placeholder path.
+fn compose_main_menu_background(data_dir: &Path) -> Result<Option<Vec<u8>>, TextError> {
+    let mut pages = Vec::with_capacity(MENU_TILE_PAGES.len());
+    for &(_material, file_name) in &MENU_TILE_PAGES {
+        let path = match find_file_case_insensitive(data_dir, file_name) {
+            Ok(path) => path,
+            Err(_) => return Ok(None),
+        };
+        let bytes =
+            fs::read(&path).map_err(|err| TextError::io(&path, format!("read failed: {err}")))?;
+        let page = RawPage::from_bytes(&bytes)
+            .map_err(|message| TextError::MalformedPage(format!("{file_name}: {message}")))?;
+        pages.push(page);
+    }
+    let mut rgba =
+        vec![0u8; (MAIN_MENU_BACKGROUND_WIDTH * MAIN_MENU_BACKGROUND_HEIGHT * 4) as usize];
+    for y in 0..MAIN_MENU_BACKGROUND_HEIGHT {
+        let row = usize::from((y as f32) >= MENU_ROW_TOP[1]);
+        let ly = y as f32 - MENU_ROW_TOP[row];
+        let v = ((ly * MENU_TILE_SCALE_Y).floor() as i32).clamp(0, 255) as usize;
+        for x in 0..MAIN_MENU_BACKGROUND_WIDTH {
+            let xf = x as f32;
+            let col = if xf < MENU_COLUMN_LEFT[1] {
+                0
+            } else if xf < MENU_COLUMN_LEFT[2] {
+                1
+            } else {
+                2
+            };
+            let lx = xf - MENU_COLUMN_LEFT[col];
+            let u = ((lx * MENU_TILE_SCALE_X).floor() as i32).clamp(0, 255) as usize;
+            let pixel = pages[row * 3 + col].pixels[v * 256 + u];
+            let offset = ((y * MAIN_MENU_BACKGROUND_WIDTH + x) * 4) as usize;
+            if pixel.alpha_bit() == 0 {
+                rgba[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]);
+                continue;
+            }
+            let r5 = pixel.r5();
+            let g5 = pixel.g5();
+            let b5 = pixel.b5();
+            let g6 = ((g5 << 1) | (g5 >> 4)).min(63);
+            rgba[offset] = (r5 << 3) | (r5 >> 2);
+            rgba[offset + 1] = (g6 << 2) | (g6 >> 4);
+            rgba[offset + 2] = (b5 << 3) | (b5 >> 2);
+            rgba[offset + 3] = 255;
+        }
+    }
+    Ok(Some(rgba))
 }
 
 fn renderer_error(err: crate::renderer::RendererError) -> TextError {
@@ -285,6 +381,11 @@ fn draw_centered_role_text(
 
 /// Draw the six main-menu background tiles into their 213.33 x 240 cells.
 fn draw_main_menu_tiles(renderer: &mut Renderer, assets: &TextUiAssets) -> Result<(), TextError> {
+    if let Some(texture) = assets.main_menu_background {
+        let quad = Quad::textured(texture, Rect::new(0.0, 0.0, 640.0, 480.0)).with_uv(UvRect::FULL);
+        renderer.draw_ui_quad(&quad).map_err(renderer_error)?;
+        return Ok(());
+    }
     renderer
         .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgb(8, 8, 12))
         .map_err(renderer_error)?;
@@ -305,6 +406,84 @@ fn draw_main_menu_tiles(renderer: &mut Renderer, assets: &TextUiAssets) -> Resul
     Ok(())
 }
 
+/// Convert one palette texel to the original 16-bit RGB565 output colour
+/// expanded to 8-bit with bit replication.
+fn menu_glyph_color(palette: &super::page::Palette, index: u8) -> Color {
+    let [r, g, b] = palette.rgb(index);
+    let r5 = ((r as u16 + 4) >> 3).min(31) as u8;
+    let g6 = ((g as u16 + 2) >> 2).min(63) as u8;
+    let b5 = ((b as u16 + 4) >> 3).min(31) as u8;
+    Color::rgb(
+        (r5 << 3) | (r5 >> 2),
+        (g6 << 2) | (g6 >> 4),
+        (b5 << 3) | (b5 >> 2),
+    )
+}
+
+/// Draw a laid-out main-menu glyph run the way the original 16-bit path
+/// rasterizes glyph quads: each glyph covers `width + 1` by `height + 1`
+/// destination pixels with first/last source texel centres aligned, and
+/// palette colours pass through RGB565 quantization.
+fn draw_menu_glyphs(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    font: &super::fnt::Font,
+    layout: &super::layout::TextLayout,
+) -> Result<(), TextError> {
+    let palette = assets.pages.palette();
+    for glyph in &layout.glyphs {
+        let Some(record) = font.glyph(glyph.glyph_code) else {
+            continue;
+        };
+        if record.is_blank() || record.width <= 0 || record.height <= 0 {
+            continue;
+        }
+        let Some(page) = assets.pages.page(record.material as u32) else {
+            continue;
+        };
+        let pen_x = glyph.dest.x + QUAD_PIXEL_BIAS;
+        let glyph_y0 = glyph.dest.y + QUAD_PIXEL_BIAS;
+        let gx = (pen_x + 0.5).floor() as i32;
+        let gy = glyph_y0.floor() as i32 - 1;
+        let width = record.width as i32;
+        let height = record.height as i32;
+        for ky in 0..=height {
+            let sy = if height > 1 {
+                ((ky * (height - 1) + height / 2) / height).clamp(0, height - 1)
+            } else {
+                0
+            };
+            let v = record.v + sy;
+            if !(0..256).contains(&v) {
+                continue;
+            }
+            for kx in 0..=width {
+                let sx = if width > 1 {
+                    ((kx * (width - 1) + width / 2) / width).clamp(0, width - 1)
+                } else {
+                    0
+                };
+                let u = record.u + sx;
+                if !(0..256).contains(&u) {
+                    continue;
+                }
+                let index = page.indices()[(v as usize) * 256 + u as usize];
+                if index == 0 {
+                    continue;
+                }
+                let color = menu_glyph_color(palette, index);
+                renderer
+                    .draw_ui_rect(
+                        Rect::new((gx + kx) as f32, (gy + ky) as f32, 1.0, 1.0),
+                        color,
+                    )
+                    .map_err(renderer_error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Draw the main menu: tile background, five localized button labels,
 /// copyright line, and the Quit confirmation prompt when open.
 pub fn draw_main_menu_screen(
@@ -313,39 +492,20 @@ pub fn draw_main_menu_screen(
     state: &MainMenuState,
 ) -> Result<(), TextError> {
     draw_main_menu_tiles(renderer, assets)?;
-    let layout = UI_LAYOUT.main_menu;
+    let menu_layout = UI_LAYOUT.main_menu;
     let screen_width = 640u32;
-    let items = layout.items();
-    for item in items {
-        let text = assets.localizer.resolve(item.key);
-        let active =
-            state.selected_index() == Some(item.index) || state.hovered_index() == Some(item.index);
-        let color = if active {
-            UI_TEXT_SELECTED
-        } else {
-            UI_TEXT_NORMAL
-        };
-        draw_centered_role_text(
-            renderer,
-            assets,
-            FontRole::MainMenu,
-            screen_width,
-            &text,
-            item.rect,
-            color,
-        )?;
+    if let Some(font) = assets.fonts.role(FontRole::MainMenu, screen_width) {
+        for item in menu_layout.items() {
+            let text = assets.localizer.resolve(item.key);
+            let text_rect = vcenter_rect(item.rect, font.line_height);
+            let text_layout = layout_text(font, &text, text_rect, &TextStyle::centered());
+            draw_menu_glyphs(renderer, assets, font, &text_layout)?;
+        }
+        let copyright = assets.localizer.resolve("e_pancop");
+        let copyright_layout =
+            layout_text(font, &copyright, menu_layout.copyright, &TextStyle::right());
+        draw_menu_glyphs(renderer, assets, font, &copyright_layout)?;
     }
-
-    let copyright = assets.localizer.resolve("e_pancop");
-    draw_role_text(
-        renderer,
-        assets,
-        FontRole::MainMenu,
-        screen_width,
-        &copyright,
-        layout.copyright,
-        &TextStyle::right().with_color(UI_TEXT_NORMAL),
-    )?;
 
     if state.quit_confirm_open() {
         let overlay = Rect::new(0.0, 0.0, 640.0, 480.0);
@@ -366,13 +526,13 @@ pub fn draw_main_menu_screen(
             FontRole::MainMenu,
             screen_width,
             &prompt,
-            layout.quit_prompt,
+            menu_layout.quit_prompt,
             UI_TEXT_NORMAL,
         )?;
         let yes_selected = state.quit_confirm_yes_selected();
         for (rect, key, selected) in [
-            (layout.quit_yes, "e_optlso", yes_selected),
-            (layout.quit_no, "e_optlsn", !yes_selected),
+            (menu_layout.quit_yes, "e_optlso", yes_selected),
+            (menu_layout.quit_no, "e_optlsn", !yes_selected),
         ] {
             draw_box(
                 renderer,

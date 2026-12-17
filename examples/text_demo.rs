@@ -111,8 +111,10 @@ fn run(data_dir: &Path, out_dir: &Path) -> Result<(), Box<dyn std::error::Error>
         assets.localizer.len()
     );
 
-    // Main menu: default and Quit confirmation states.
-    let state = MainMenuState::new();
+    // Main menu: default New Game selection and Quit confirmation states.
+    // The original 640x480 capture shows the same label colours for every
+    // row, so the selected index only drives the quit prompt state.
+    let state = MainMenuState::with_selected(0);
     let frame = render_main_menu_frame(&mut renderer, &assets, &state)?;
     let path = out_dir.join("main_menu.png");
     frame.save_png(&path)?;
