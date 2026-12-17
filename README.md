@@ -4,7 +4,7 @@ Clean-room Rust reimplementation of the Soulbringer (2000, Gremlin Interactive) 
 
 ## Status
 
-Phase 0 and Phase 1 are complete. Phase 0 covered environment setup, original-game launch verification, reference gathering, and project scaffold. Phase 1 delivered documented, validated readers for six original data formats and the `inspect` command. Phase 2 (script VM) is next. See the GitHub issue tracker for the full plan.
+Phases 0, 1, and 2 are complete. Phase 0 covered environment setup, original-game launch verification, reference gathering, and project scaffold. Phase 1 delivered documented, validated readers for six original data formats and the `inspect` command. Phase 2 delivered the `.s` parser, script VM, host contract, Ghidra dispatch map, and all-scripts validation. Phase 3 (renderer) is next. See the GitHub issue tracker for the full plan.
 
 ## Quick start
 

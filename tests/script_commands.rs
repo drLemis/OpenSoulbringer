@@ -66,9 +66,13 @@ fn internal_state_commands_work_through_scripts() {
 
 #[test]
 fn script_level_builtins_route_to_host_or_noop() {
-    let (vm, host) = execute(
-        "SETUP\nLoadScript setup.s\nUnloadScript setup.s\nRunS Missing\nTryToRunS Missing\nRunSetup\nLogOn\nLogOff\npause\nunpause\nabort\ncancelabort\nstepmode\nswbp\nEND\n",
-    );
+    let source = "VIG Caller FALSE\nLoadScript setup.s\nUnloadScript setup.s\nRunS Missing\nTryToRunS Missing\nRunSetup\nLogOn\nLogOff\npause\nunpause\nabort\ncancelabort\nstepmode\nswbp\nEND\n";
+    let script = parse_script(source).expect("test script must parse");
+    let mut vm = ScriptVM::new();
+    let mut host = MockHost::new();
+    vm.register_script(&script);
+    assert!(vm.run_vig("Caller", &mut host).unwrap());
+
     let names: Vec<&str> = host
         .calls()
         .iter()

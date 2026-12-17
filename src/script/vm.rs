@@ -60,9 +60,16 @@ pub struct VmStats {
 /// for the reverse-engineered dispatch and the unverified semantics still left
 /// for Phase 4.
 #[derive(Debug, Clone)]
+struct Vignette {
+    condition: Expr,
+    body: Vec<Statement>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ScriptVM {
     variables: HashMap<String, i64>,
-    vignettes: HashMap<String, Vec<Statement>>,
+    vignettes: HashMap<String, Vignette>,
+    setup: Option<Vec<Statement>>,
     options: VmOptions,
     steps: usize,
     call_depth: usize,
@@ -89,6 +96,7 @@ impl ScriptVM {
         Self {
             variables: HashMap::new(),
             vignettes: HashMap::new(),
+            setup: None,
             options,
             steps: 0,
             call_depth: 0,
@@ -119,6 +127,7 @@ impl ScriptVM {
     pub fn reset(&mut self) {
         self.variables.clear();
         self.vignettes.clear();
+        self.setup = None;
         self.steps = 0;
         self.call_depth = 0;
         self.stats = VmStats::default();
@@ -133,9 +142,10 @@ impl ScriptVM {
             .unwrap_or(0)
     }
 
-    /// Set a variable value.
+    /// Set a variable value. The original `CFlags` store uses signed 16-bit values.
     pub fn set_variable(&mut self, name: &str, value: i64) {
-        self.variables.insert(name.to_ascii_lowercase(), value);
+        self.variables
+            .insert(name.to_ascii_lowercase(), i64::from(value as i16));
     }
 
     /// Borrow all VM-owned variables. Keys are lowercase.
@@ -148,8 +158,21 @@ impl ScriptVM {
     /// Duplicate VIG names overwrite earlier registrations (last loaded wins).
     pub fn register_script(&mut self, script: &Script) {
         for block in &script.blocks {
-            if let BlockKind::Vig { name, .. } = &block.kind {
-                self.vignettes.insert(name.clone(), block.body.clone());
+            match &block.kind {
+                BlockKind::Setup => {
+                    self.setup = Some(block.body.clone());
+                }
+                BlockKind::Vig {
+                    name, condition, ..
+                } => {
+                    self.vignettes.insert(
+                        name.clone(),
+                        Vignette {
+                            condition: condition.clone(),
+                            body: block.body.clone(),
+                        },
+                    );
+                }
             }
         }
     }
@@ -187,9 +210,10 @@ impl ScriptVM {
         host: &mut H,
     ) -> Result<bool, VmError> {
         let key = name.to_ascii_lowercase();
-        let Some(body) = self.vignettes.get(&key).cloned() else {
+        let Some(vignette) = self.vignettes.get(&key).cloned() else {
             return Ok(false);
         };
+        let body = vignette.body;
         if self.call_depth >= self.options.max_call_depth && self.options.max_call_depth != 0 {
             return Err(VmError::at_line(
                 0,
@@ -318,7 +342,16 @@ impl ScriptVM {
                     return Err(arg_count_error(command, "1 or 2", args.len()));
                 }
                 let target = expect_word(command, &args, 0)?;
-                self.set_variable(&target, 1);
+                let value = if args.len() == 2 {
+                    expect_int(command, &args, 1)?
+                } else {
+                    0
+                };
+                let key = target.to_ascii_lowercase();
+                // Original CFlags::Add inserts only when absent and keeps an existing value.
+                if !self.variables.contains_key(&key) {
+                    self.set_variable(&target, value);
+                }
                 Ok(())
             }
             "addto" => {
@@ -326,23 +359,22 @@ impl ScriptVM {
                 let target = expect_word(command, &args, 0)?;
                 let delta = expect_int(command, &args, 1)?;
                 let current = self.variable(&target);
-                self.set_variable(&target, current.saturating_add(delta));
+                self.set_variable(&target, current + delta);
                 Ok(())
             }
             "remove" => {
                 expect_argc(command, 1)?;
                 let target = expect_word(command, &args, 0)?;
-                self.set_variable(&target, 0);
+                self.variables.remove(&target.to_ascii_lowercase());
                 Ok(())
             }
             "removemany" => {
-                if args.is_empty() {
-                    return Err(arg_count_error(command, "at least 1", 0));
-                }
-                for index in 0..args.len() {
-                    let target = expect_word(command, &args, index)?;
-                    self.set_variable(&target, 0);
-                }
+                // Original handler takes one word and calls helper 0x5f8014.
+                // The exact matching rule is unverified; Phase 2 removes flags
+                // whose names start with the argument, case-insensitively.
+                expect_argc(command, 1)?;
+                let prefix = expect_word(command, &args, 0)?.to_ascii_lowercase();
+                self.variables.retain(|name, _| !name.starts_with(&prefix));
                 Ok(())
             }
             "clearflags" => {
@@ -360,6 +392,12 @@ impl ScriptVM {
                     return Ok(());
                 }
 
+                let Some(vignette) = self.vignettes.get(&target_key).cloned() else {
+                    unreachable!("presence checked above");
+                };
+                if name == "trytoruns" && !self.eval_expr(&vignette.condition, host, line)? {
+                    return Ok(());
+                }
                 if self.call_depth >= self.options.max_call_depth {
                     return Err(VmError::new(
                         line,
@@ -370,14 +408,36 @@ impl ScriptVM {
                         ),
                     ));
                 }
-                // execute the VIG body synchronously
-                let Some(body) = self.vignettes.get(&target_key).cloned() else {
+                self.call_depth += 1;
+                self.stats.max_call_depth_seen =
+                    self.stats.max_call_depth_seen.max(self.call_depth);
+                let result = self.exec_statements(&vignette.body, host);
+                self.call_depth -= 1;
+                result
+            }
+            "runsetup" => {
+                expect_argc(command, 0)?;
+                if self.options.max_call_depth == 0 || self.setup.is_none() {
+                    host.action(name, &args)?;
+                    return Ok(());
+                }
+                if self.call_depth >= self.options.max_call_depth {
+                    return Err(VmError::new(
+                        line,
+                        Some(name),
+                        format!(
+                            "script call depth limit {} reached",
+                            self.options.max_call_depth
+                        ),
+                    ));
+                }
+                let Some(setup) = self.setup.clone() else {
                     unreachable!("presence checked above");
                 };
                 self.call_depth += 1;
                 self.stats.max_call_depth_seen =
                     self.stats.max_call_depth_seen.max(self.call_depth);
-                let result = self.exec_statements(&body, host);
+                let result = self.exec_statements(&setup, host);
                 self.call_depth -= 1;
                 result
             }
@@ -468,6 +528,11 @@ impl ScriptVM {
                 if atom.eq_ignore_ascii_case("false") {
                     Ok(false)
                 } else if atom.eq_ignore_ascii_case("true") {
+                    Ok(true)
+                } else if self.variables.contains_key(&atom.to_ascii_lowercase())
+                    || host.variable(atom).is_some()
+                {
+                    // Bare flag/variable atoms test entry presence in the original VM.
                     Ok(true)
                 } else {
                     host.predicate(atom).map_err(|mut err| {
@@ -560,15 +625,59 @@ mod tests {
         let mut vm = ScriptVM::new();
         let mut host = MockHost::new();
         let script = script(
-            "SETUP\nSet gt_count 5\nAddTo gt_count 7\nAdd gt_flag\nRemove gt_flag\nAdd gg_keep\nRemoveMany gg_a gg_b\nEND\n",
+            "SETUP\nSet gt_count 5\nAddTo gt_count 7\nAdd gt_flag\nAdd gg_existing 42\nAdd gg_existing 7\nSet gg_zero 0\nRemove gt_count\nRemoveMany gg_z\nEND\n",
         );
         vm.execute_script(&script, &mut host).unwrap();
 
-        assert_eq!(vm.variable("GT_COUNT"), 12);
-        assert_eq!(vm.variable("gt_flag"), 0);
-        assert_eq!(vm.variable("gg_keep"), 1);
-        assert_eq!(vm.variable("gg_a"), 0);
-        assert_eq!(vm.variable("gg_b"), 0);
+        assert!(!vm.variables().contains_key("gt_count"));
+        assert_eq!(vm.variable("gt_count"), 0);
+        assert_eq!(vm.variables().get("gt_flag"), Some(&0));
+        assert_eq!(vm.variable("gg_existing"), 42);
+        assert!(!vm.variables().contains_key("gg_zero"));
+        assert!(host.calls().is_empty());
+    }
+
+    #[test]
+    fn bare_variable_conditions_test_entry_presence() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script(
+            "SETUP\nAdd gt_present\nSet gg_zero 0\nSet gg_present 1\nSet gg_exists 1\nSet gg_absent 1\nIF gt_present\nAddTo gg_exists 1\nENDIF\nIF gg_zero\nAddTo gg_exists 1\nENDIF\nRemove gt_present\nIF !gt_present\nAddTo gg_present 1\nENDIF\nIF !gg_missing\nAdd gd_missing_absent\nENDIF\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert!(!vm.variables().contains_key("gt_present"));
+        assert!(!vm.variables().contains_key("gg_missing"));
+        assert_eq!(vm.variable("gg_exists"), 3);
+        assert_eq!(vm.variable("gg_present"), 2);
+    }
+
+    #[test]
+    fn try_to_runs_checks_vig_condition() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script(
+            "SETUP\nSet gg_gate 1\nTryToRunS Gated\nTryToRunS AlwaysFalse\nEND\nVIG Gated gg_gate=1\nSet gg_body 7\nEND\nVIG AlwaysFalse FALSE\nSet gg_body 9\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_body"), 7);
+        assert!(host.calls().is_empty());
+    }
+
+    #[test]
+    fn runsetup_executes_the_registered_setup_body() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script(
+            "SETUP\nSet gg_setup_runs 1\nEND\nVIG Caller FALSE\nSet gg_setup_runs 0\nRunSetup\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+        vm.reset_stats();
+        assert_eq!(vm.variable("gg_setup_runs"), 1);
+
+        assert!(vm.run_vig("Caller", &mut host).unwrap());
+        assert_eq!(vm.variable("gg_setup_runs"), 1);
         assert!(host.calls().is_empty());
     }
 

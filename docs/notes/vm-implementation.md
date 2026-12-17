@@ -23,12 +23,14 @@ Command registries:
 
 ## Execution model
 
-- The VM owns script variables as case-insensitive names mapped to `i64` values. Missing variables read as zero. `Set`, `Add`, `AddTo`, `Remove`, `RemoveMany`, and `ClearFlags` are handled inside the VM.
-- `IF`, `WHILE`, and `SWITCH` execute from the parser AST. `&&`, `||`, and `!` short-circuit. Comparisons use VM variables first, then the host's optional variable lookup. All other atoms call `ScriptHost::predicate`.
+- The VM owns script variables as case-insensitive names mapped to signed 16-bit values stored in `i64` cells. Missing variables read as zero in comparisons. `Set`, `Add`, `AddTo`, `Remove`, `RemoveMany`, and `ClearFlags` are handled inside the VM, matching the original `CFlags` operations.
+- `Add <name>` inserts the flag with value 0 when absent. `Add <name> <value>` inserts with that value when absent and keeps an existing value. A bare variable atom in a condition tests entry presence, as the original default atom handler does. `Remove` deletes the entry. `AddTo` inserts a missing variable with the delta value.
+- `IF`, `WHILE`, and `SWITCH` execute from the parser AST. `&&`, `||`, and `!` short-circuit. Comparisons use VM variables first, then the host's optional variable lookup. Other atoms test VM/host variable presence first, then call `ScriptHost::predicate`.
 - `SWITCH RAND-n` calls `ScriptHost::random_below(n)` and validates that the result lies in `0..n`. `SWITCH Choice` calls `ScriptHost::last_choice()`. `SWITCH FLAG-var` reads a VM or host variable.
-- `RunS` and `TryToRunS` execute a registered VIG body synchronously when one exists. Otherwise they call the host. `max_call_depth = 0` forwards every call to the host.
+- `RunS` executes a registered VIG body synchronously when one exists. `TryToRunS` first evaluates the VIG condition and runs the body only when it is true. Unresolved targets call the host. `max_call_depth = 0` forwards every call to the host.
+- `RunSetup` executes the registered SETUP body, or calls the host when none is registered or in validation mode.
 - All other game-facing action commands call `ScriptHost::action(canonical_name, args)`. Phase 4's `GameSession` host will dispatch these names to the gameplay systems.
-- Built-ins other than `RunS`, `TryToRunS`, and `rem` call the host with the canonical built-in name. `rem` is a no-op.
+- Built-ins other than `RunS`, `TryToRunS`, `RunSetup`, and `rem` call the host with the canonical built-in name. `rem` is a no-op.
 - Unknown commands return `VmError` with the source line and command name. Step limits, call-depth limits, argument errors, and host errors are explicit and never panic.
 
 ## Options
@@ -46,9 +48,9 @@ Observed result:
 
 - 69 scripts parsed with 0 errors.
 - 1,093 blocks executed (58 `SETUP` + 1,035 `VIG`).
-- 250 distinct commands executed in the single-pass run.
-- 13,098 host calls recorded.
-- 17 corpus commands were not reached because they sit in branches that the deterministic mock did not take. Every one of the 267 corpus action commands is covered by the direct handler test in `tests/script_commands.rs`.
+- 245 distinct commands executed in the single-pass run.
+- 13,123 host calls recorded.
+- 22 corpus commands were not reached because they sit in branches that the deterministic mock did not take. Every one of the 267 corpus action commands is covered by the direct handler test in `tests/script_commands.rs`.
 - 0 unknown commands.
 
 The mock host returns `false` for predicates by default, 0 for random and choice values unless configured, and records every action call.
@@ -56,6 +58,8 @@ The mock host returns `false` for predicates by default, 0 for random and choice
 ## Unverified semantics left for Phase 4
 
 - Exact effects and argument validation of individual game-facing action commands are deferred to the real `GameSession` host.
-- VIG polling, timer reset, duplicate VIG resolution across scripts, `RunS` versus `TryToRunS` gating, `Wait` yielding, and `ClearFlags` scope remain open against the original executable.
+- `RemoveMany` takes one word in the original; its helper `0x5f8014` matching rule is unverified. The VM currently removes flags whose names start with the argument.
+- `LoadScript` / `UnloadScript` are forwarded to the host instead of mutating the VM's registered script table. `RunSetup` uses one registered SETUP body.
+- VIG polling, timer reset, `Wait` blocking behavior, and same-depth `&&`/`||` precedence remain Phase 4 checks.
 - Variable-name case sensitivity is treated as case-insensitive in the VM. The original has not been proven on that point.
 - `execute_flag = 0` dry-run behavior observed in the original groups is not exposed in the Phase 2 VM API.

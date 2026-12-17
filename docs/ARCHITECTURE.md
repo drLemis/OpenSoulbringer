@@ -50,4 +50,6 @@ Phase 0 provides the compiling package, domain module placeholders, documentatio
 
 Phase 1 provides the validated `data` readers for `.s` scripts, `.b16` textures, `NWOBJ.DAT`, `s_main.sav`, localization data, and Bink metadata. The `opensoulbringer inspect` command checks all 767 supported files in the retail game root with 0 failures. The format reference is `docs/FORMATS.md`, and the script language reference is `docs/SCRIPT_LANG.md`.
 
-The script VM, renderer, and gameplay modules are still placeholders.
+Phase 2 provides the `.s` parser and AST, the script VM with a host contract and recording mock host, VM-owned state flags, control-flow execution, `RunS`/`TryToRunS`/`RunSetup` handling, and the command registry from the Ghidra dispatch map. All 267 corpus action commands have direct handler tests, and the ignored all-scripts validation executes 1,093 blocks with 0 unknown commands. See `docs/notes/vm-implementation.md`, `ghidra/notes/vm-dispatch.md`, and `ghidra/notes/vm-runtime.md`.
+
+The renderer and gameplay modules are still placeholders.
