@@ -51,6 +51,10 @@ pub enum InputAction {
     MoveUp,
     /// Move down.
     MoveDown,
+    /// Attack the nearest living character in range (also left click).
+    Attack,
+    /// Talk/interact with the nearest living character in range.
+    Interact,
     /// Toggle the windowed inventory overlay.
     ToggleInventory,
     /// Toggle the read-only journal/quest log overlay.
@@ -88,6 +92,8 @@ impl InputAction {
             Self::MoveRight,
             Self::MoveUp,
             Self::MoveDown,
+            Self::Attack,
+            Self::Interact,
             Self::ToggleInventory,
             Self::ToggleJournal,
             Self::InventoryFilterCycle,
@@ -118,6 +124,8 @@ impl InputAction {
             Self::MoveRight => "move_right".to_owned(),
             Self::MoveUp => "move_up".to_owned(),
             Self::MoveDown => "move_down".to_owned(),
+            Self::Attack => "attack".to_owned(),
+            Self::Interact => "interact".to_owned(),
             Self::ToggleInventory => "toggle_inventory".to_owned(),
             Self::ToggleJournal => "toggle_journal".to_owned(),
             Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
@@ -148,6 +156,8 @@ impl InputAction {
             "move_right" | "right_move" => Self::MoveRight,
             "move_up" | "up_move" => Self::MoveUp,
             "move_down" | "down_move" => Self::MoveDown,
+            "attack" | "attack_nearest" => Self::Attack,
+            "interact" | "talk" | "use" => Self::Interact,
             "toggle_inventory" | "inventory" => Self::ToggleInventory,
             "toggle_journal" | "journal" | "quest_log" => Self::ToggleJournal,
             "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
@@ -220,6 +230,8 @@ impl BindingMap {
         map.add_binding(InputAction::MoveUp, KeyCode::KeyW);
         map.bind(InputAction::MoveDown, KeyCode::ArrowDown);
         map.add_binding(InputAction::MoveDown, KeyCode::KeyS);
+        map.bind(InputAction::Attack, KeyCode::KeyF);
+        map.bind(InputAction::Interact, KeyCode::KeyE);
         map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
         map.bind(InputAction::ToggleJournal, KeyCode::KeyJ);
         map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);

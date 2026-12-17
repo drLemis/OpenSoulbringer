@@ -16,27 +16,35 @@
 //! Camera follow/cut/pan scripts are not wired in P6.1, so the selected pose is
 //! fixed for the lifetime of the loaded map.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use crate::entity::{Character, WorldPosition};
 use crate::render3d::{
-    Camera, CharacterPages, CharacterProfile, HudAssets, HudState, ObjectMesh, ObjectRenderOptions,
-    SnowOptions, SpriteCache, SpriteQuad, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,
-    TextureCache, build_objects, build_terrain, capture_camera, default_camera, draw_hud,
-    draw_object_mesh, snow_particles,
+    Camera, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel, ObjectMesh,
+    ObjectRenderOptions, Projection, SnowOptions, SpriteCache, SpriteQuad, TerrainMesh,
+    TerrainRenderOptions, TerrainRenderStats, TextureCache, build_objects_with_models,
+    build_terrain, capture_camera, default_camera, draw_hud, draw_object_mesh, load_models,
+    snow_particles,
 };
 use crate::renderer::{Color, Rect, Renderer, TriangleBatch};
 use crate::save::CameraSection;
 use crate::session::GameSession;
-use crate::world::WorldMap;
+use crate::world::{PlayerStart, WorldMap};
 
 use super::common::hud_view_from_session;
 
-/// CLI camera preference (`--camera save|default|capture`).
+/// Distance in world units (24.8 fixed units, 256 per cell) the follow
+/// camera target must move before terrain/object meshes are rebuilt.
+pub const FOLLOW_REBUILD_THRESHOLD: f32 = 128.0;
+
+/// CLI camera preference (`--camera save|default|capture|follow`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CameraPreference {
-    /// Use the loaded save `CAM` when present and usable, otherwise the
-    /// default new-level camera. This is the default when `--camera` is absent.
+    /// Replay/headless default: use the loaded save `CAM` when present and
+    /// usable, otherwise the default new-level camera.
     #[default]
     Auto,
     /// Prefer the loaded save `CAM`. Falls back to the default new-level
@@ -46,15 +54,19 @@ pub enum CameraPreference {
     Default,
     /// Use the calibrated wave-2 capture camera for parity checkpoints.
     Capture,
+    /// Windowed-play follow camera centered on the player, built from the
+    /// default camera geometry.
+    Follow,
 }
 
 impl CameraPreference {
-    /// Parse a CLI `--camera` value (`save`, `default`, or `capture`).
+    /// Parse a CLI `--camera` value (`save`, `default`, `capture`, or `follow`).
     pub fn parse_name(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "save" => Some(Self::Save),
             "default" => Some(Self::Default),
             "capture" => Some(Self::Capture),
+            "follow" => Some(Self::Follow),
             _ => None,
         }
     }
@@ -71,6 +83,8 @@ pub enum CameraSource {
     DefaultNoSaveCamera,
     /// Calibrated `render3d::capture_camera()` parity pose.
     Capture,
+    /// Default camera geometry translated to follow the player.
+    Follow,
 }
 
 /// Result of camera selection for one map.
@@ -100,6 +114,154 @@ pub fn camera_from_save_section(section: &CameraSection) -> Option<Camera> {
     Some(camera)
 }
 
+/// Translate a base camera so its target sits at `player` world position
+/// `(x, y, z)` in renderer world units, preserving the base eye-target
+/// offset, orientation, height, roll, and zoom.
+///
+/// Formula: `offset = base.eye - base.target`; `target = player`;
+/// `eye = target + offset`. Non-finite base fields are returned unchanged so
+/// callers keep their safe fallback; non-finite player coordinates use the
+/// base target component instead.
+pub fn follow_camera(base: Camera, player: [f32; 3]) -> Camera {
+    if !base.is_valid() {
+        return base;
+    }
+    let target = [
+        if player[0].is_finite() {
+            player[0]
+        } else {
+            base.target[0]
+        },
+        if player[1].is_finite() {
+            player[1]
+        } else {
+            base.target[1]
+        },
+        if player[2].is_finite() {
+            player[2]
+        } else {
+            base.target[2]
+        },
+    ];
+    let eye = [
+        target[0] + (base.eye[0] - base.target[0]),
+        target[1] + (base.eye[1] - base.target[1]),
+        target[2] + (base.eye[2] - base.target[2]),
+    ];
+    Camera {
+        eye,
+        target,
+        roll: base.roll,
+        zoom: base.zoom,
+    }
+}
+
+/// Clamp a player follow point to the map's world rectangle and sample the
+/// terrain height when available. Player `WorldPosition` X/Y are raw 24.8
+/// fixed world units (`world coordinate = raw / 256 tiles * 256 units`), so
+/// the raw values map directly to renderer world units.
+pub fn follow_camera_for_position(base: Camera, world: &WorldMap, player: [f32; 3]) -> Camera {
+    let (width, height) = world.dimensions();
+    let max_x = width as f32 * 256.0;
+    let max_y = height as f32 * 256.0;
+    let x = if player[0].is_finite() {
+        player[0].clamp(0.0, max_x)
+    } else {
+        base.target[0]
+    };
+    let y = if player[1].is_finite() {
+        player[1].clamp(0.0, max_y)
+    } else {
+        base.target[1]
+    };
+    let z = world
+        .height_at(x.round() as i32, y.round() as i32)
+        .map(|height| height as f32)
+        .or_else(|| player[2].is_finite().then_some(player[2]))
+        .unwrap_or(base.target[2]);
+    follow_camera(base, [x, y, z])
+}
+
+fn position_from_start(world: &WorldMap, start: &PlayerStart) -> [f32; 3] {
+    let x = start
+        .x
+        .saturating_add(i32::from(start.size_a) / 2)
+        .clamp(0, i32::from(u16::MAX));
+    let y = start
+        .y
+        .saturating_add(i32::from(start.size_b) / 2)
+        .clamp(0, i32::from(u16::MAX));
+    let z = world.height_at(x, y).unwrap_or(0);
+    [x as f32, y as f32, z as f32]
+}
+
+fn default_follow_position(world: &WorldMap) -> [f32; 3] {
+    if let Some(start) = world.player_start() {
+        return position_from_start(world, start);
+    }
+    if let Some(start) = world.entry_start() {
+        return position_from_start(world, start);
+    }
+    let default = default_camera(world);
+    default.target
+}
+
+fn character_world_position(world: &WorldMap, position: WorldPosition) -> [f32; 3] {
+    let x = f32::from(position.x);
+    let y = f32::from(position.y);
+    let z = world
+        .height_at(i32::from(position.x), i32::from(position.y))
+        .map(|height| height as f32)
+        .unwrap_or(position.z as f32);
+    [x, y, z]
+}
+
+/// World position used to center the follow camera for `session`, or `None`
+/// when no map/player `P` is available.
+pub fn follow_position_for_session(world: &WorldMap, session: &GameSession) -> Option<[f32; 3]> {
+    let player = session.entities().find_character_by_name("P")?;
+    Some(character_world_position(world, player.position))
+}
+
+/// Follow pose centered on the session player using default camera geometry.
+pub fn follow_camera_for_session(base: Camera, world: &WorldMap, session: &GameSession) -> Camera {
+    match follow_position_for_session(world, session) {
+        Some(position) => follow_camera_for_position(base, world, position),
+        None => follow_camera_for_position(base, world, default_follow_position(world)),
+    }
+}
+
+/// Project one character ground position through `camera` for output `size`.
+/// Returns `None` behind the near clip or for non-finite poses.
+pub fn project_world_position(
+    camera: Camera,
+    size: (u32, u32),
+    position: [f32; 3],
+) -> Option<[f32; 2]> {
+    if size.0 == 0 || size.1 == 0 || !camera.is_valid() {
+        return None;
+    }
+    let projection = Projection::for_output(camera, size.0, size.1);
+    let point = projection.project(position[0], position[1], position[2])?;
+    (point.sx.is_finite() && point.sy.is_finite()).then_some([point.sx, point.sy])
+}
+
+/// Screen-space margin outside the output rectangle where projected
+/// characters are still drawn (their sprites extend above the feet anchor).
+pub const CHARACTER_DRAW_MARGIN_X: f32 = 96.0;
+/// Vertical draw margin for projected characters.
+pub const CHARACTER_DRAW_MARGIN_Y: f32 = 128.0;
+
+/// True when a projected feet anchor is within the draw margins for `size`.
+pub fn projected_anchor_visible(size: (u32, u32), anchor: [f32; 2]) -> bool {
+    anchor[0].is_finite()
+        && anchor[1].is_finite()
+        && anchor[0] >= -CHARACTER_DRAW_MARGIN_X
+        && anchor[0] <= size.0 as f32 + CHARACTER_DRAW_MARGIN_X
+        && anchor[1] >= -CHARACTER_DRAW_MARGIN_Y
+        && anchor[1] <= size.1 as f32 + CHARACTER_DRAW_MARGIN_Y
+}
+
 /// Select the camera pose for `world` from the preference and optional save
 /// `CAM` section. Pure and deterministic for tests.
 pub fn select_camera(
@@ -116,6 +278,14 @@ pub fn select_camera(
         CameraPreference::Capture => CameraDecision {
             camera: capture_camera(),
             source: CameraSource::Capture,
+        },
+        CameraPreference::Follow => CameraDecision {
+            camera: follow_camera_for_position(
+                default_camera(world),
+                world,
+                default_follow_position(world),
+            ),
+            source: CameraSource::Follow,
         },
         CameraPreference::Auto => match saved {
             Some(camera) => CameraDecision {
@@ -217,11 +387,16 @@ pub struct TerrainView {
     size: (u32, u32),
     terrain_mesh: TerrainMesh,
     object_mesh: ObjectMesh,
+    object_models: Option<BTreeMap<String, ObModel>>,
     cache: TextureCache,
     character_cache: Option<SpriteCache>,
     character_quads: Vec<SpriteQuad>,
+    character_profile: Option<CharacterProfile>,
+    character_setup: Option<CharacterSetup>,
     hud_assets: Option<HudAssets>,
     warnings: Vec<String>,
+    follow_rebuilds: u32,
+    last_rebuild_micros: u64,
 }
 
 impl TerrainView {
@@ -238,6 +413,28 @@ impl TerrainView {
         preference: CameraPreference,
     ) -> Result<Self, String> {
         let decision = select_camera(world, save_camera, preference);
+        Self::prepare_with_camera(renderer, data_root, world, decision.camera, decision.source)
+    }
+
+    /// Build a windowed follow-camera view centered on the session player.
+    /// Uses default camera geometry translated to the player world position.
+    pub fn prepare_following(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        world: &WorldMap,
+        session: &GameSession,
+    ) -> Result<Self, String> {
+        let camera = follow_camera_for_session(default_camera(world), world, session);
+        Self::prepare_with_camera(renderer, data_root, world, camera, CameraSource::Follow)
+    }
+
+    fn prepare_with_camera(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        world: &WorldMap,
+        camera: Camera,
+        camera_source: CameraSource,
+    ) -> Result<Self, String> {
         let (width, height) = renderer.output_size();
         if width == 0 || height == 0 {
             return Err(format!("invalid terrain output size {width}x{height}"));
@@ -248,7 +445,7 @@ impl TerrainView {
             rgb565_output: false,
             ..TerrainRenderOptions::default()
         };
-        let terrain_mesh = build_terrain(world, decision.camera, (width, height), &terrain_options);
+        let terrain_mesh = build_terrain(world, camera, (width, height), &terrain_options);
         let mut cache = TextureCache::for_level(data_root, world.level_dir(), false)
             .map_err(|error| format!("cannot load terrain palette or level pages: {error}"))?;
         for batch in &terrain_mesh.batches {
@@ -271,8 +468,10 @@ impl TerrainView {
             shade: terrain_options.shade,
             ..ObjectRenderOptions::default()
         };
-        let object_mesh = match build_objects(world, decision.camera, &object_options) {
-            Ok(mesh) => {
+        let mut object_models = None;
+        let object_mesh = match load_models(world.level_dir(), world.objects(), &BTreeMap::new()) {
+            Ok(models) => {
+                let mesh = build_objects_with_models(world, camera, &models, &object_options);
                 let mut pages_ok = true;
                 for batch in &mesh.batches {
                     if let Err(error) = cache.upload_page(renderer, data_root, batch.page) {
@@ -285,6 +484,7 @@ impl TerrainView {
                     }
                 }
                 if pages_ok {
+                    object_models = Some(models);
                     mesh
                 } else {
                     ObjectMesh::default()
@@ -302,6 +502,8 @@ impl TerrainView {
         // the level provides a profile directory).
         let mut character_cache = None;
         let mut character_quads = Vec::new();
+        let mut character_profile = None;
+        let mut character_setup = None;
         if let Some(setup) = default_character_setup(world) {
             match CharacterProfile::load(&setup.profile_dir) {
                 Ok(profile) => {
@@ -317,6 +519,8 @@ impl TerrainView {
                             Ok(pages) => {
                                 character_quads = quads;
                                 character_cache = Some(SpriteCache::from_pages(pages));
+                                character_profile = Some(profile);
+                                character_setup = Some(setup);
                             }
                             Err(error) => warnings.push(format!(
                                 "render3d character pages unavailable: {error}; character sprites skipped"
@@ -344,17 +548,102 @@ impl TerrainView {
 
         Ok(Self {
             data_root: data_root.to_path_buf(),
-            camera: decision.camera,
-            camera_source: decision.source,
+            camera,
+            camera_source,
             size: (width, height),
             terrain_mesh,
             object_mesh,
+            object_models,
             cache,
             character_cache,
             character_quads,
+            character_profile,
+            character_setup,
             hud_assets,
             warnings,
+            follow_rebuilds: 0,
+            last_rebuild_micros: 0,
         })
+    }
+
+    /// Re-center the follow camera on the session player and rebuild terrain
+    /// and object meshes when the camera target moved by at least
+    /// [`FOLLOW_REBUILD_THRESHOLD`] world units. Existing cached texture pages
+    /// are reused; only pages needed by the new mesh are uploaded. On failure
+    /// the previous meshes/camera stay active and a warning is logged.
+    /// Returns `true` when a rebuild happened.
+    pub fn update_follow_camera(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        session: &GameSession,
+    ) -> bool {
+        if self.camera_source != CameraSource::Follow {
+            return false;
+        }
+        let target_camera = follow_camera_for_session(default_camera(world), world, session);
+        let dx = target_camera.target[0] - self.camera.target[0];
+        let dy = target_camera.target[1] - self.camera.target[1];
+        if dx * dx + dy * dy < FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD {
+            return false;
+        }
+        let started = Instant::now();
+        let (width, height) = self.size;
+        let terrain_options = TerrainRenderOptions {
+            width,
+            height,
+            rgb565_output: false,
+            ..TerrainRenderOptions::default()
+        };
+        let terrain_mesh = build_terrain(world, target_camera, self.size, &terrain_options);
+        let object_mesh = if let Some(models) = self.object_models.as_ref() {
+            let object_options = ObjectRenderOptions {
+                width,
+                height,
+                shade: terrain_options.shade,
+                ..ObjectRenderOptions::default()
+            };
+            build_objects_with_models(world, target_camera, models, &object_options)
+        } else {
+            ObjectMesh::default()
+        };
+        for page in terrain_mesh
+            .batches
+            .iter()
+            .map(|batch| batch.page)
+            .chain(object_mesh.batches.iter().map(|batch| batch.page))
+        {
+            if let Err(error) = self.cache.upload_page(renderer, &self.data_root, page) {
+                let message = format!(
+                    "render3d follow camera rebuild skipped: cannot upload texture page {page}: {error}"
+                );
+                eprintln!("warning: {message}");
+                self.warnings.push(message);
+                return false;
+            }
+        }
+        self.camera = target_camera;
+        self.terrain_mesh = terrain_mesh;
+        self.object_mesh = object_mesh;
+        self.follow_rebuilds = self.follow_rebuilds.saturating_add(1);
+        self.last_rebuild_micros = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        true
+    }
+
+    /// Number of completed follow-camera rebuilds since preparation.
+    pub fn follow_rebuilds(&self) -> u32 {
+        self.follow_rebuilds
+    }
+
+    /// Duration of the most recent follow-camera rebuild in microseconds.
+    pub fn last_rebuild_micros(&self) -> u64 {
+        self.last_rebuild_micros
+    }
+
+    /// Number of terrain/object texture pages currently uploaded in the
+    /// level cache (pages are reused across follow rebuilds).
+    pub fn uploaded_terrain_pages(&self) -> usize {
+        self.cache.len()
     }
 
     /// Active terrain camera.
@@ -436,8 +725,12 @@ impl TerrainView {
             .map_err(|error| format!("object draw failed: {error}"))?;
         }
 
-        // Character sprite billboards.
-        if let Some(cache) = self.character_cache.as_mut() {
+        // Character sprite billboards. Static/replay mode keeps the original
+        // single fixed placeholder composition byte-identical; follow mode
+        // projects the player and visible entities from their world positions.
+        if self.camera_source == CameraSource::Follow {
+            self.draw_follow_characters(renderer, session)?;
+        } else if let Some(cache) = self.character_cache.as_mut() {
             cache
                 .draw_quads(renderer, &self.character_quads)
                 .map_err(|error| format!("character sprite draw failed: {error}"))?;
@@ -488,6 +781,77 @@ impl TerrainView {
         Ok(())
     }
 
+    fn draw_follow_characters(
+        &mut self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+    ) -> Result<(), String> {
+        let world = session.map();
+        let characters: Vec<Character> = session
+            .entities()
+            .characters()
+            .filter(|character| character.is_alive())
+            .cloned()
+            .collect();
+        let mut markers: Vec<(String, [f32; 2])> = Vec::new();
+        let mut player: Option<(Character, [f32; 2])> = None;
+        for character in characters {
+            let position = match world {
+                Some(world) => character_world_position(world, character.position),
+                None => [
+                    f32::from(character.position.x),
+                    f32::from(character.position.y),
+                    character.position.z as f32,
+                ],
+            };
+            let Some(anchor) = project_world_position(self.camera, self.size, position) else {
+                continue;
+            };
+            if !projected_anchor_visible(self.size, anchor) {
+                continue;
+            }
+            if character.script_id.eq_ignore_ascii_case("P") {
+                player = Some((character, anchor));
+            } else {
+                markers.push((character.script_id.clone(), anchor));
+            }
+        }
+        for (name, anchor) in markers {
+            draw_character_marker(renderer, anchor, character_marker_color(&name))?;
+        }
+        if let Some((character, anchor)) = player {
+            let mut drew_sprite = false;
+            if let (Some(cache), Some(profile), Some(setup)) = (
+                self.character_cache.as_mut(),
+                self.character_profile.as_ref(),
+                self.character_setup.as_ref(),
+            ) {
+                let rotation = if character.facing.is_finite() {
+                    character.facing
+                } else {
+                    setup.rotation
+                };
+                let quads = crate::render3d::compose_character_sprites(
+                    profile,
+                    rotation,
+                    setup.elevation,
+                    anchor,
+                    setup.height_px,
+                );
+                if !quads.is_empty() {
+                    let drawn = cache
+                        .draw_quads(renderer, &quads)
+                        .map_err(|error| format!("character sprite draw failed: {error}"))?;
+                    drew_sprite = drawn > 0;
+                }
+            }
+            if !drew_sprite {
+                draw_player_marker(renderer, anchor)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Release uploaded terrain, object, sprite, and HUD textures. Safe to
     /// call more than once.
     pub fn release(&mut self, renderer: &mut Renderer) {
@@ -499,4 +863,95 @@ impl TerrainView {
             assets.release(renderer);
         }
     }
+}
+
+const CHARACTER_MARKER_PALETTE: [Color; 8] = [
+    Color::rgb(214, 92, 76),
+    Color::rgb(86, 174, 112),
+    Color::rgb(224, 168, 72),
+    Color::rgb(150, 112, 214),
+    Color::rgb(72, 166, 206),
+    Color::rgb(214, 112, 164),
+    Color::rgb(176, 190, 84),
+    Color::rgb(206, 134, 96),
+];
+
+/// Stable distinct marker color derived from a character name.
+pub fn character_marker_color(name: &str) -> Color {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in name.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    CHARACTER_MARKER_PALETTE[(hash as usize) % CHARACTER_MARKER_PALETTE.len()]
+}
+
+fn draw_character_marker(
+    renderer: &mut Renderer,
+    anchor: [f32; 2],
+    color: Color,
+) -> Result<(), String> {
+    let [sx, sy] = anchor;
+    let outline = Color::rgb(18, 16, 22);
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 11.0, sy - 3.0, 22.0, 6.0),
+            Color::rgba(0, 0, 0, 130),
+        )
+        .map_err(|error| format!("character shadow draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(Rect::new(sx - 10.0, sy - 44.0, 20.0, 34.0), outline)
+        .map_err(|error| format!("character marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(Rect::new(sx - 8.0, sy - 42.0, 16.0, 30.0), color)
+        .map_err(|error| format!("character marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(Rect::new(sx - 7.0, sy - 56.0, 14.0, 14.0), outline)
+        .map_err(|error| format!("character marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 5.0, sy - 54.0, 10.0, 10.0),
+            Color::rgb(
+                color.r.saturating_add(48),
+                color.g.saturating_add(48),
+                color.b.saturating_add(48),
+            ),
+        )
+        .map_err(|error| format!("character marker draw failed: {error}"))?;
+    Ok(())
+}
+
+fn draw_player_marker(renderer: &mut Renderer, anchor: [f32; 2]) -> Result<(), String> {
+    let [sx, sy] = anchor;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 11.0, sy - 3.0, 22.0, 6.0),
+            Color::rgba(0, 0, 0, 140),
+        )
+        .map_err(|error| format!("player shadow draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 10.0, sy - 48.0, 20.0, 38.0),
+            Color::rgb(255, 238, 176),
+        )
+        .map_err(|error| format!("player marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 8.0, sy - 46.0, 16.0, 34.0),
+            Color::rgb(48, 82, 168),
+        )
+        .map_err(|error| format!("player marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 7.0, sy - 60.0, 14.0, 14.0),
+            Color::rgb(255, 238, 176),
+        )
+        .map_err(|error| format!("player marker draw failed: {error}"))?;
+    renderer
+        .draw_screen_rect(
+            Rect::new(sx - 5.0, sy - 58.0, 10.0, 10.0),
+            Color::rgb(224, 178, 128),
+        )
+        .map_err(|error| format!("player marker draw failed: {error}"))?;
+    Ok(())
 }

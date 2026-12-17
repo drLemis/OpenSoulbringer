@@ -10,7 +10,7 @@ use super::terrain::CameraPreference;
 use super::window;
 
 /// Arguments for normal windowed play (`opensoulbringer [play] ...`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayArgs {
     pub config: Option<PathBuf>,
     pub portable: bool,
@@ -31,6 +31,33 @@ pub struct PlayArgs {
     pub auto_quit_after_ticks: Option<u64>,
     pub skip_intro: bool,
     pub camera: CameraPreference,
+}
+
+impl Default for PlayArgs {
+    fn default() -> Self {
+        Self {
+            config: None,
+            portable: false,
+            profile: None,
+            data_root: None,
+            sets: Vec::new(),
+            backend: None,
+            width: None,
+            height: None,
+            headless: false,
+            windowed: false,
+            save_dir: None,
+            language: None,
+            parity: false,
+            map: None,
+            load: None,
+            seed: None,
+            auto_quit_after_ticks: None,
+            skip_intro: false,
+            // Windowed play defaults to a follow camera; replay keeps Auto.
+            camera: CameraPreference::Follow,
+        }
+    }
 }
 
 /// Arguments for deterministic headless replay (`opensoulbringer replay ...`).
@@ -113,7 +140,7 @@ Play options:
   --seed <N>             Deterministic simulation/AI/combat seed (default 0)
   --auto-quit-after-ticks <N>  Exit after N in-game simulation ticks (smoke tests)
   --skip-intro           Do not play data\intro.bik before the main menu
-  --camera <save|default|capture>  Scene camera (default: save CAM when loaded, else default)
+  --camera <save|default|capture|follow>  Scene camera (play default: follow)
   --parity               Reject non-default parity-affecting options
 
 Replay options:
@@ -130,7 +157,7 @@ Replay options:
   --inputs <FILE>        Line-based replay input script
   --save-on-exit <DIR> | --save <DIR>  Write save bundle on exit
   --width <N> --height <N>  Captured frame dimensions (default 640x480)
-  --camera <save|default|capture>  Scene camera (default: save CAM when loaded, else default)
+  --camera <save|default|capture|follow>  Scene camera (default: save CAM when loaded, else default)
   --menu                 Start replay at the main menu with frozen simulation
   --menu-screen <main|load|save|options|inventory|journal|pause|credits>
                          Start menu replay with that screen open
@@ -280,7 +307,7 @@ fn parse_language(value: &str) -> Result<LanguageSetting, ParseError> {
 fn parse_camera_preference(value: &str) -> Result<CameraPreference, ParseError> {
     CameraPreference::parse_name(value).ok_or_else(|| {
         ParseError::usage(format!(
-            "invalid camera mode '{value}' (expected save, default, or capture)"
+            "invalid camera mode '{value}' (expected save, default, capture, or follow)"
         ))
     })
 }

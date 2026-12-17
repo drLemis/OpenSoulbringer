@@ -156,7 +156,16 @@ fn camera_selection_prefers_usable_save_cam_and_falls_back_to_default() {
     assert_eq!(decision.source, CameraSource::DefaultNoSaveCamera);
     assert_eq!(decision.camera, default);
 
-    // CLI parsing accepts save/default/capture.
+    // Explicit follow builds from default camera geometry centered on the
+    // world player start (pP_START center at 182,282, sampled height 311).
+    let decision = select_camera(world, Some(&save), CameraPreference::Follow);
+    assert_eq!(decision.source, CameraSource::Follow);
+    assert_eq!(decision.camera.target, [182.0, 282.0, 311.0]);
+    assert_eq!(decision.camera.eye, [182.0, 2330.0, 2359.0]);
+    assert_eq!(decision.camera.roll, 0.0);
+    assert_eq!(decision.camera.zoom, 640.0);
+
+    // CLI parsing accepts save/default/capture/follow.
     assert_eq!(
         CameraPreference::parse_name("save"),
         Some(CameraPreference::Save)
@@ -168,6 +177,10 @@ fn camera_selection_prefers_usable_save_cam_and_falls_back_to_default() {
     assert_eq!(
         CameraPreference::parse_name("capture"),
         Some(CameraPreference::Capture)
+    );
+    assert_eq!(
+        CameraPreference::parse_name("follow"),
+        Some(CameraPreference::Follow)
     );
     assert_eq!(CameraPreference::parse_name("auto"), None);
     assert_eq!(CameraPreference::parse_name("nope"), None);
@@ -502,7 +515,7 @@ fn camera_flag_help_and_validation() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("--camera <save|default|capture>"),
+        stdout.contains("--camera <save|default|capture|follow>"),
         "stdout: {stdout}"
     );
 
@@ -515,7 +528,7 @@ fn camera_flag_help_and_validation() {
     let err = stderr(&output);
     assert!(err.contains("invalid camera mode 'bogus'"), "stderr: {err}");
     assert!(
-        err.contains("expected save, default, or capture"),
+        err.contains("expected save, default, capture, or follow"),
         "stderr: {err}"
     );
 

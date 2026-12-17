@@ -22,7 +22,7 @@ use crate::renderer::{
     Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
     TextureId, WindowPresenter,
 };
-use crate::session::GameSession;
+use crate::session::{GameSession, PlayerAttackOutcome, PlayerInteractOutcome};
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
     UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
@@ -588,13 +588,18 @@ impl GameWindowApp {
         let data_root = self.ctx.game_root.clone();
         let save_camera = self.session.loaded_camera_section();
         if let Some(renderer) = self.renderer.as_mut() {
-            match TerrainView::prepare(
-                renderer,
-                &data_root,
-                world,
-                save_camera.as_ref(),
-                camera_preference,
-            ) {
+            let prepared = if camera_preference == CameraPreference::Follow {
+                TerrainView::prepare_following(renderer, &data_root, world, &self.session)
+            } else {
+                TerrainView::prepare(
+                    renderer,
+                    &data_root,
+                    world,
+                    save_camera.as_ref(),
+                    camera_preference,
+                )
+            };
+            match prepared {
                 Ok(view) => {
                     if camera_preference == CameraPreference::Save
                         && view.camera_source() != CameraSource::Save
@@ -901,6 +906,26 @@ impl GameWindowApp {
         }
     }
 
+    fn dialogue_is_active(&self) -> bool {
+        self.session.dialogue().menu_active() || self.session.dialogue().is_speaking()
+    }
+
+    fn perform_player_attack(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.player_attack_nearest();
+        self.status = Some(player_attack_status(&outcome));
+    }
+
+    fn perform_player_interact(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.interact_nearest();
+        self.status = Some(player_interact_status(&outcome));
+    }
+
     fn perform_save_action(&mut self) {
         let slot = self
             .session
@@ -1068,6 +1093,8 @@ impl GameWindowApp {
                 InputAction::SkipSpeech => {
                     let _ = self.session.skip_speech();
                 }
+                InputAction::Attack => self.perform_player_attack(),
+                InputAction::Interact => self.perform_player_interact(),
                 InputAction::ToggleInventory => {
                     self.open_inventory_screen();
                     self.held_keys.clear();
@@ -1130,7 +1157,14 @@ impl GameWindowApp {
                     self.hovered_dialogue_row = None;
                 }
             }
+            return;
         }
+        if self.session.dialogue().is_speaking() {
+            let _ = self.session.skip_speech();
+            self.hovered_dialogue_row = None;
+            return;
+        }
+        self.perform_player_attack();
     }
 
     fn update_cursor_hover(&mut self) {
@@ -1209,6 +1243,11 @@ impl GameWindowApp {
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
         self.audio.sync_session_events(&self.session);
+        if let (Some(terrain), Some(renderer)) = (self.terrain.as_mut(), self.renderer.as_mut()) {
+            if let Some(world) = self.session.map() {
+                let _ = terrain.update_follow_camera(renderer, world, &self.session);
+            }
+        }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
         if !self.session.dialogue().menu_active() {
             self.hovered_dialogue_row = None;
@@ -1962,6 +2001,71 @@ fn draw_game_frame(
         options.inventory_tooltips,
     )?;
     Ok(())
+}
+
+fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
+    match outcome {
+        PlayerAttackOutcome::Hit {
+            target_name,
+            damage,
+            hp_before,
+            hp_after,
+            died,
+            ..
+        } => {
+            if *died {
+                format!("Hit {target_name} for {damage} damage (defeated)")
+            } else {
+                format!("Hit {target_name} for {damage} damage ({hp_before} -> {hp_after} HP)")
+            }
+        }
+        PlayerAttackOutcome::Skipped { target_name, .. } => {
+            format!("Attack on {target_name} had no effect")
+        }
+        PlayerAttackOutcome::NoTargetInRange { .. } => "No target in range to attack".to_owned(),
+        PlayerAttackOutcome::UnknownTarget { name } => format!("Unknown attack target '{name}'"),
+        PlayerAttackOutcome::TargetDead { target_name, .. } => {
+            format!("{target_name} is already dead")
+        }
+        PlayerAttackOutcome::TargetOutOfRange { target_name, .. } => {
+            format!("{target_name} is out of attack range")
+        }
+        PlayerAttackOutcome::Busy {
+            cooldown_remaining_ms,
+            ..
+        } => {
+            if *cooldown_remaining_ms > 0.0 {
+                format!(
+                    "Attack not ready yet ({:.1}s cooldown remaining)",
+                    cooldown_remaining_ms / 1000.0
+                )
+            } else {
+                "Attack already in progress".to_owned()
+            }
+        }
+        PlayerAttackOutcome::NoPlayer => "No player character to attack with".to_owned(),
+        PlayerAttackOutcome::PlayerDead => "Cannot attack while the player is dead".to_owned(),
+        PlayerAttackOutcome::Failed { message } => format!("Attack failed: {message}"),
+    }
+}
+
+fn player_interact_status(outcome: &PlayerInteractOutcome) -> String {
+    match outcome {
+        PlayerInteractOutcome::Interacted { target_name, .. } => {
+            format!("Talking to {target_name}")
+        }
+        PlayerInteractOutcome::NoTargetInRange { .. } => "No one nearby to talk to".to_owned(),
+        PlayerInteractOutcome::UnknownTarget { name } => format!("Unknown talk target '{name}'"),
+        PlayerInteractOutcome::TargetDead { target_name, .. } => {
+            format!("{target_name} is not alive")
+        }
+        PlayerInteractOutcome::TargetOutOfRange { target_name, .. } => {
+            format!("{target_name} is out of talk range")
+        }
+        PlayerInteractOutcome::NoPlayer => "No player character to talk with".to_owned(),
+        PlayerInteractOutcome::PlayerDead => "Cannot talk while the player is dead".to_owned(),
+        PlayerInteractOutcome::Failed { message } => format!("Talk failed: {message}"),
+    }
 }
 
 /// Public helper for tests/manual diagnostics: return the default save target

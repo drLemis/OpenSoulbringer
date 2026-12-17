@@ -46,6 +46,10 @@ use crate::script::parser::{
 use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptions};
 use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 
+pub use ai_combat::{
+    PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
+    PlayerInteractOutcome,
+};
 pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};

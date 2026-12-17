@@ -14,8 +14,9 @@ use crate::ai::{
     ControllerLabel, ScriptWorld, WalkMode as AiWalkMode, WorldPoint,
 };
 use crate::combat::{
-    AttackCommand, AttackIssueOutcome, AttackRequest as CombatAttackRequest, AttackTiming,
-    CombatEvent, CombatState, CombatWorld, DefenseGroup, DefenseProfile, Element, MsVcRand,
+    ATTACK_WRAPPER_ATTACK_DISTANCE, AttackCommand, AttackIssueOutcome, AttackPhase,
+    AttackRequest as CombatAttackRequest, AttackTiming, CombatEvent, CombatState, CombatWorld,
+    DamageSkipReason, DefenseGroup, DefenseProfile, Element, MsVcRand,
 };
 use crate::dialogue::{Profile, ProfileRegistry};
 use crate::entity::{
@@ -32,6 +33,106 @@ use super::{GameSession, SessionError};
 
 const MAX_AI_ATTACK_LOG: usize = 64;
 const MAX_COMBAT_EVENT_LOG: usize = 128;
+
+/// Maximum world-unit distance for the windowed player attack action.
+pub const PLAYER_ATTACK_RANGE: f32 = ATTACK_WRAPPER_ATTACK_DISTANCE;
+/// Maximum world-unit distance for the windowed player talk/interact action.
+pub const PLAYER_INTERACT_RANGE: f32 = ATTACK_WRAPPER_ATTACK_DISTANCE;
+/// Attack command used by the deterministic player attack action.
+pub const PLAYER_ATTACK_COMMAND: AttackCommand = AttackCommand::MeleeAttack;
+
+/// Result of [`GameSession::player_attack_nearest`] /
+/// [`GameSession::player_attack`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerAttackOutcome {
+    /// Attack started and damage was applied to the target.
+    Hit {
+        target: CharacterId,
+        target_name: String,
+        /// Positive damage applied (HP before minus HP after).
+        damage: i32,
+        hp_before: i16,
+        hp_after: i16,
+        died: bool,
+        cooldown_ms: f64,
+    },
+    /// Attack started but the hit callback skipped damage (for example a
+    /// relation-blocked target).
+    Skipped {
+        target: CharacterId,
+        target_name: String,
+        reason: Option<DamageSkipReason>,
+        hp_before: i16,
+        hp_after: i16,
+        cooldown_ms: f64,
+    },
+    /// No living non-player character is within range.
+    NoTargetInRange { range: f32 },
+    /// Explicit target name was not found (or names the player).
+    UnknownTarget { name: String },
+    /// Explicit target exists but is dead.
+    TargetDead {
+        target: CharacterId,
+        target_name: String,
+    },
+    /// Explicit target exists and is alive but outside attack range.
+    TargetOutOfRange {
+        target: CharacterId,
+        target_name: String,
+        range: f32,
+    },
+    /// Player already has an active attack or cooldown, or the AI busy guard
+    /// blocks a new request.
+    Busy {
+        phase: AttackPhase,
+        cooldown_remaining_ms: f64,
+        cooldown_ms: f64,
+    },
+    /// No player character `P` exists.
+    NoPlayer,
+    /// Player character `P` is dead.
+    PlayerDead,
+    /// The combat subsystem returned an error.
+    Failed { message: String },
+}
+
+/// Result of [`GameSession::interact_nearest`] / [`GameSession::interact_with`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerInteractOutcome {
+    /// Posted the interaction topic `i<CHARACTER_ID>` to the dialogue queue.
+    Interacted {
+        target: CharacterId,
+        target_name: String,
+        topic: String,
+    },
+    /// No living non-player character is within interaction range.
+    NoTargetInRange { range: f32 },
+    /// Explicit target name was not found (or names the player).
+    UnknownTarget { name: String },
+    /// Explicit target exists but is dead.
+    TargetDead {
+        target: CharacterId,
+        target_name: String,
+    },
+    /// Explicit target exists and is alive but outside interaction range.
+    TargetOutOfRange {
+        target: CharacterId,
+        target_name: String,
+        range: f32,
+    },
+    /// No player character `P` exists.
+    NoPlayer,
+    /// Player character `P` is dead.
+    PlayerDead,
+    /// Posting the dialogue message failed.
+    Failed { message: String },
+}
+
+fn world_position_distance_sq(a: WorldPosition, b: WorldPosition) -> f64 {
+    let dx = f64::from(i32::from(a.x) - i32::from(b.x));
+    let dy = f64::from(i32::from(a.y) - i32::from(b.y));
+    dx * dx + dy * dy
+}
 
 /// `WorldMap` implements the AI module's map source boundary.
 ///
@@ -393,6 +494,324 @@ fn behavior_for_label(label: ControllerLabel) -> crate::entity::AiBehaviorMode {
 }
 
 impl GameSession {
+    /// Attack the nearest living non-player character within
+    /// [`PLAYER_ATTACK_RANGE`] using the deterministic combat attack timing,
+    /// busy guard, hit callback `+0x198`, and combat RNG stream.
+    ///
+    /// On success a melee attack controller is installed on the player via
+    /// [`CombatState::issue_attack_request`] (same `1200 ms` window and
+    /// `2500 ms` cooldown wrapper defaults as the AI attack bridge) and the
+    /// target is hit immediately with `apply_hit_198`. Combat events are
+    /// drained into the session event/log and AI entities are mirrored.
+    pub fn player_attack_nearest(&mut self) -> PlayerAttackOutcome {
+        self.perform_player_attack(None)
+    }
+
+    /// Attack a named living non-player character within
+    /// [`PLAYER_ATTACK_RANGE`]. See [`GameSession::player_attack_nearest`].
+    pub fn player_attack(&mut self, target_name: &str) -> PlayerAttackOutcome {
+        self.perform_player_attack(Some(target_name))
+    }
+
+    /// Alias for [`GameSession::player_attack`].
+    pub fn player_attack_target(&mut self, target_name: &str) -> PlayerAttackOutcome {
+        self.player_attack(target_name)
+    }
+
+    fn perform_player_attack(&mut self, target_name: Option<&str>) -> PlayerAttackOutcome {
+        self.sync_ai_from_entities();
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return PlayerAttackOutcome::NoPlayer;
+        };
+        if !player.is_alive() {
+            return PlayerAttackOutcome::PlayerDead;
+        }
+        let player_id = player.id;
+        let player_position = player.position;
+        let default_cooldown_ms = AttackTiming::wrapper().cooldown_ms;
+        if let Some(slot) = self.combat.attack_snapshot(player_id.0) {
+            if slot.busy {
+                return PlayerAttackOutcome::Busy {
+                    phase: slot.phase,
+                    cooldown_remaining_ms: slot.cooldown_remaining_ms,
+                    cooldown_ms: slot.cooldown_ms,
+                };
+            }
+        }
+        let range_sq = f64::from(PLAYER_ATTACK_RANGE) * f64::from(PLAYER_ATTACK_RANGE);
+        let (target_id, target_name, target_position) = match target_name {
+            Some(name) => {
+                let Some(target) = self.entities.find_character_by_name(name) else {
+                    return PlayerAttackOutcome::UnknownTarget {
+                        name: name.to_owned(),
+                    };
+                };
+                if target.script_id.eq_ignore_ascii_case("P") {
+                    return PlayerAttackOutcome::UnknownTarget {
+                        name: name.to_owned(),
+                    };
+                }
+                if !target.is_alive() {
+                    return PlayerAttackOutcome::TargetDead {
+                        target: target.id,
+                        target_name: target.script_id.clone(),
+                    };
+                }
+                if world_position_distance_sq(target.position, player_position) > range_sq {
+                    return PlayerAttackOutcome::TargetOutOfRange {
+                        target: target.id,
+                        target_name: target.script_id.clone(),
+                        range: PLAYER_ATTACK_RANGE,
+                    };
+                }
+                (target.id, target.script_id.clone(), target.position)
+            }
+            None => {
+                let mut best: Option<(f64, CharacterId, String, WorldPosition)> = None;
+                for character in self.entities.characters() {
+                    if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                        continue;
+                    }
+                    let distance = world_position_distance_sq(character.position, player_position);
+                    if distance > range_sq {
+                        continue;
+                    }
+                    let better = match &best {
+                        None => true,
+                        Some((best_distance, best_id, _, _)) => {
+                            distance < *best_distance
+                                || (distance == *best_distance && character.id < *best_id)
+                        }
+                    };
+                    if better {
+                        best = Some((
+                            distance,
+                            character.id,
+                            character.script_id.clone(),
+                            character.position,
+                        ));
+                    }
+                }
+                match best {
+                    Some((_, id, name, position)) => (id, name, position),
+                    None => {
+                        return PlayerAttackOutcome::NoTargetInRange {
+                            range: PLAYER_ATTACK_RANGE,
+                        };
+                    }
+                }
+            }
+        };
+
+        // Face the target before installing the attack controller.
+        let dx = f32::from(target_position.x) - f32::from(player_position.x);
+        let dy = f32::from(target_position.y) - f32::from(player_position.y);
+        if dx != 0.0 || dy != 0.0 {
+            if let Ok(player) = self.entities.character_mut(player_id) {
+                player.facing = dy.atan2(dx);
+            }
+            self.sync_ai_from_entities();
+        }
+
+        let variables = self.vm.variables().clone();
+        let outcome = {
+            let GameSession {
+                entities,
+                ai,
+                ai_actor_for_character,
+                combat,
+                combat_rng,
+                skill_points,
+                dialogue,
+                ..
+            } = self;
+            let mut world = SessionCombatWorld {
+                entities,
+                ai,
+                actor_map: ai_actor_for_character,
+                variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
+            };
+            let request = CombatAttackRequest {
+                actor: player_id.0,
+                command: PLAYER_ATTACK_COMMAND,
+                timing: AttackTiming::wrapper(),
+            };
+            let issued = combat.issue_attack_request(&mut world, request);
+            let mut hit = None;
+            if matches!(issued, Ok(AttackIssueOutcome::Started { .. })) {
+                match combat.apply_hit_198(&mut world, target_id.0, combat_rng) {
+                    Ok(damage) => {
+                        if damage.applied && !damage.died && !damage.respawned {
+                            if let (Some(&target_actor), Some(&player_actor)) = (
+                                world.actor_map.get(&target_id),
+                                world.actor_map.get(&player_id),
+                            ) {
+                                let _ = world.ai.notify_provoked(target_actor, player_actor);
+                            }
+                        }
+                        hit = Some(Ok(damage));
+                    }
+                    Err(error) => hit = Some(Err(error.to_string())),
+                }
+            }
+            (issued, hit)
+        };
+        self.drain_combat_events_into_session();
+        self.mirror_ai_to_entities();
+        match outcome {
+            (Ok(AttackIssueOutcome::Started { command, .. }), Some(Ok(damage))) => {
+                let cooldown_ms = self
+                    .combat
+                    .attack_snapshot(player_id.0)
+                    .map(|slot| slot.cooldown_ms)
+                    .unwrap_or_else(|| AttackTiming::wrapper().cooldown_ms);
+                let _ = command;
+                if damage.applied {
+                    PlayerAttackOutcome::Hit {
+                        target: target_id,
+                        target_name,
+                        damage: -damage.delta,
+                        hp_before: damage.hp_before,
+                        hp_after: damage.hp_after,
+                        died: damage.died,
+                        cooldown_ms,
+                    }
+                } else {
+                    PlayerAttackOutcome::Skipped {
+                        target: target_id,
+                        target_name,
+                        reason: damage.skip_reason,
+                        hp_before: damage.hp_before,
+                        hp_after: damage.hp_after,
+                        cooldown_ms,
+                    }
+                }
+            }
+            (Ok(AttackIssueOutcome::Started { .. }), Some(Err(message))) => {
+                PlayerAttackOutcome::Failed { message }
+            }
+            (Ok(AttackIssueOutcome::Started { .. }), None) => PlayerAttackOutcome::Failed {
+                message: "attack started without a hit result".to_owned(),
+            },
+            (Ok(AttackIssueOutcome::RejectedBusy { .. }), _) => {
+                let snapshot = self.combat.attack_snapshot(player_id.0);
+                PlayerAttackOutcome::Busy {
+                    phase: snapshot
+                        .as_ref()
+                        .map(|slot| slot.phase)
+                        .unwrap_or(AttackPhase::Idle),
+                    cooldown_remaining_ms: snapshot
+                        .as_ref()
+                        .map(|slot| slot.cooldown_remaining_ms)
+                        .unwrap_or(0.0),
+                    cooldown_ms: snapshot
+                        .as_ref()
+                        .map(|slot| slot.cooldown_ms)
+                        .unwrap_or(default_cooldown_ms),
+                }
+            }
+            (Err(error), _) => PlayerAttackOutcome::Failed {
+                message: error.to_string(),
+            },
+        }
+    }
+
+    /// Post the interaction topic `i<CHARACTER_ID>` for the nearest living
+    /// non-player character within [`PLAYER_INTERACT_RANGE`]. Scripts watching
+    /// `MSG-i<CHARACTER_ID>` (for example `iALLIS`) start their dialogue on the
+    /// next tick's VIG poll.
+    pub fn interact_nearest(&mut self) -> PlayerInteractOutcome {
+        self.perform_player_interact(None)
+    }
+
+    /// Interact with a named living non-player character within
+    /// [`PLAYER_INTERACT_RANGE`]. See [`GameSession::interact_nearest`].
+    pub fn interact_with(&mut self, target_name: &str) -> PlayerInteractOutcome {
+        self.perform_player_interact(Some(target_name))
+    }
+
+    fn perform_player_interact(&mut self, target_name: Option<&str>) -> PlayerInteractOutcome {
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return PlayerInteractOutcome::NoPlayer;
+        };
+        if !player.is_alive() {
+            return PlayerInteractOutcome::PlayerDead;
+        }
+        let player_position = player.position;
+        let range_sq = f64::from(PLAYER_INTERACT_RANGE) * f64::from(PLAYER_INTERACT_RANGE);
+        let (target_id, target_name) = match target_name {
+            Some(name) => {
+                let Some(target) = self.entities.find_character_by_name(name) else {
+                    return PlayerInteractOutcome::UnknownTarget {
+                        name: name.to_owned(),
+                    };
+                };
+                if target.script_id.eq_ignore_ascii_case("P") {
+                    return PlayerInteractOutcome::UnknownTarget {
+                        name: name.to_owned(),
+                    };
+                }
+                if !target.is_alive() {
+                    return PlayerInteractOutcome::TargetDead {
+                        target: target.id,
+                        target_name: target.script_id.clone(),
+                    };
+                }
+                if world_position_distance_sq(target.position, player_position) > range_sq {
+                    return PlayerInteractOutcome::TargetOutOfRange {
+                        target: target.id,
+                        target_name: target.script_id.clone(),
+                        range: PLAYER_INTERACT_RANGE,
+                    };
+                }
+                (target.id, target.script_id.clone())
+            }
+            None => {
+                let mut best: Option<(f64, CharacterId, String)> = None;
+                for character in self.entities.characters() {
+                    if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                        continue;
+                    }
+                    let distance = world_position_distance_sq(character.position, player_position);
+                    if distance > range_sq {
+                        continue;
+                    }
+                    let better = match &best {
+                        None => true,
+                        Some((best_distance, best_id, _)) => {
+                            distance < *best_distance
+                                || (distance == *best_distance && character.id < *best_id)
+                        }
+                    };
+                    if better {
+                        best = Some((distance, character.id, character.script_id.clone()));
+                    }
+                }
+                match best {
+                    Some((_, id, name)) => (id, name),
+                    None => {
+                        return PlayerInteractOutcome::NoTargetInRange {
+                            range: PLAYER_INTERACT_RANGE,
+                        };
+                    }
+                }
+            }
+        };
+        let topic = format!("i{target_name}");
+        match self.post_message(&topic) {
+            Ok(()) => PlayerInteractOutcome::Interacted {
+                target: target_id,
+                target_name,
+                topic,
+            },
+            Err(error) => PlayerInteractOutcome::Failed {
+                message: error.to_string(),
+            },
+        }
+    }
+
     /// Reset the AI and combat subsystems for the current world.
     pub(crate) fn reset_ai_combat_state(&mut self) -> Result<(), SessionError> {
         let seed = self.config.seed;

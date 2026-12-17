@@ -237,6 +237,11 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         }
         if capture_ticks.contains(&tick) {
             if let Some(dir) = frames_dir_ref {
+                if args.camera == CameraPreference::Follow && ui_state.in_game {
+                    if let (Some(terrain), Some(world)) = (view.terrain.as_mut(), session.map()) {
+                        let _ = terrain.update_follow_camera(&mut renderer, world, &session);
+                    }
+                }
                 let frame = if ui_state.in_game {
                     render_replay_frame(
                         &mut renderer,
@@ -345,7 +350,12 @@ fn prepare_terrain_view(
 ) -> Option<TerrainView> {
     let world = session.map()?;
     let save_camera = session.loaded_camera_section();
-    match TerrainView::prepare(renderer, data_root, world, save_camera.as_ref(), preference) {
+    let prepared = if preference == CameraPreference::Follow {
+        TerrainView::prepare_following(renderer, data_root, world, session)
+    } else {
+        TerrainView::prepare(renderer, data_root, world, save_camera.as_ref(), preference)
+    };
+    match prepared {
         Ok(view) => {
             if !quiet {
                 if preference == CameraPreference::Save
