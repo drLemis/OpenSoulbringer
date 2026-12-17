@@ -6,3 +6,4 @@
 /references/
 /tmp/
 *.log
+__pycache__/
