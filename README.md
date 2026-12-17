@@ -4,7 +4,7 @@ Clean-room Rust reimplementation of the Soulbringer (2000, Gremlin Interactive) 
 
 ## Status
 
-Phases 0, 1, and 2 are complete. Phase 0 covered environment setup, original-game launch verification, reference gathering, and project scaffold. Phase 1 delivered documented, validated readers for six original data formats and the `inspect` command. Phase 2 delivered the `.s` parser, script VM, host contract, Ghidra dispatch map, and all-scripts validation. Phase 3 (renderer) is next. See the GitHub issue tracker for the full plan.
+Phases 0, 1, 2, and 3 are complete. Phase 0 covered environment setup, original-game launch verification, reference gathering, and project scaffold. Phase 1 delivered documented, validated readers for six original data formats and the `inspect` command. Phase 2 delivered the `.s` parser, script VM, host contract, Ghidra dispatch map, and all-scripts validation. Phase 3 delivered the `D3d7Lib.dll` export analysis, the `wgpu` renderer with headless frame capture and a windowed path, the 640x480 UI canvas, and the frame-diff validation tool. Phase 4 (world and gameplay) is next. See the GitHub issue tracker for the full plan.
 
 ## Quick start
 
@@ -45,6 +45,9 @@ Original game files, extracted assets, reference screenshots, and save files sta
 - `docs/ARCHITECTURE.md` — module boundaries and test seams.
 - `docs/FORMATS.md` — format reference, populated in Phase 1.
 - `docs/SCRIPT_LANG.md` — script language reference, populated in Phase 1 and Phase 2.
-- `docs/RENDERER_API.md` — renderer API reference, populated in Phase 3.
-- `docs/reference/` — Phase 0 reference summaries.
-- `docs/setup/` — environment, installation, and launch notes.
+- `docs/RENDERER_API.md` - authoritative renderer DLL export and engine-operation reference.
+- `docs/notes/renderer-implementation.md` - renderer API summary, backend behavior, and deferred work.
+- `docs/notes/renderer-validation.md` - Phase 3 frame validation evidence and limits.
+- `docs/reference/` - Phase 0 reference summaries.
+- `docs/setup/` - environment, installation, and launch notes.
+- `tools/README.md` - frame-diff and reference-scene tools.

@@ -206,9 +206,20 @@ All renderer-side validation happens before GPU calls, and error paths return `R
 - Phase 4 world/entity/renderer integration: game systems build draw streams over the `Renderer` contract, assign texture handles to game materials, and render HUD/text/world state from `GameSession` snapshots.
 - Phase 5 full game loop: windowed main loop with input and audio, original `data/` texture loading in the game path, checkpoint visual parity, and performance tuning.
 
-## Phase 3.1 reconciliation (export mapping to confirm)
+## Phase 3.1 reconciliation (resolved)
 
-The engine-level contract above is derived from the plan and `docs/reference/soulbringer-modern.md` (a reference claim report about the `soulbringer-modern` proxy mod, not a verified IDL for our binaries). Phase 3.1 DLL analysis may still be running. Items to reconcile when `docs/RENDERER_API.md` and Ghidra notes arrive:
+The engine-level contract above was derived from the plan and `docs/reference/soulbringer-modern.md` before the DLL analysis completed. `docs/RENDERER_API.md`, `ghidra/notes/renderer-dll.md`, and `ghidra/notes/renderer-exports.tsv` now hold the authoritative DLL findings. The contract above still stands for Phase 3.2 scope. Confirmed corrections and open adapter items:
+
+- All 76 exports have loader offsets `0x14..0x140`; the reference's "67 offset rows" is wrong.
+- The game uses 5 bucket state blocks. Buckets 0 and 3 select POINT sampling; buckets 1, 2, 4 default to LINEAR. Bucket 1 seeds ONE/ONE blending; buckets 1 and 4 disable Z write. `Renderer` exposes per-draw filter selection, not bucket state blocks.
+- `SetGlobalPalette` and `SetMaterial` are no-op aliases at the same VA. `DumpScene`, `RenderLogo`, `BufferLock`, `BufferUnLock`, `GetStatusData`, and `SetRenderTarget` are assert stubs. `FlipScene` has 17 guarded static call sites, all skipped when `[0x35767dc] == 0`.
+- The DLL supports 256 texture slots (`0..255`); the ~113 count is runtime game data. `Renderer` texture slots are opaque handles and are not the game's material slot numbers.
+- `OverWriteTexture` refreshes the GPU texture through `IDirect3DDevice7::Load`; `Renderer` has no in-place slot update yet.
+- Descriptor flag `0x40` forces DXT1 when the device exposes format `0x10000`; it is not only a font-page tag. A1R5G5B5 is chosen by the game from device caps.
+- The reported 2x vertex-color scaling is not present in the DLL; default stage state is plain `MODULATE` (texture x diffuse).
+- `StartScene`/`StartFrame` begin, `RenderAllBuffers`/`EndFrame` flush deferred draws, and `EndScene` ends the D3D scene and presents. The game never calls `SetBufferClear`, so the original skips the D3D clear by default; the Phase 3.2 renderer clears to opaque black unless `clear` is called with another color.
+
+The original items kept below for history:
 
 1. **Prototype shapes and offsets:** the reference lists 76 export names, 67 offset rows (`0x14`..`0x11c`), all cdecl, and 9 names without offset rows (`DirectIndexedCommitPrim`, `DumpScene`, `GetDllDescription`, `OsSetWindowHandle`, `OsTaskSwitch`, `RenderLogo`, `RenderTest`, `StealthExtension`, `ViewTexture`). Only `AddTri`/`CommitTri` call shapes and partial argument descriptions are known. Check our `D3d7Lib.dll` export table, ordinals, prototypes, and build (GOG/Steam vs retail) before binding exports to `Renderer` methods.
 2. **`Initialise` and buffer sizing:** reference says `desc+0x28` is the per-(bucket, material) vertex buffer size, game passes 2000, renderer default is 1500, and overflow flushes or allocates buffers. Phase 3.2 has no fixed vertex limit; the replay adapter should reproduce flush/order semantics if captures depend on them.

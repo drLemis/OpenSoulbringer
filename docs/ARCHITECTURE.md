@@ -1,6 +1,6 @@
 # OpenSoulbringer Architecture
 
-Status: Phase 0 skeleton. Later phases update this document as decisions become concrete.
+Status: Phases 0 through 3 are complete. Later phases update this document as decisions become concrete.
 
 ## Purpose
 
@@ -52,4 +52,4 @@ Phase 1 provides the validated `data` readers for `.s` scripts, `.b16` textures,
 
 Phase 2 provides the `.s` parser and AST, the script VM with a host contract and recording mock host, VM-owned state flags, control-flow execution, `RunS`/`TryToRunS`/`RunSetup` handling, and the command registry from the Ghidra dispatch map. All 267 corpus action commands have direct handler tests, and the ignored all-scripts validation executes 1,093 blocks with 0 unknown commands. See `docs/notes/vm-implementation.md`, `ghidra/notes/vm-dispatch.md`, and `ghidra/notes/vm-runtime.md`.
 
-The renderer and gameplay modules are still placeholders.
+Phase 3 provides the `D3d7Lib.dll` export analysis (all 76 cdecl exports mapped to verified D3D7 behavior and engine operations), the `wgpu` renderer with D3D12 default and Vulkan selectable, a headless RGBA frame target with PNG capture, `.b16` texture upload through `data::b16`, the 640x480 virtual UI canvas, clipping, straight-alpha blending, depth-tested world draws, a windowed winit output path, and a Python frame-diff tool. The synthetic 640x480 scene matches an independent CPU reference with 0 differing pixels at tolerance 2 and passes the 2% parity gate. The gameplay modules are still placeholders. See `docs/RENDERER_API.md`, `docs/notes/renderer-implementation.md`, `docs/notes/renderer-validation.md`, and `ghidra/notes/renderer-dll.md`.
