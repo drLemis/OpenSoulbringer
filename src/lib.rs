@@ -13,6 +13,7 @@ pub mod inventory;
 pub mod renderer;
 pub mod save;
 pub mod script;
+pub mod session;
 pub mod world;
 
 /// Package version reported by `--version`.
