@@ -1,0 +1,673 @@
+//! Cutscene playback state and optional FFmpeg decode adapters.
+//!
+//! Phase 1.6 (`data::bink`) parses `intro.bik` metadata and defines the
+//! [`VideoSource`] contract. This module provides:
+//!
+//! - [`CutscenePlayer`]: deterministic timeline, frame presentation events,
+//!   EOF handling, and skip-on-any-input.
+//! - [`FfmpegVideoSource`]: optional video adapter that decodes Bink video to
+//!   raw RGBA8 through an `ffmpeg` subprocess. It fails cleanly when FFmpeg is
+//!   unavailable.
+//! - [`FfmpegAudioSource`]: optional adapter for the Bink audio track as
+//!   interleaved signed 16-bit PCM.
+//!
+//! Tests use stub [`CutsceneFrameSource`] implementations; full decode is
+//! optional at runtime and documented in `docs/notes/audio-implementation.md`.
+
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+use crate::data::bink::{BinkMetadata, VideoFrame, VideoSource, read_metadata};
+use crate::data::{DataError, DataResult};
+
+use super::assets::AudioAssets;
+use super::error::{AudioError, AudioResult};
+
+/// Trait used by [`CutscenePlayer`] for video frames.
+///
+/// This is the existing `data::bink::VideoSource` contract under a
+/// cutscene-facing name.
+pub use crate::data::bink::VideoSource as CutsceneFrameSource;
+
+/// Reason a cutscene stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutsceneEndReason {
+    /// All frames and the final presentation interval finished.
+    Eof,
+    /// An input event skipped the movie.
+    Skipped,
+    /// The frame source returned an error.
+    Error,
+}
+
+/// One cutscene event emitted by [`CutscenePlayer::tick`] or skip handling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutsceneEvent {
+    /// Playback started, before the first frame is presented.
+    Started {
+        frame_count: u32,
+        width: u32,
+        height: u32,
+        fps_num: u32,
+        fps_den: u32,
+    },
+    /// A frame became current for presentation.
+    FramePresented { index: u32, timestamp_ms: u64 },
+    /// The frame source failed or returned an invalid frame.
+    Error { message: String },
+    /// Any-input skip happened.
+    Skipped,
+    /// Playback ended.
+    Finished { reason: CutsceneEndReason },
+}
+
+/// Read-only cutscene state for tests, sessions, and the windowed loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutsceneSnapshot {
+    /// `true` while playback has started and is not finished.
+    pub active: bool,
+    /// `true` after the first tick.
+    pub started: bool,
+    /// `true` after EOF, skip, or decode error.
+    pub done: bool,
+    /// `true` when input skipped playback.
+    pub skipped: bool,
+    /// End reason once done.
+    pub end_reason: Option<CutsceneEndReason>,
+    /// Timeline position in milliseconds.
+    pub elapsed_ms: u64,
+    /// Movie duration in milliseconds.
+    pub duration_ms: u64,
+    /// Total frame count from metadata.
+    pub frame_count: u32,
+    /// Index of the current frame, if a frame is loaded.
+    pub current_frame: Option<u32>,
+    /// Number of frames presented so far.
+    pub frames_presented: u32,
+    /// Frame width in pixels.
+    pub width: u32,
+    /// Frame height in pixels.
+    pub height: u32,
+    /// FPS numerator.
+    pub fps_num: u32,
+    /// FPS denominator.
+    pub fps_den: u32,
+    /// Metadata audio track count.
+    pub audio_track_count: usize,
+    /// Sample rate of audio track 0, if present.
+    pub audio_sample_rate: Option<u16>,
+    /// Channel count of audio track 0, if present.
+    pub audio_channels: Option<u16>,
+}
+
+/// Deterministic cutscene player driven by millisecond ticks.
+pub struct CutscenePlayer {
+    metadata: BinkMetadata,
+    source: Box<dyn CutsceneFrameSource>,
+    started: bool,
+    done: bool,
+    skipped: bool,
+    end_reason: Option<CutsceneEndReason>,
+    elapsed_ms: u64,
+    next_index: u32,
+    frames_presented: u32,
+    current_frame: Option<VideoFrame>,
+    events: Vec<CutsceneEvent>,
+}
+
+impl CutscenePlayer {
+    /// Create a player from a frame source; metadata comes from the source.
+    pub fn new(source: Box<dyn CutsceneFrameSource>) -> Self {
+        let metadata = source.metadata().clone();
+        Self {
+            metadata,
+            source,
+            started: false,
+            done: false,
+            skipped: false,
+            end_reason: None,
+            elapsed_ms: 0,
+            next_index: 0,
+            frames_presented: 0,
+            current_frame: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// Create a player from a concrete source.
+    pub fn from_source<S: CutsceneFrameSource + 'static>(source: S) -> Self {
+        Self::new(Box::new(source))
+    }
+
+    /// Open `intro.bik` metadata and create an FFmpeg-backed player.
+    ///
+    /// The FFmpeg child process starts lazily on the first frame request, so
+    /// this succeeds even when `ffmpeg` is absent; decoding then reports a
+    /// clean error event.
+    pub fn open_intro(path: &Path) -> AudioResult<Self> {
+        let source = FfmpegVideoSource::open(path).map_err(AudioError::from_data)?;
+        Ok(Self::new(Box::new(source)))
+    }
+
+    /// Open `intro.bik` from a game root folder (the folder with `data/`).
+    pub fn open_intro_from_root(game_root: &Path) -> AudioResult<Self> {
+        let assets = AudioAssets::new(game_root);
+        let path = assets
+            .intro_bik_path()
+            .ok_or_else(|| AudioError::new("intro.bik was not found under the game root"))?;
+        Self::open_intro(&path)
+    }
+
+    /// Return the movie metadata.
+    pub fn metadata(&self) -> &BinkMetadata {
+        &self.metadata
+    }
+
+    /// Frame duration in milliseconds (`1000 * fps_den / fps_num`).
+    pub fn frame_duration_ms(&self) -> f64 {
+        if self.metadata.fps_num == 0 {
+            return 0.0;
+        }
+        1000.0 * f64::from(self.metadata.fps_den) / f64::from(self.metadata.fps_num)
+    }
+
+    /// Return the presentation timestamp for a frame index using this movie's
+    /// frame rate.
+    pub fn timestamp_ms(&self, index: u32) -> u64 {
+        timestamp_for(&self.metadata, index)
+    }
+
+    /// Return the current frame, if one has been decoded.
+    pub fn current_frame(&self) -> Option<&VideoFrame> {
+        self.current_frame.as_ref()
+    }
+
+    /// Return all events recorded since construction.
+    pub fn events(&self) -> &[CutsceneEvent] {
+        &self.events
+    }
+
+    /// Return the state snapshot.
+    pub fn snapshot(&self) -> CutsceneSnapshot {
+        let track = self.metadata.audio_tracks.first();
+        CutsceneSnapshot {
+            active: self.started && !self.done,
+            started: self.started,
+            done: self.done,
+            skipped: self.skipped,
+            end_reason: self.end_reason,
+            elapsed_ms: self.elapsed_ms,
+            duration_ms: self.metadata.duration_millis,
+            frame_count: self.metadata.frame_count,
+            current_frame: self.current_frame.as_ref().map(|frame| frame.index),
+            frames_presented: self.frames_presented,
+            width: self.metadata.width,
+            height: self.metadata.height,
+            fps_num: self.metadata.fps_num,
+            fps_den: self.metadata.fps_den,
+            audio_track_count: self.metadata.audio_tracks.len(),
+            audio_sample_rate: track.map(|track| track.sample_rate),
+            audio_channels: track.map(|track| track.channels()),
+        }
+    }
+
+    /// Return `true` when playback is finished.
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Return `true` when input skipped playback.
+    pub fn is_skipped(&self) -> bool {
+        self.skipped
+    }
+
+    /// Advance the movie timeline by `dt_ms` and return newly emitted events.
+    pub fn tick(&mut self, dt_ms: u64) -> Vec<CutsceneEvent> {
+        let mut out = Vec::new();
+        if self.done {
+            return out;
+        }
+        if !self.started {
+            self.started = true;
+            out.push(CutsceneEvent::Started {
+                frame_count: self.metadata.frame_count,
+                width: self.metadata.width,
+                height: self.metadata.height,
+                fps_num: self.metadata.fps_num,
+                fps_den: self.metadata.fps_den,
+            });
+        }
+        self.elapsed_ms = self.elapsed_ms.saturating_add(dt_ms);
+
+        while !self.done && self.next_index < self.metadata.frame_count {
+            let due = self.timestamp_ms(self.next_index);
+            if self.elapsed_ms < due {
+                break;
+            }
+            match self.source.next_frame() {
+                Ok(Some(frame)) => {
+                    let expected_len = frame_rgba_len(&self.metadata);
+                    if frame.index != self.next_index {
+                        let message = format!(
+                            "frame source returned index {}, expected {}",
+                            frame.index, self.next_index
+                        );
+                        out.push(CutsceneEvent::Error { message });
+                        self.finish(CutsceneEndReason::Error, &mut out);
+                        break;
+                    }
+                    if frame.rgba8.len() != expected_len {
+                        let message = format!(
+                            "frame {} has {} RGBA bytes, expected {expected_len}",
+                            frame.index,
+                            frame.rgba8.len()
+                        );
+                        out.push(CutsceneEvent::Error { message });
+                        self.finish(CutsceneEndReason::Error, &mut out);
+                        break;
+                    }
+                    out.push(CutsceneEvent::FramePresented {
+                        index: frame.index,
+                        timestamp_ms: due,
+                    });
+                    self.current_frame = Some(frame);
+                    self.frames_presented = self.frames_presented.saturating_add(1);
+                    self.next_index = self.next_index.saturating_add(1);
+                }
+                Ok(None) => {
+                    self.finish(CutsceneEndReason::Eof, &mut out);
+                    break;
+                }
+                Err(err) => {
+                    out.push(CutsceneEvent::Error {
+                        message: err.message,
+                    });
+                    self.finish(CutsceneEndReason::Error, &mut out);
+                    break;
+                }
+            }
+        }
+
+        if !self.done
+            && self.next_index >= self.metadata.frame_count
+            && self.elapsed_ms >= self.metadata.duration_millis
+        {
+            self.finish(CutsceneEndReason::Eof, &mut out);
+        }
+
+        self.events.extend(out.iter().cloned());
+        out
+    }
+
+    /// Alias for [`CutscenePlayer::tick`] used by the engine loop.
+    pub fn advance(&mut self, dt_ms: u64) -> Vec<CutsceneEvent> {
+        self.tick(dt_ms)
+    }
+
+    /// Skip playback because of any input event; returns emitted events.
+    pub fn skip(&mut self) -> Vec<CutsceneEvent> {
+        let mut out = Vec::new();
+        if self.done {
+            return out;
+        }
+        if !self.started {
+            self.started = true;
+            out.push(CutsceneEvent::Started {
+                frame_count: self.metadata.frame_count,
+                width: self.metadata.width,
+                height: self.metadata.height,
+                fps_num: self.metadata.fps_num,
+                fps_den: self.metadata.fps_den,
+            });
+        }
+        self.skipped = true;
+        out.push(CutsceneEvent::Skipped);
+        self.finish(CutsceneEndReason::Skipped, &mut out);
+        self.events.extend(out.iter().cloned());
+        out
+    }
+
+    /// Handle an input event: any input skips the original intro movie.
+    pub fn handle_input(&mut self, any_input: bool) -> Vec<CutsceneEvent> {
+        if any_input { self.skip() } else { Vec::new() }
+    }
+
+    fn finish(&mut self, reason: CutsceneEndReason, out: &mut Vec<CutsceneEvent>) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        self.end_reason = Some(reason);
+        self.current_frame = None;
+        out.push(CutsceneEvent::Finished { reason });
+    }
+}
+
+fn frame_rgba_len(metadata: &BinkMetadata) -> usize {
+    (metadata.width as usize)
+        .saturating_mul(metadata.height as usize)
+        .saturating_mul(4)
+}
+
+fn timestamp_for(metadata: &BinkMetadata, index: u32) -> u64 {
+    if metadata.fps_num == 0 {
+        return 0;
+    }
+    let numerator =
+        u128::from(index) * 1000 * u128::from(metadata.fps_den) + u128::from(metadata.fps_num) / 2;
+    (numerator / u128::from(metadata.fps_num)) as u64
+}
+
+/// Build FFmpeg arguments for decoding video to raw RGBA8 on stdout.
+pub fn ffmpeg_video_args(path: &Path) -> Vec<OsString> {
+    vec![
+        "-v".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-i".into(),
+        path.as_os_str().to_os_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-an".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgba".into(),
+        "pipe:1".into(),
+    ]
+}
+
+/// Build FFmpeg arguments for decoding audio track 0 to signed 16-bit PCM on
+/// stdout at 44.1 kHz stereo.
+pub fn ffmpeg_audio_args(path: &Path) -> Vec<OsString> {
+    vec![
+        "-v".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-i".into(),
+        path.as_os_str().to_os_string(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-vn".into(),
+        "-f".into(),
+        "s16le".into(),
+        "-acodec".into(),
+        "pcm_s16le".into(),
+        "-ac".into(),
+        "2".into(),
+        "-ar".into(),
+        "44100".into(),
+        "pipe:1".into(),
+    ]
+}
+
+/// Optional FFmpeg subprocess video source implementing [`VideoSource`].
+pub struct FfmpegVideoSource {
+    path: std::path::PathBuf,
+    program: OsString,
+    metadata: BinkMetadata,
+    child: Option<Child>,
+    stdout: Option<ChildStdout>,
+    next_index: u32,
+}
+
+impl FfmpegVideoSource {
+    /// Open metadata for `path` using the `ffmpeg` executable on `PATH`.
+    pub fn open(path: &Path) -> DataResult<Self> {
+        Self::open_with_program(path, "ffmpeg")
+    }
+
+    /// Open metadata for `path` with an explicit FFmpeg executable.
+    pub fn open_with_program(path: &Path, program: impl AsRef<OsStr>) -> DataResult<Self> {
+        let metadata = read_metadata(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            program: program.as_ref().to_os_string(),
+            metadata,
+            child: None,
+            stdout: None,
+            next_index: 0,
+        })
+    }
+
+    fn ensure_started(&mut self) -> DataResult<()> {
+        if self.stdout.is_some() {
+            return Ok(());
+        }
+        let mut command = Command::new(&self.program);
+        command
+            .args(ffmpeg_video_args(&self.path))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|err| {
+            DataError::new(
+                &self.path,
+                format!(
+                    "failed to start ffmpeg video decoder '{}': {err}",
+                    self.program.to_string_lossy()
+                ),
+            )
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            DataError::new(&self.path, "ffmpeg video decoder has no stdout pipe")
+        })?;
+        self.child = Some(child);
+        self.stdout = Some(stdout);
+        Ok(())
+    }
+
+    fn stop_process(&mut self) {
+        self.stdout = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl VideoSource for FfmpegVideoSource {
+    fn metadata(&self) -> &BinkMetadata {
+        &self.metadata
+    }
+
+    fn next_frame(&mut self) -> DataResult<Option<VideoFrame>> {
+        if self.next_index >= self.metadata.frame_count {
+            return Ok(None);
+        }
+        self.ensure_started()?;
+        let frame_bytes = frame_rgba_len(&self.metadata);
+        let mut rgba = vec![0u8; frame_bytes];
+        let stdout = self
+            .stdout
+            .as_mut()
+            .ok_or_else(|| DataError::new(&self.path, "ffmpeg video stdout is not available"))?;
+        let mut filled = 0usize;
+        while filled < frame_bytes {
+            match stdout.read(&mut rgba[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(DataError::new(
+                        &self.path,
+                        format!("failed to read ffmpeg video frame: {err}"),
+                    ));
+                }
+            }
+        }
+        if filled == 0 {
+            self.stop_process();
+            return Ok(None);
+        }
+        if filled < frame_bytes {
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "truncated ffmpeg video frame {}: got {filled} of {frame_bytes} RGBA bytes",
+                    self.next_index
+                ),
+            ));
+        }
+        let index = self.next_index;
+        self.next_index = self.next_index.saturating_add(1);
+        Ok(Some(VideoFrame {
+            index,
+            timestamp_ms: timestamp_for(&self.metadata, index),
+            rgba8: rgba,
+        }))
+    }
+
+    fn seek(&mut self, frame_index: u32) -> DataResult<()> {
+        if frame_index >= self.metadata.frame_count {
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "frame index {frame_index} is outside 0..{}",
+                    self.metadata.frame_count
+                ),
+            ));
+        }
+        self.stop_process();
+        self.next_index = 0;
+        while self.next_index < frame_index {
+            match self.next_frame()? {
+                Some(_) => {}
+                None => {
+                    return Err(DataError::new(
+                        &self.path,
+                        format!("ffmpeg video ended before frame {frame_index}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FfmpegVideoSource {
+    fn drop(&mut self) {
+        self.stop_process();
+    }
+}
+
+/// Optional FFmpeg subprocess audio source for a Bink movie audio track.
+pub struct FfmpegAudioSource {
+    path: std::path::PathBuf,
+    child: Option<Child>,
+    stdout: Option<ChildStdout>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+impl FfmpegAudioSource {
+    /// Start decoding audio track 0 of `path` with `ffmpeg` on `PATH`.
+    pub fn open(path: &Path) -> DataResult<Self> {
+        Self::open_with_program(path, "ffmpeg")
+    }
+
+    /// Start decoding audio track 0 with an explicit FFmpeg executable.
+    pub fn open_with_program(path: &Path, program: impl AsRef<OsStr>) -> DataResult<Self> {
+        let metadata = read_metadata(path)?;
+        let track = metadata
+            .audio_tracks
+            .first()
+            .ok_or_else(|| DataError::new(path, "Bink movie has no audio track to decode"))?;
+        if track.sample_rate == 0 {
+            return Err(DataError::new(path, "Bink audio track has sample rate 0"));
+        }
+        let program = program.as_ref().to_os_string();
+        let mut command = Command::new(&program);
+        command
+            .args(ffmpeg_audio_args(path))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|err| {
+            DataError::new(
+                path,
+                format!(
+                    "failed to start ffmpeg audio decoder '{}': {err}",
+                    program.to_string_lossy()
+                ),
+            )
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            DataError::new(path, "ffmpeg audio decoder has no stdout pipe")
+        })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            child: Some(child),
+            stdout: Some(stdout),
+            sample_rate: 44_100,
+            channels: 2,
+        })
+    }
+
+    /// Output sample rate of the decoded PCM stream.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Output channel count of the decoded PCM stream.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Read up to `max_frames` stereo frames as interleaved signed 16-bit
+    /// samples. Returns an empty vector at EOF.
+    pub fn read_samples(&mut self, max_frames: usize) -> DataResult<Vec<i16>> {
+        let max_bytes = max_frames
+            .saturating_mul(usize::from(self.channels))
+            .saturating_mul(2);
+        if max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let mut bytes = vec![0u8; max_bytes];
+        let stdout = self
+            .stdout
+            .as_mut()
+            .ok_or_else(|| DataError::new(&self.path, "ffmpeg audio stdout is not available"))?;
+        let mut filled = 0usize;
+        while filled < max_bytes {
+            match stdout.read(&mut bytes[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(DataError::new(
+                        &self.path,
+                        format!("failed to read ffmpeg audio PCM: {err}"),
+                    ));
+                }
+            }
+        }
+        if filled % 2 != 0 {
+            return Err(DataError::new(
+                &self.path,
+                format!("ffmpeg audio PCM returned an odd byte count ({filled})"),
+            ));
+        }
+        let mut samples = Vec::with_capacity(filled / 2);
+        for pair in bytes[..filled].chunks_exact(2) {
+            samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+        }
+        Ok(samples)
+    }
+}
+
+impl Drop for FfmpegAudioSource {
+    fn drop(&mut self) {
+        self.stdout = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
