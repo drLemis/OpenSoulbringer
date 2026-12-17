@@ -194,3 +194,83 @@ Do not run `unins000.exe`. Do not apply UCyborg's registry fixes. Do not edit or
 5. Restore `data\soul.opt` only if it changed. The baseline hash is `0590571D422949AF611E80B8FD30ADBED5565262E750CADB32E2F9638DCA5D1C`.
 6. Delete any new `DDrawCompat-*.log` files if desired. They are runtime diagnostics, not required.
 7. For a full depot rollback, also follow `docs/setup/launch.md`: delete added `ddraw.dll` and DDrawCompat files and run the Steam integrity check for AppID `283310`. Never run `unins000.exe`.
+
+## 8. Verification (2026-12-17)
+
+Status: verified on this PC. The game ran in a true overlapped window with sound disabled and reached the world in area `eriv`.
+
+### 8.1 Verified recipe
+
+Use these settings. They replace the candidates in section 5.
+
+- `%APPDATA%\GOG\SoulBringer\Config.ini` (92 bytes, SHA-256 `C372CC8EC203B1229069A7F06A84F8270B8E58637EAAFBC23B88CAF4CC2D8964`):
+
+```ini
+[Video]
+Windowed=1
+WindowWidth=640
+WindowHeight=480
+ScaleMode=0
+
+[Misc]
+SkipIntro=1
+```
+
+- `%APPDATA%\GOG\SoulBringer\LauncherConfig.ini`: `Device=4`. All other lines stay unchanged.
+- `flags.dat` lines 11 and 12: `SFX=0` and `MUSIC=0`. Only bytes `0x73` and `0x7C` changed from `0x31` to `0x30`. Result SHA-256 `2349623EE2F5C181234893FC73BD8FBAFCD360CE57F9F0CB8BB38003F92AAD72`.
+- `DDrawCompat-SoulbringeVCnoeax.ini`: unchanged (`FullscreenMode = borderless`, `LogLevel = info`).
+- Launch command: `Start-Process -FilePath 'E:\SteamLibrary\steamapps\common\Soulbringer\SoulbringeVCnoeax.exe' -WorkingDirectory 'E:\SteamLibrary\steamapps\common\Soulbringer'`.
+
+Device selection notes:
+
+- `patch.dll` built a 10-entry device table in the game process. Entry 0 is type 0, entries 1-3 are type 1, and entries 4-9 are type 2.
+- `Device=4` selects a type-2 entry. `patch.dll` sets the type-2 flag, installs its `CreateWindowExA` hook at `0x6B6254`, and uses its DirectDraw wrapper.
+- `Device=0` with `Windowed=1` failed the window requirement. The game IAT slot `0x6B6254` stayed unhooked, the game window kept `WS_POPUP` (`0xB4000000`, minimized at `-32000,-32000`), and the DDrawCompat presentation window had a `2560x1440` client area.
+- Device values 5-9 were not tested.
+
+### 8.2 Window evidence
+
+- Process: `SoulbringeVCnoeax.exe`, title `Soulbringer: Build WIP 2000.`.
+- Game window class: `Soulbringer: Build WIP 2000.`.
+- Game window style: `0x14CF0000` (`WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPSIBLINGS`). Extended style: `0x00000100` (`WS_EX_WINDOWEDGE`). The window has a caption, system menu, and resize frame.
+- Outer window rectangle: `(0,0) 656x519`. Client rectangle: `640x480` at client origin `(8,31)`.
+- `DDrawCompatPresentationWindow` (`[DDrawCompat] Soulbringer: Build WIP 2000.`): visible, rect `(0,0) 656x519`, client `656x519`. It matches the game window and does not cover the 2560x1440 desktop.
+- A foreground screen grab of the `656x519` window region showed the title bar and the full game client. A `PrintWindow` call on the game window returned a blank white image. `PrintWindow` on the presentation window worked.
+
+### 8.3 Sound checks
+
+- `flags.dat` read `SFX=0` and `MUSIC=0` at launch. `SkipIntro=1` skipped the Bink intro.
+- Windows Core Audio session enumeration during gameplay showed 3 sessions: Steam (inactive), system sounds (inactive), and Wallpaper Engine (active). No session existed for the game process. Default render endpoint peak was `0.0000`.
+- No OS mute or volume change was applied. The config flags alone disabled game sound, and the game created no audio session.
+
+### 8.4 Captures
+
+- `captures/original/main-menu-windowed.png` - `656x519` window capture with title bar and `640x480` client. Shows `New Game`, `Load Game`, `Options`, `Credits`, `Quit`, and the copyright line.
+- `captures/original/map-eriv.png` - `640x480` client crop without title bar for world-rendering comparison. Shows normal gameplay in `eriv` after the arrival dialogue: snowy house and cobblestone path, player character, the right-side action panel (`CUT`, `CUT LOW`, `COMBO`), and the bottom HUD (compass, portrait, red health bar, blue bar). No dialogue portrait or letterbox.
+
+### 8.5 Menu-to-map steps
+
+1. Focus the game window with `AttachThreadInput`, `SetForegroundWindow`, and `SwitchToThisWindow`. Shell commands can take foreground from the game.
+2. Move the in-game star cursor with relative `SendInput` mouse events. `SetCursorPos` and absolute `mouse_event` calls did not move the in-game cursor. On this run the cursor started at window `(8,31)`.
+3. Move `(+320,+171)` and left-click to open `Load Game`.
+4. The install had no `data\save\save.dat` initially. The first visit to `Load Game` created an empty `data\save\save.dat` with five blank rows. Clicking a blank row called `doerrorexit()` and exited with code 0.
+5. Copy the untouched template `data\save.dat` (680 bytes, SHA-256 `0DE242D40923A102387184AF121A39EAA245DC6A14E1002D196ED24771C02E35`) to `data\save\save.dat`. The load panel then showed the five recorded slots (`1`, `12`, `13`, `14`, `oldest`).
+6. Only `data\save\save-1` had files. The first slot load exited through `doerrorexit()` while the other eight slot folders were empty. After temporary copies of the `save-1` files (`s_main.sav`, `s_ai.sav`, `s_script.sav`) into the empty slot folders, the first slot loaded. The exact folder-to-row mapping was not determined.
+7. Click the first slot row. The loading screen `The Eastern River` appeared. The game loaded at `ER_JETTY` in area `eriv` with the ferryman dialogue active (portrait top-right, subtitles, black letterbox bars).
+8. Left-click repeatedly to advance the ferryman dialogue. After about 20 left-clicks the dialogue ended and the normal gameplay view with HUD appeared. `map-eriv.png` was captured at that point.
+9. Close the game with `CloseMainWindow()`. The DDrawCompat log ended with `DDrawCompat detached successfully`.
+
+### 8.6 Restore status
+
+- Backup folder: `C:\Users\Lemis\AppData\Local\Temp\opencode\soulbringer-backup-20261217`.
+- Restored and hash-matched:
+  - `Config.ini` -> SHA-256 `31FF0B3EDF850D58491970F86A0CF0E8E29C48DD5392B3B1EAD2C57D0F6DF87C`
+  - `LauncherConfig.ini` -> SHA-256 `913E792DE573764DD738FE4F9F5BD97A49F2883DE258D554B02E7E005717A63B`
+  - `flags.dat` -> SHA-256 `4F8943EF581447C9E856137F38D1983B4B01ABEBC9812137B7CB8ACA06E98278`
+  - `DDrawCompat-SoulbringeVCnoeax.ini` -> SHA-256 `981C01980D160D19B74D0E76C1526562DD616919C6EF66D78508BB5530DDF4F6`
+  - `data\soul.opt` -> SHA-256 `0590571D422949AF611E80B8FD30ADBED5565262E750CADB32E2F9638DCA5D1C`. Content is unchanged. The game touched the timestamp.
+- Save files `save-1\s_main.sav` (`61B70AE23D213456250B15136E5DD5CE48E44C823675F0B85B8CE3B4DD777CF6`), `s_ai.sav` (`6CC4EF36483A6DF736B4D5203065C5C2BE13D0239F56CDF972BCEE499934576B`), and `s_script.sav` (`8AD146F5319A6A2320317D914C46B5BE993C2CD9F50AFB88C73A3142ADC7BC98`) are unchanged.
+- Removed the temporary copies from `save-2` and `save0` through `save6`.
+- Removed `data\save\save.dat`, which the test created. The install did not have this file before the test. The template `data\save.dat` stayed unchanged (`0DE242D40923A102387184AF121A39EAA245DC6A14E1002D196ED24771C02E35`).
+- DDrawCompat rewrote its runtime logs in the game root. They are diagnostics only.
+- No code or other docs were changed.
