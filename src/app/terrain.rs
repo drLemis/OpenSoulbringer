@@ -457,11 +457,13 @@ impl TerrainView {
                 snow.count,
             );
             for particle in particles {
+                // Must match the snow alpha in render3d::render_full_frame so
+                // the app scene and full-frame composer stay pixel-identical.
                 let color = Color::rgba(
                     particle.brightness,
                     particle.brightness,
                     particle.brightness,
-                    210,
+                    225,
                 );
                 renderer
                     .draw_screen_rect(

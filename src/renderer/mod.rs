@@ -1021,10 +1021,6 @@ impl Renderer {
         &self.target.color_view
     }
 
-    pub(crate) fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.scene.bind_group_layout
-    }
-
     pub(crate) fn sampler_linear(&self) -> &wgpu::Sampler {
         &self.scene.sampler_linear
     }
