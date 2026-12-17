@@ -96,35 +96,57 @@ capture_tick = 100
 expected_frames = ["frame_100.png"]
 state_comparator = "none"
 capture_mode = "replay"
-reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --camera capture --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
 notes = '''
 ORIGINAL RECIPE (available locally, not tracked):
 captures/original/map-eriv.png is the 640x480 client crop captured after the
 ferryman dialogue ended (docs/setup/windowed-soundless.md sections 8.4-8.5).
-Copy it to <parity-dir>/eriv-arrival/original/frame_100.png. It shows the
-gameplay HUD, active eriv world, player character, and right action panel.
+Copy it to <parity-dir>/eriv-arrival/original/frame_100.png without scaling.
+It shows the gameplay HUD, active eriv world, player character, and right
+action panel.
 
-TICK ALIGNMENT: the original capture is a static post-dialogue screen
-capture with no simulation tick clock. Tick 100 is the aligned checkpoint
-approximation. At tick 100 the replay reports dialogue closed
-(speaking=false, menu_active=false, menu_exit=true).
+CAMERA CALIBRATION: the original capture is from the ER_JETTY arrival view.
+The calibrated render3d capture pose is render3d::capture_camera() (eye
+(12103.55, 4544.64, 1483.12), target (14877.73, 4526.06, 132.41), roll 0,
+zoom 640), selected with --camera capture. It was fitted in wave 3 against
+the original map-eriv.png (docs/notes/render3d-wave3.md). Do not use the
+save-1 CAM or the default new-level camera for this checkpoint.
+
+TICK ALIGNMENT AND INPUT: the original capture is a static post-dialogue
+screen capture with no simulation tick clock. Tick 100 is the aligned
+checkpoint approximation. parity/inputs/eriv-arrival.txt sends skip_speech
+at ticks 1-20 and skip_dialogue at ticks 21-100, which closes the ferryman
+dialogue and holds the post-dialogue state. At tick 100 checkpoint_100.json
+reports dialogue.speaking=false, menu_active=false, current_line_id=null,
+choices=[], and menu_exit=true (no dialogue, menu, or choice active).
 
 REIMPL RECIPE (staged 2026-12-17 under captures/parity/eriv-arrival):
-set SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer and run
-target\debug\opensoulbringer.exe replay --inputs parity/inputs/eriv-arrival.txt --load save-1 --checkpoint-dir <staging-dir> --frames-dir <staging-dir> --checkpoint-ticks 100 --parity --seed 0 --ticks 100
-Two independent runs wrote byte-identical frame_100.png and
-checkpoint_100.json. meta.json differs between staging dirs only in
-commands/replay.frames_dir path echoes (P6-BUG-007). Copy frame_100.png and
-checkpoint_100.json to reimpl/ and meta.json to the checkpoint root.
+set SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer
+Ensure the engine binary is on PATH (prepend target\debug) and run:
+python tools/parity_run.py --manifest parity/checkpoints.toml --parity-dir captures/parity --only eriv-arrival --run-replay --verify-determinism --write-diff --json --report-out captures/parity/report.json
+The harness expands the manifest reimpl_command template above. Two replay
+runs in separate staging directories write byte-identical frame_100.png,
+checkpoint_100.json, and normalized meta.json (P6-BUG-007 fixed in e999334).
+Copy checkpoint_100.json to reimpl/ if refreshing it manually.
 
-BASELINE 2026-12-17: replay frame vs original frame: FAIL, 273,002 / 307,200
-differing pixels = 88.8678% at tolerance 2, threshold 2%. Region breakdown:
-world viewport 96.9510%, world center 98.7960%, HUD right panel 59.0705%,
-HUD bottom bar 75.3750%. The replay frame uses the same top-down world
-renderer as captures/world/eriv.png but adds HUD overlays. Open bugs:
-P6-BUG-001 (world/camera/sprites), P6-BUG-006 (HUD overlay). P6-BUG-002
-replay-capture gap is fixed (not yet verified: dialogue-ferryman original
-still pending). Diff image: captures/parity/eriv-arrival/diff/frame_100.png.
+BASELINE 2026-12-17 (wave-3 full scene + capture camera + post-dialogue
+input, staged locally): replay frame vs original frame is FAIL, 208,190 /
+307,200 differing pixels = 67.7702% at tolerance 2, threshold 2%. Region
+breakdown: world viewport (0,0)-(536,420) 159,756 / 225,120 = 70.9648%;
+world center (150,100)-(450,350) 64,031 / 75,000 = 85.3747%; HUD right
+panel (536,0)-(640,420) 22,542 / 43,680 = 51.6071% (upper 57.7564%, lower
+43.4081%); HUD bottom bar (0,420)-(640,480) 25,892 / 38,400 = 67.4271%
+(left 75.7396%, right 59.1146%). Earlier baselines: orthographic preview
+88.8678% (273,002 / 307,200) and pre-render3d replay restage 81.0137%
+(248,874 / 307,200). Matches the wave-3 capture-camera measurement of
+67.77%. Open bugs: P6-BUG-001 (world/camera residual), P6-BUG-006 (HUD
+overlay), P6-BUG-008 (player Brigand1 placeholder), P6-BUG-009 (.spt types
+1..8 fallback), P6-BUG-010 (HUD colour/filter residual), P6-BUG-011 (object
+shading/order/UV residual), P6-BUG-012 (snow RNG/alpha residual). P6-BUG-002
+replay-capture gap is fixed (dialogue-ferryman original still pending).
+P6-BUG-003 launch CLI verified; P6-BUG-004/005 main-menu 33.9951% still open;
+P6-BUG-007 meta determinism fixed in e999334. Diff image:
+captures/parity/eriv-arrival/diff/frame_100.png.
 '''
 replay_ticks = 100
 

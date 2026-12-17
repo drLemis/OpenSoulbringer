@@ -10,17 +10,20 @@
 # Map/load/save are selected by the replay CLI (for example --load save-1,
 # --map tpalace); events below only schedule deterministic inputs.
 # Capture tick and frame names come from parity/checkpoints.toml.
-# Checkpoint: eriv-arrival
-# Replay setup: --load save-1 (ER_JETTY, eriv), --seed 0, --ticks 100,
-# --checkpoint-ticks 100. Advance the ferryman arrival dialogue with repeated
-# skip_speech inputs (about 20 advances, matching the original windowed run),
-# then let the session settle to tick 100 and capture the normal gameplay view.
-# Tick alignment note (2026-12-17 baseline): the original capture
-# (captures/original/map-eriv.png) is a static post-dialogue screen capture
-# with no simulation tick clock. Tick 100 is the aligned checkpoint
-# approximation. At tick 100 the replay reports dialogue closed
-# (speaking=false, menu_active=false, menu_exit=true). Repeated replay runs
-# wrote byte-identical frame_100.png and checkpoint_100.json.
+# Checkpoint: eriv-arrival (post-dialogue gameplay view at tick 100).
+# Replay setup: --load save-1 (ER_JETTY, eriv), --camera capture, --parity,
+# --seed 0, --ticks 100, --checkpoint-ticks 100.
+# Advance the ferryman arrival dialogue with repeated skip_speech inputs
+# (ticks 1-20), close the dialogue with skip_dialogue at tick 21, and hold
+# skip_dialogue through tick 100 so the later line Hx0001 cannot stay active.
+# At tick 100 checkpoint_100.json reports dialogue.speaking=false,
+# dialogue.menu_active=false, dialogue.current_line_id=null,
+# dialogue.choices=[], and dialogue.menu_exit=true (no menu or choice active).
+# Tick alignment note: the original capture (captures/original/map-eriv.png) is
+# a static post-dialogue screen capture with no simulation tick clock. Tick 100
+# is the aligned checkpoint approximation. Replays with this script are
+# deterministic: repeated runs write byte-identical frame_100.png,
+# checkpoint_100.json, and meta.json.
 tick 1 skip_speech
 tick 2 skip_speech
 tick 3 skip_speech
@@ -42,3 +45,82 @@ tick 18 skip_speech
 tick 19 skip_speech
 tick 20 skip_speech
 tick 21 skip_dialogue
+tick 22 skip_dialogue
+tick 23 skip_dialogue
+tick 24 skip_dialogue
+tick 25 skip_dialogue
+tick 26 skip_dialogue
+tick 27 skip_dialogue
+tick 28 skip_dialogue
+tick 29 skip_dialogue
+tick 30 skip_dialogue
+tick 31 skip_dialogue
+tick 32 skip_dialogue
+tick 33 skip_dialogue
+tick 34 skip_dialogue
+tick 35 skip_dialogue
+tick 36 skip_dialogue
+tick 37 skip_dialogue
+tick 38 skip_dialogue
+tick 39 skip_dialogue
+tick 40 skip_dialogue
+tick 41 skip_dialogue
+tick 42 skip_dialogue
+tick 43 skip_dialogue
+tick 44 skip_dialogue
+tick 45 skip_dialogue
+tick 46 skip_dialogue
+tick 47 skip_dialogue
+tick 48 skip_dialogue
+tick 49 skip_dialogue
+tick 50 skip_dialogue
+tick 51 skip_dialogue
+tick 52 skip_dialogue
+tick 53 skip_dialogue
+tick 54 skip_dialogue
+tick 55 skip_dialogue
+tick 56 skip_dialogue
+tick 57 skip_dialogue
+tick 58 skip_dialogue
+tick 59 skip_dialogue
+tick 60 skip_dialogue
+tick 61 skip_dialogue
+tick 62 skip_dialogue
+tick 63 skip_dialogue
+tick 64 skip_dialogue
+tick 65 skip_dialogue
+tick 66 skip_dialogue
+tick 67 skip_dialogue
+tick 68 skip_dialogue
+tick 69 skip_dialogue
+tick 70 skip_dialogue
+tick 71 skip_dialogue
+tick 72 skip_dialogue
+tick 73 skip_dialogue
+tick 74 skip_dialogue
+tick 75 skip_dialogue
+tick 76 skip_dialogue
+tick 77 skip_dialogue
+tick 78 skip_dialogue
+tick 79 skip_dialogue
+tick 80 skip_dialogue
+tick 81 skip_dialogue
+tick 82 skip_dialogue
+tick 83 skip_dialogue
+tick 84 skip_dialogue
+tick 85 skip_dialogue
+tick 86 skip_dialogue
+tick 87 skip_dialogue
+tick 88 skip_dialogue
+tick 89 skip_dialogue
+tick 90 skip_dialogue
+tick 91 skip_dialogue
+tick 92 skip_dialogue
+tick 93 skip_dialogue
+tick 94 skip_dialogue
+tick 95 skip_dialogue
+tick 96 skip_dialogue
+tick 97 skip_dialogue
+tick 98 skip_dialogue
+tick 99 skip_dialogue
+tick 100 skip_dialogue
