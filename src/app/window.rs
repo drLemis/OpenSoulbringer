@@ -18,7 +18,7 @@ use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
 use crate::renderer::{
-    Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError,
+    Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, TextureId,
     WindowPresenter,
 };
 use crate::session::GameSession;
@@ -32,10 +32,11 @@ use crate::world::{
 
 use super::cli::PlayArgs;
 use super::common::{
-    AppContext, AppError, AppResult, AudioRuntime, configure_session_audio, cursor_to_canvas,
-    dialogue_render_options_from_qol, dialogue_view_from_session,
-    draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
-    present_options_from_display,
+    AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
+    configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
+    dialogue_view_from_session, draw_session_overlays_with_options, frame_limit_interval,
+    load_ui_assets_for_language, present_options_from_display, present_rgba_frame,
+    resolve_intro_path,
 };
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
 use super::inventory_view::{
@@ -218,6 +219,11 @@ struct GameWindowApp {
     accumulated: Duration,
     last_update: Instant,
     game_ticks_elapsed: u64,
+    intro_active: bool,
+    intro_played: bool,
+    intro_texture: Option<TextureId>,
+    intro_texture_size: Option<(u32, u32)>,
+    initial_start_done: bool,
     saved_on_exit: bool,
     exit_requested: bool,
     outcome: Option<AppResult<()>>,
@@ -298,10 +304,129 @@ impl GameWindowApp {
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
             game_ticks_elapsed: 0,
+            intro_active: false,
+            intro_played: false,
+            intro_texture: None,
+            intro_texture_size: None,
+            initial_start_done: false,
             saved_on_exit: false,
             exit_requested: false,
             outcome: None,
         }
+    }
+
+    fn begin_intro_or_start(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.intro_played {
+            let intro_path = resolve_intro_path(&self.ctx.game_root);
+            let decision = decide_intro(
+                self.audio.flags(),
+                self.intro_played,
+                self.args.skip_intro,
+                false,
+                intro_path,
+            );
+            match decision {
+                IntroDecision::Play(path) => match self.audio.start_intro(&path) {
+                    Ok(()) => {
+                        self.intro_active = true;
+                        self.intro_texture = None;
+                        self.intro_texture_size = None;
+                        self.accumulated = Duration::ZERO;
+                        return;
+                    }
+                    Err(message) => {
+                        eprintln!(
+                            "warning: cannot start intro cutscene, continuing to main menu: {message}"
+                        );
+                        self.intro_played = true;
+                    }
+                },
+                IntroDecision::Skip(reason) => {
+                    self.intro_played = true;
+                    if reason == IntroSkipReason::MissingAsset {
+                        eprintln!(
+                            "warning: intro cutscene data\\intro.bik not found, continuing to main menu"
+                        );
+                    }
+                }
+            }
+        }
+        self.start_configured_initial_content(event_loop);
+    }
+
+    fn start_configured_initial_content(&mut self, event_loop: &ActiveEventLoop) {
+        if self.initial_start_done {
+            return;
+        }
+        self.initial_start_done = true;
+        if let Some(map) = self.args.map.clone() {
+            self.start_new_game(&map);
+            if self.args.auto_quit_after_ticks.is_some() && !self.in_game {
+                if let Some(status) = self.status.clone() {
+                    eprintln!("error: {status}");
+                    self.outcome = Some(Err(AppError::runtime(status)));
+                    event_loop.exit();
+                }
+            }
+        } else if let Some(target) = self.args.load.clone() {
+            self.load_game_target(&target);
+            if self.args.auto_quit_after_ticks.is_some() && !self.in_game {
+                if let Some(status) = self.status.clone() {
+                    eprintln!("error: {status}");
+                    self.outcome = Some(Err(AppError::runtime(status)));
+                    event_loop.exit();
+                }
+            }
+        } else if self.args.auto_quit_after_ticks.is_some() {
+            self.start_new_game("eriv");
+            if !self.in_game {
+                if let Some(status) = self.status.clone() {
+                    eprintln!("error: {status}");
+                    self.outcome = Some(Err(AppError::runtime(status)));
+                    event_loop.exit();
+                }
+            }
+        }
+    }
+
+    fn advance_intro(&mut self, dt: Duration, event_loop: &ActiveEventLoop) {
+        let dt_ms = u64::try_from(dt.as_millis()).unwrap_or(u64::MAX);
+        let tick = self.audio.advance_cutscene(dt_ms);
+        if let Some(message) = &tick.error {
+            eprintln!("warning: intro cutscene failed, continuing to main menu: {message}");
+        }
+        if tick.skipped {
+            println!("window: intro skipped");
+        }
+        if tick.finished || tick.skipped || tick.error.is_some() {
+            self.finish_intro(event_loop);
+        }
+    }
+
+    fn skip_intro(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.intro_active {
+            return;
+        }
+        let _ = self.audio.skip_cutscene();
+        self.finish_intro(event_loop);
+    }
+
+    fn finish_intro(&mut self, event_loop: &ActiveEventLoop) {
+        self.intro_active = false;
+        self.intro_played = true;
+        self.audio.clear_cutscene();
+        if let Some(texture) = self.intro_texture.take() {
+            if let Some(renderer) = self.renderer.as_mut() {
+                let _ = renderer.release_texture(texture);
+            }
+        }
+        self.intro_texture_size = None;
+        self.accumulated = Duration::ZERO;
+        self.last_update = Instant::now();
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+        self.start_configured_initial_content(event_loop);
     }
 
     fn create_windowed_renderer(&mut self, event_loop: &ActiveEventLoop) -> AppResult<()> {
@@ -474,6 +599,7 @@ impl GameWindowApp {
     fn start_new_game(&mut self, map: &str) {
         match self.session.load_map(map) {
             Ok(_) => {
+                self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.enter_game();
             }
@@ -487,6 +613,7 @@ impl GameWindowApp {
     fn load_game_target(&mut self, target: &str) {
         match self.ctx.load_save_target(&mut self.session, target) {
             Ok(description) => {
+                self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
                 self.enter_game();
@@ -659,6 +786,7 @@ impl GameWindowApp {
         }
         match self.ctx.load_quick_session(&mut self.session) {
             Ok(description) => {
+                self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.inventory_open = false;
                 self.dialogue_log_open = false;
@@ -673,6 +801,12 @@ impl GameWindowApp {
     }
 
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
+        if self.intro_active {
+            if event.state == ElementState::Pressed && !event.repeat {
+                self.skip_intro(event_loop);
+            }
+            return;
+        }
         let PhysicalKey::Code(code) = event.physical_key else {
             return;
         };
@@ -909,6 +1043,7 @@ impl GameWindowApp {
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
+        self.audio.sync_session_events(&self.session);
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
         if !self.session.dialogue().menu_active() {
             self.hovered_dialogue_row = None;
@@ -932,7 +1067,14 @@ impl GameWindowApp {
             self.fail(error, event_loop);
             return;
         }
-        let draw_result = if !self.in_game {
+        let draw_result = if self.intro_active {
+            draw_intro_frame(
+                renderer,
+                &self.audio,
+                &mut self.intro_texture,
+                &mut self.intro_texture_size,
+            )
+        } else if !self.in_game {
             draw_menu_frame(
                 renderer,
                 self.ui.as_ref(),
@@ -1005,37 +1147,7 @@ impl ApplicationHandler for GameWindowApp {
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
-        if let Some(map) = self.args.map.clone() {
-            self.start_new_game(&map);
-            if self.args.auto_quit_after_ticks.is_some() && !self.in_game {
-                if let Some(status) = self.status.clone() {
-                    eprintln!("error: {status}");
-                    self.outcome = Some(Err(AppError::runtime(status)));
-                    event_loop.exit();
-                    return;
-                }
-            }
-        } else if let Some(target) = self.args.load.clone() {
-            self.load_game_target(&target);
-            if self.args.auto_quit_after_ticks.is_some() && !self.in_game {
-                if let Some(status) = self.status.clone() {
-                    eprintln!("error: {status}");
-                    self.outcome = Some(Err(AppError::runtime(status)));
-                    event_loop.exit();
-                    return;
-                }
-            }
-        } else if self.args.auto_quit_after_ticks.is_some() {
-            self.start_new_game("eriv");
-            if !self.in_game {
-                if let Some(status) = self.status.clone() {
-                    eprintln!("error: {status}");
-                    self.outcome = Some(Err(AppError::runtime(status)));
-                    event_loop.exit();
-                    return;
-                }
-            }
-        }
+        self.begin_intro_or_start(event_loop);
         self.last_update = Instant::now();
     }
 
@@ -1050,6 +1162,28 @@ impl ApplicationHandler for GameWindowApp {
         };
         if window.id() != window_id {
             return;
+        }
+        if self.intro_active {
+            match &event {
+                WindowEvent::KeyboardInput { event, .. } => {
+                    self.handle_key(event, event_loop);
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                } => {
+                    self.skip_intro(event_loop);
+                    if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -1165,6 +1299,22 @@ impl ApplicationHandler for GameWindowApp {
             .duration_since(self.last_update)
             .min(Duration::from_millis(250));
         self.last_update = now;
+        if self.intro_active {
+            self.advance_intro(dt, event_loop);
+            if self.exit_requested {
+                return;
+            }
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+            let frame_limit = self.ctx.resolved.effective.display.frame_limit;
+            if let Some(frame_time) = frame_limit_interval(frame_limit) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(now + frame_time));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+            return;
+        }
         if self.in_game && !self.paused {
             self.accumulated += dt;
             let tick_dt = Duration::from_millis(TICK_MS);
@@ -1201,6 +1351,7 @@ impl ApplicationHandler for GameWindowApp {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.audio.shutdown();
         if self.persist_window {
             if let Some(window) = self.window.as_ref() {
                 let size = window.inner_size();
@@ -1233,6 +1384,18 @@ impl ApplicationHandler for GameWindowApp {
             }
         }
     }
+}
+
+fn draw_intro_frame(
+    renderer: &mut Renderer,
+    audio: &AudioRuntime,
+    texture: &mut Option<TextureId>,
+    texture_size: &mut Option<(u32, u32)>,
+) -> Result<(), String> {
+    if let Some((width, height, rgba)) = audio.cutscene_frame_rgba() {
+        present_rgba_frame(renderer, texture, texture_size, width, height, rgba)?;
+    }
+    Ok(())
 }
 
 fn draw_box(renderer: &mut Renderer, rect: Rect, fill: Color, border: Color) -> Result<(), String> {

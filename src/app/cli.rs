@@ -27,6 +27,7 @@ pub struct PlayArgs {
     pub load: Option<String>,
     pub seed: Option<u64>,
     pub auto_quit_after_ticks: Option<u64>,
+    pub skip_intro: bool,
 }
 
 /// Arguments for deterministic headless replay (`opensoulbringer replay ...`).
@@ -105,6 +106,7 @@ Play options:
   --load <SLOT|DIR>      Save slot/name/directory for Load Game (starts directly)
   --seed <N>             Deterministic simulation/AI/combat seed (default 0)
   --auto-quit-after-ticks <N>  Exit after N in-game simulation ticks (smoke tests)
+  --skip-intro           Do not play data\intro.bik before the main menu
   --parity               Reject non-default parity-affecting options
 
 Replay options:
@@ -290,6 +292,10 @@ fn parse_play(args: &[String]) -> Result<Command, ParseError> {
             "--parity" => {
                 no_inline_value(inline, flag)?;
                 parsed.parity = true;
+            }
+            "--skip-intro" => {
+                no_inline_value(inline, flag)?;
+                parsed.skip_intro = true;
             }
             "--config" => {
                 let value = take_value(args, &mut index, inline, flag)?;

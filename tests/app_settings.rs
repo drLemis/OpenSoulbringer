@@ -223,13 +223,13 @@ mute_on_focus_loss = true
     );
     let ctx = resolve_ctx(&fixture, "config.toml");
     let mut audio = AudioRuntime::new(&ctx.game_root, &ctx.resolved, 3);
-    let baseline_events = audio.engine.backend().events().len();
+    let baseline_events = audio.engine.backend().null_events().len();
 
     audio.set_window_focus(false);
     assert!(audio.is_focus_muted());
     assert_close(audio.engine.volumes().master, 0.0, "muted master");
     assert_close(audio.engine.volumes().music, 0.75, "music unchanged");
-    let events = audio.engine.backend().events();
+    let events = audio.engine.backend().null_events();
     assert_eq!(events.len(), baseline_events + 1);
     assert_eq!(
         events.last(),
@@ -243,12 +243,15 @@ mute_on_focus_loss = true
 
     // Repeated focus loss does not emit duplicate volume events.
     audio.set_window_focus(false);
-    assert_eq!(audio.engine.backend().events().len(), baseline_events + 1);
+    assert_eq!(
+        audio.engine.backend().null_events().len(),
+        baseline_events + 1
+    );
 
     audio.set_window_focus(true);
     assert!(!audio.is_focus_muted());
     assert_close(audio.engine.volumes().master, 0.5, "restored master");
-    let events = audio.engine.backend().events();
+    let events = audio.engine.backend().null_events();
     assert_eq!(events.len(), baseline_events + 2);
     assert_eq!(
         events.last(),
@@ -280,11 +283,11 @@ mute_on_focus_loss = false
     );
     let ctx = resolve_ctx(&fixture, "config.toml");
     let mut audio = AudioRuntime::new(&ctx.game_root, &ctx.resolved, 3);
-    let baseline_events = audio.engine.backend().events().len();
+    let baseline_events = audio.engine.backend().null_events().len();
     audio.set_window_focus(false);
     assert!(!audio.is_focus_muted());
     assert_close(audio.engine.volumes().master, 0.5, "master unchanged");
-    assert_eq!(audio.engine.backend().events().len(), baseline_events);
+    assert_eq!(audio.engine.backend().null_events().len(), baseline_events);
 }
 
 #[test]

@@ -603,3 +603,72 @@ Earlier statements in this note that display present options, window
 persistence, language selection, or audio volume/focus wiring were unwired
 are superseded by this follow-up. Input rebinding, dialogue log/contrast, and
 inventory view QoL hooks remain open for P6.7b.
+
+## P6.5 app integration: real backend, intro playback, and forwarding
+
+Status: implemented in `src/app/**` and `tests/app*.rs`; `src/audio/**`,
+`src/session/**`, `src/config/**`, `src/launcher/**`, and `Cargo.toml` are
+unchanged. Default tests, headless play, and replay remain on
+`NullSoundBackend` with no device dependency. No original game file was
+modified and the original game was not launched.
+
+### CLI and backend wiring
+
+- `play --skip-intro` is new (`PlayArgs.skip_intro`, listed in `--help`). It
+  skips `data\intro.bik` even when `flags.dat` has `FRONTEND=1`.
+- Windowed `AudioRuntime` now uses `AudioEngine<SelectedSoundBackend>`.
+  `select_audio_backend(flags, OPENSOULBRINGER_AUDIO)` chooses `RealOrNull`
+  when `SFX` or `MUSIC` is non-zero (or the env forces real) and `Null`
+  otherwise; env `null|off|none|disabled|0` forces Null and `real|winmm|on|1`
+  forces RealOrNull. Headless/replay never construct `AudioRuntime`, so they
+  never read the env var or open a device.
+- Real open failure logs one warning and falls back to the recording Null
+  backend; diagnostics stay available via `AudioRuntime::backend_diagnostic`,
+  `backend_selection`, and `is_real_backend`. Missing files/tables remain
+  tolerated and never block launch.
+- Configured `[audio]` master/music/sfx/voice volumes seed the engine and the
+  selected backend (including the Null fallback's recorded `VolumesSet`).
+  `AudioRuntime::set_window_focus` mutes/unmutes master, pauses/resumes the real
+  mixer when `mute_on_focus_loss` is on, and the window mirrors the same gains
+  to the session Null engine. `AudioRuntime::shutdown` closes the cutscene child
+  and joins/closes the winmm device on window exit (idempotent, also covered by
+  `Drop`).
+- Windowed play forwards new `GameSession::audio_events()` (script SFX/music
+  commands and dialogue voice starts/stops) into `AudioRuntime.engine` after
+  `session.tick()`, after map/save load, and after quickload. Volume,
+  attached-SFX, gate, and cutscene events are not forwarded. Exactly what plays
+  is tabulated in `docs/notes/audio-backend.md` section 6.2.
+
+### Intro cutscene flow
+
+- After window/renderer creation, `GameWindowApp::begin_intro_or_start` calls
+  `decide_intro(flags, intro_played, --skip-intro, headless, intro_path)`.
+  `FRONTEND=1` with existing `data\intro.bik` and no skip plays before the main
+  menu or direct `--map`/`--load` start; `FRONTEND=0`, missing asset, missing
+  FFmpeg/decode error, `--skip-intro`, and headless/replay skip without
+  blocking.
+- Playback uses the engine-owned `CutscenePlayer` + `FfmpegVideoSource` via
+  `AudioRuntime::start_intro` / `advance_cutscene` / `skip_cutscene` /
+  `clear_cutscene`. `about_to_wait` advances the cutscene with real elapsed dt
+  (250 ms cap) and redraws instead of running game ticks/menu input.
+- `present_rgba_frame` uploads/updates the current 320x240 RGBA8 frame into a
+  texture and draws it through `fit_frame_rect` (linear filtered UI quad,
+  centered fit; 320x240 fills 640x480 at 2x) into the offscreen frame, then the
+  existing `WindowPresenter` presents it unchanged. Any pressed key (non-repeat)
+  or mouse button skips; the same input is consumed by the intro. Finish, skip,
+  or error releases the texture, clears the cutscene (killing/joining FFmpeg),
+  sets `intro_played = true`, logs errors clearly, and continues to the menu or
+  configured initial content. Replay/headless frames and checkpoints are
+  untouched.
+
+### Tests and results
+
+- `cargo test --test app_audio_cutscene --test app_settings --test app_cli --test replay_cli -- --test-threads=1`: `app_audio_cutscene` 7 passed (1 ignored real-data), `app_settings` 8 passed, `app_cli` 2 passed, `replay_cli` 5 passed; 0 failed.
+- `SOULBRINGER_GAME_DIR=... cargo test --test app_audio_cutscene intro_decision_and_metadata_with_real_data -- --ignored --test-threads=1`: 1 passed (original `flags.dat` FRONTEND=1, `data/intro.bik`, 320x240, 2461 frames, 640x480 fit rect).
+- `cargo test --test app_window -- --ignored --test-threads=1`: 5 passed, including new audio-enabled `--skip-intro` smoke with `OPENSOULBRINGER_AUDIO=real` and invalid-intro fallback smoke; no process or device left running.
+- `cargo test --lib --tests -- --test-threads=1`: all enabled tests passed, 0 failed (ignored original-data and manual-device tests remain ignored).
+- `rustfmt --edition 2024` on touched Rust files: clean.
+
+Remaining gaps: ambient `wsfx.dat` scheduling, cutscene audio/video sync (Bink
+audio is not mixed), 3D pan/attenuation and EAX reverb, attached SFX forwarding,
+and synchronous FFmpeg decode on the UI thread.

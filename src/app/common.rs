@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audio::{
-    AudioAssets, AudioEngine, AudioEngineConfig, AudioVolumes, FlagsFile, NullSoundBackend,
-    WavTable, load_flags,
+    AudioAssets, AudioEngine, AudioEngineConfig, AudioError, AudioEvent, AudioEventKind,
+    AudioVolumes, CutsceneEndReason, CutsceneEvent, CutsceneFrameSource, FlagsFile,
+    SelectedSoundBackend, SfxPlayOptions, SoundBackend, WavTable, load_flags, should_play_intro,
 };
 use crate::config::root::find_child_ci;
 use crate::config::{
@@ -15,7 +16,10 @@ use crate::config::{
     ResolvedConfig, SaveSection, normalize_root,
 };
 use crate::dialogue::load_uni_dictionary;
-use crate::renderer::{Color, PresentOptions, PresentRect, Renderer, RgbaFrame, present_rect};
+use crate::renderer::{
+    Color, FilterMode, PresentOptions, PresentRect, Quad, Rect, Renderer, RgbaFrame, TextureId,
+    present_rect,
+};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QuickSaveMetadata, SaveDat, WriteOptions,
     configured_quicksave_paths, configured_save_dat_path, configured_slot_paths, resolve_data_dir,
@@ -757,12 +761,253 @@ pub fn cursor_to_canvas(
     (x, y)
 }
 
-/// Headless audio runtime wired to the session for windowed play. `NullSoundBackend`
-/// records backend calls (`SfxStart`, `MusicStart`, `VoiceStart`, `VolumesSet`,
-/// stop/fade variants) and never opens an audio device.
+/// Environment variable that overrides the windowed audio backend choice.
+///
+/// Values `null`, `off`, `none`, `disabled`, and `0` force the headless
+/// [`NullSoundBackend`](crate::audio::NullSoundBackend). Values `real`,
+/// `winmm`, `on`, and `1` try the real `winmm` device (with Null fallback).
+/// Unset, empty, or any other value follows `flags.dat`: the real backend is
+/// attempted only when `SFX` or `MUSIC` is non-zero.
+pub const AUDIO_BACKEND_ENV: &str = "OPENSOULBRINGER_AUDIO";
+
+/// Selected output backend for a windowed audio runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioBackendSelection {
+    /// Use the deterministic Null backend without opening a device.
+    Null,
+    /// Try the real `winmm` backend and fall back to Null on failure.
+    RealOrNull,
+}
+
+/// Decide whether the windowed runtime should try the real audio device.
+///
+/// Headless play and replay never call this path; they always use
+/// [`AudioEngine::new`] with `NullSoundBackend`. Windowed play calls it with
+/// the parsed `flags.dat` and the optional [`AUDIO_BACKEND_ENV`] value.
+pub fn select_audio_backend(
+    flags: &FlagsFile,
+    env_override: Option<&str>,
+) -> AudioBackendSelection {
+    if let Some(value) = env_override {
+        let normalized = value.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "null" | "off" | "none" | "disabled" | "0" => return AudioBackendSelection::Null,
+            "real" | "winmm" | "on" | "1" => return AudioBackendSelection::RealOrNull,
+            _ => {}
+        }
+    }
+    if flags.audio_initialized() {
+        AudioBackendSelection::RealOrNull
+    } else {
+        AudioBackendSelection::Null
+    }
+}
+
+fn audio_null_reason(flags: &FlagsFile, audio_env: Option<&str>) -> String {
+    if let Some(value) = audio_env {
+        let normalized = value.trim().to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "null" | "off" | "none" | "disabled" | "0"
+        ) {
+            return format!("audio device disabled by {AUDIO_BACKEND_ENV}={value}");
+        }
+    }
+    if !flags.audio_initialized() {
+        return "audio disabled by flags.dat (SFX=0 and MUSIC=0)".to_owned();
+    }
+    "audio device disabled".to_owned()
+}
+
+/// Why the windowed intro cutscene was not started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroSkipReason {
+    /// Headless play/replay never presents cutscenes.
+    HeadlessMode,
+    /// The process-local "intro already played or skipped" flag is set.
+    AlreadyPlayed,
+    /// `--skip-intro` was passed on the command line.
+    CliSkip,
+    /// `flags.dat` has `FRONTEND=0` or is missing/invalid.
+    FrontendDisabled,
+    /// `data\intro.bik` does not exist under the game root.
+    MissingAsset,
+}
+
+impl IntroSkipReason {
+    /// Stable short label for diagnostics and tests.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HeadlessMode => "headless",
+            Self::AlreadyPlayed => "already_played",
+            Self::CliSkip => "cli_skip",
+            Self::FrontendDisabled => "frontend_disabled",
+            Self::MissingAsset => "missing_asset",
+        }
+    }
+}
+
+/// Result of the windowed intro decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntroDecision {
+    /// Play the cutscene from this `intro.bik` path.
+    Play(PathBuf),
+    /// Skip the cutscene for the given reason and continue to the menu/game.
+    Skip(IntroSkipReason),
+}
+
+/// Resolve `data\intro.bik` (or `<game_root>\intro.bik`) without opening it.
+pub fn resolve_intro_path(game_root: &Path) -> Option<PathBuf> {
+    AudioAssets::new(game_root).intro_bik_path()
+}
+
+/// Decide whether windowed play should start the intro cutscene.
+///
+/// `FRONTEND=1` and no process-local played/skipped flag are required.
+/// Headless play/replay, `--skip-intro`, and missing `data\intro.bik` skip it.
+pub fn decide_intro(
+    flags: &FlagsFile,
+    already_played: bool,
+    cli_skip: bool,
+    headless: bool,
+    intro_path: Option<PathBuf>,
+) -> IntroDecision {
+    if headless {
+        return IntroDecision::Skip(IntroSkipReason::HeadlessMode);
+    }
+    if already_played {
+        return IntroDecision::Skip(IntroSkipReason::AlreadyPlayed);
+    }
+    if cli_skip {
+        return IntroDecision::Skip(IntroSkipReason::CliSkip);
+    }
+    if !should_play_intro(flags, already_played) {
+        return IntroDecision::Skip(IntroSkipReason::FrontendDisabled);
+    }
+    match intro_path {
+        Some(path) if path.is_file() => IntroDecision::Play(path),
+        _ => IntroDecision::Skip(IntroSkipReason::MissingAsset),
+    }
+}
+
+/// Fit a source frame into a canvas while preserving aspect ratio, centered.
+pub fn fit_frame_rect(
+    source_width: u32,
+    source_height: u32,
+    canvas_width: f32,
+    canvas_height: f32,
+) -> Rect {
+    if source_width == 0 || source_height == 0 || canvas_width <= 0.0 || canvas_height <= 0.0 {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let source_width = source_width as f32;
+    let source_height = source_height as f32;
+    let scale = (canvas_width / source_width).min(canvas_height / source_height);
+    let width = source_width * scale;
+    let height = source_height * scale;
+    Rect::new(
+        (canvas_width - width) * 0.5,
+        (canvas_height - height) * 0.5,
+        width,
+        height,
+    )
+}
+
+/// Upload (or update) a tightly packed RGBA8 frame as a texture and draw it
+/// fit onto the 640x480 UI canvas. Used by the windowed cutscene path; normal
+/// game rendering, replay, and headless frames are unchanged.
+pub fn present_rgba_frame(
+    renderer: &mut Renderer,
+    texture: &mut Option<TextureId>,
+    uploaded_size: &mut Option<(u32, u32)>,
+    source_width: u32,
+    source_height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    if source_width == 0 || source_height == 0 {
+        return Ok(());
+    }
+    let expected = (source_width as usize)
+        .saturating_mul(source_height as usize)
+        .saturating_mul(4);
+    if rgba.len() != expected {
+        return Err(format!(
+            "RGBA frame has {} bytes, expected {expected} for {source_width}x{source_height}",
+            rgba.len()
+        ));
+    }
+    match (*texture, *uploaded_size) {
+        (Some(id), Some((width, height))) if width == source_width && height == source_height => {
+            renderer
+                .update_texture_rgba(id, source_width, source_height, rgba)
+                .map_err(|error| error.to_string())?;
+        }
+        _ => {
+            if let Some(old) = texture.take() {
+                let _ = renderer.release_texture(old);
+            }
+            let id = renderer
+                .create_texture_rgba(source_width, source_height, rgba)
+                .map_err(|error| error.to_string())?;
+            *texture = Some(id);
+            *uploaded_size = Some((source_width, source_height));
+        }
+    }
+    let Some(texture_id) = *texture else {
+        return Err("cutscene texture missing after upload".to_owned());
+    };
+    let (canvas_width, canvas_height) = renderer.ui_canvas_size();
+    let dest = fit_frame_rect(
+        source_width,
+        source_height,
+        canvas_width as f32,
+        canvas_height as f32,
+    );
+    renderer
+        .draw_ui_quad(&Quad::textured(texture_id, dest).with_filter(FilterMode::Linear))
+        .map_err(|error| error.to_string())
+}
+
+/// Outcome of one intro/cutscene tick on [`AudioRuntime`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CutsceneTick {
+    /// Playback started on this tick.
+    pub started: bool,
+    /// Index of the frame presented on this tick, when a new frame is current.
+    pub frame_presented: Option<u32>,
+    /// Input skipped the cutscene on this tick.
+    pub skipped: bool,
+    /// Playback reached EOF, skip, or an error.
+    pub finished: bool,
+    /// End reason reported with `Finished`.
+    pub end_reason: Option<CutsceneEndReason>,
+    /// Decoder error message, when the frame source failed.
+    pub error: Option<String>,
+}
+
+fn load_flags_for_root(game_root: &Path) -> FlagsFile {
+    let flags_path = find_child_ci(game_root, "flags.dat")
+        .or_else(|| find_child_ci(&game_root.join("data"), "flags.dat"));
+    flags_path
+        .as_deref()
+        .and_then(|path| load_flags(path).ok())
+        .unwrap_or_else(|| FlagsFile::parse_str(""))
+}
+
+/// Audio runtime wired to the session for windowed play. Uses the real
+/// `winmm` backend (with a clean Null fallback that records the device error)
+/// when `flags.dat` enables `SFX`/`MUSIC`, and the deterministic
+/// `NullSoundBackend` otherwise, in headless/replay modes, or when
+/// [`AUDIO_BACKEND_ENV`] selects Null.
 pub struct AudioRuntime {
-    /// Audio engine with volumes and asset resolver configured.
-    pub engine: AudioEngine<NullSoundBackend>,
+    /// Audio engine with volumes, assets, and cutscene state configured.
+    pub engine: AudioEngine<SelectedSoundBackend>,
+    /// Parsed `flags.dat` (empty flags when the file is missing).
+    flags: FlagsFile,
+    /// Backend choice made at construction.
+    backend_selection: AudioBackendSelection,
+    /// Device error or Null-selection reason, for diagnostics/status.
+    backend_diagnostic: Option<String>,
     /// Last voice line/part started through the dialogue route.
     last_voice: Option<(String, usize)>,
     /// Configured gains from `[audio]` (before focus-loss mute).
@@ -771,18 +1016,31 @@ pub struct AudioRuntime {
     focus_mute_enabled: bool,
     /// True while the app has muted master volume due to focus loss.
     focus_muted: bool,
+    /// Number of session audio-log events already forwarded to the real engine.
+    forwarded_session_events: usize,
+    /// Last session event forwarded, used to recover after the bounded log trims.
+    last_forwarded_event: Option<AudioEvent>,
 }
 
 impl AudioRuntime {
     /// Initialize audio from `flags.dat`, config volumes, and optional tables.
     /// Missing files are tolerated; audio never blocks play.
+    ///
+    /// Reads [`AUDIO_BACKEND_ENV`] from the process environment.
     pub fn new(game_root: &Path, resolved: &ResolvedConfig, seed: u64) -> Self {
-        let flags_path = find_child_ci(game_root, "flags.dat")
-            .or_else(|| find_child_ci(&game_root.join("data"), "flags.dat"));
-        let flags = flags_path
-            .as_deref()
-            .and_then(|path| load_flags(path).ok())
-            .unwrap_or_else(|| FlagsFile::parse_str(""));
+        let env_override = std::env::var(AUDIO_BACKEND_ENV).ok();
+        Self::new_with_env(game_root, resolved, seed, env_override.as_deref())
+    }
+
+    /// Initialize audio with an explicit [`AUDIO_BACKEND_ENV`] override value.
+    /// Tests use this to force the Null path without touching any device.
+    pub fn new_with_env(
+        game_root: &Path,
+        resolved: &ResolvedConfig,
+        seed: u64,
+        audio_env: Option<&str>,
+    ) -> Self {
+        let flags = load_flags_for_root(game_root);
         let volumes = resolved.to_audio_volumes();
         let mut config = AudioEngineConfig::from_flags(&flags);
         config.volumes = volumes;
@@ -791,7 +1049,28 @@ impl AudioRuntime {
         if language != crate::config::LanguageSetting::Auto {
             config.voice_language = Some(language.as_str().to_owned());
         }
-        let mut engine = AudioEngine::new(config);
+        let selection = select_audio_backend(&flags, audio_env);
+        let (mut engine, backend_diagnostic) = match selection {
+            AudioBackendSelection::RealOrNull => {
+                let engine = AudioEngine::with_real_or_null_backend(config);
+                let diagnostic = engine
+                    .backend()
+                    .fallback_error()
+                    .map(|error| error.to_string());
+                if let Some(message) = &diagnostic {
+                    eprintln!(
+                        "warning: audio device unavailable, using Null sound backend: {message}"
+                    );
+                }
+                (engine, diagnostic)
+            }
+            AudioBackendSelection::Null => {
+                let message = audio_null_reason(&flags, audio_env);
+                let mut backend = SelectedSoundBackend::fallback(AudioError::new(message.clone()));
+                backend.set_volumes(&config.volumes.sanitized());
+                (AudioEngine::with_backend(config, backend), Some(message))
+            }
+        };
         let assets = AudioAssets::new(game_root);
         let wavs_path = find_child_ci(&game_root.join("data"), "wavs.dat")
             .or_else(|| find_child_ci(game_root, "wavs.dat"));
@@ -808,11 +1087,37 @@ impl AudioRuntime {
         }
         Self {
             engine,
+            flags,
+            backend_selection: selection,
+            backend_diagnostic,
             last_voice: None,
             base_volumes: volumes,
             focus_mute_enabled: resolved.effective.audio.mute_on_focus_loss,
             focus_muted: false,
+            forwarded_session_events: 0,
+            last_forwarded_event: None,
         }
+    }
+
+    /// Parsed `flags.dat` used for gates and the intro decision.
+    pub fn flags(&self) -> &FlagsFile {
+        &self.flags
+    }
+
+    /// Backend selection made at construction.
+    pub fn backend_selection(&self) -> AudioBackendSelection {
+        self.backend_selection
+    }
+
+    /// Device error or Null-selection reason, if any. Logged once at startup
+    /// when the real device fails and available for status/diagnostics.
+    pub fn backend_diagnostic(&self) -> Option<&str> {
+        self.backend_diagnostic.as_deref()
+    }
+
+    /// True when the real `winmm` device thread is active.
+    pub fn is_real_backend(&self) -> bool {
+        self.engine.backend().is_real()
     }
 
     /// Configured audio gains from `[audio]` before any focus-loss mute.
@@ -833,9 +1138,10 @@ impl AudioRuntime {
     /// Apply window focus changes for `[audio] mute_on_focus_loss`.
     ///
     /// With the option off this is a no-op. With it on, focus loss sets master
-    /// volume to `0.0` (recording a `VolumesSet` backend event) and focus gain
-    /// restores the configured master gain. Repeated identical focus states
-    /// do not emit duplicate volume events.
+    /// volume to `0.0` (recording a `VolumesSet` backend event), pauses the real
+    /// device mixer, and focus gain restores the configured master gain and
+    /// resumes mixing. Repeated identical focus states do not emit duplicate
+    /// volume events.
     pub fn set_window_focus(&mut self, focused: bool) {
         if !self.focus_mute_enabled {
             return;
@@ -850,6 +1156,7 @@ impl AudioRuntime {
         } else {
             self.engine.set_master_volume(self.base_volumes.master);
         }
+        self.engine.backend_mut().set_paused(should_mute);
     }
 
     /// Advance audio by one simulation tick (100 ms) and route a newly shown
@@ -859,6 +1166,180 @@ impl AudioRuntime {
         self.route_dialogue(session);
         self.engine.advance(100);
         let _ = self.engine.take_events();
+    }
+
+    /// Close the real device thread and drop any cutscene decoder child.
+    /// Idempotent; called on window exit and also covered by `Drop`.
+    pub fn shutdown(&mut self) {
+        self.clear_cutscene();
+        self.engine.backend_mut().close();
+    }
+
+    /// Start the intro/cutscene through the engine-owned `CutscenePlayer` and
+    /// FFmpeg video source. The child process starts lazily on the first tick.
+    pub fn start_intro(&mut self, path: &Path) -> Result<(), String> {
+        self.engine
+            .open_cutscene(path)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Start a caller-supplied cutscene source (tests/embedding).
+    pub fn start_cutscene_source<S: CutsceneFrameSource + 'static>(&mut self, source: S) {
+        self.engine.start_cutscene_source(source);
+    }
+
+    /// Advance the active cutscene by `dt_ms` and summarize its events.
+    pub fn advance_cutscene(&mut self, dt_ms: u64) -> CutsceneTick {
+        self.engine.advance(dt_ms);
+        let events = self.engine.take_events();
+        let mut tick = CutsceneTick::default();
+        for event in events {
+            if let AudioEventKind::Cutscene(cutscene) = event.kind {
+                match cutscene {
+                    CutsceneEvent::Started { .. } => tick.started = true,
+                    CutsceneEvent::FramePresented { index, .. } => {
+                        tick.frame_presented = Some(index);
+                    }
+                    CutsceneEvent::Error { message } => {
+                        tick.finished = true;
+                        tick.end_reason = Some(CutsceneEndReason::Error);
+                        tick.error = Some(message);
+                    }
+                    CutsceneEvent::Skipped => {
+                        tick.skipped = true;
+                    }
+                    CutsceneEvent::Finished { reason } => {
+                        tick.finished = true;
+                        tick.end_reason = Some(reason);
+                    }
+                }
+            }
+        }
+        if !tick.finished {
+            if let Some(player) = self.engine.cutscene() {
+                if player.is_done() {
+                    tick.finished = true;
+                    tick.skipped = player.is_skipped();
+                    tick.end_reason = player.snapshot().end_reason;
+                }
+            }
+        }
+        tick
+    }
+
+    /// Skip the active cutscene (any key or mouse press).
+    pub fn skip_cutscene(&mut self) -> Vec<CutsceneEvent> {
+        let events = self.engine.skip_cutscene();
+        let _ = self.engine.take_events();
+        events
+    }
+
+    /// Drop the cutscene player, killing and joining any FFmpeg child process.
+    pub fn clear_cutscene(&mut self) {
+        self.engine.clear_cutscene();
+        let _ = self.engine.take_events();
+    }
+
+    /// Current cutscene frame as `(width, height, tightly packed RGBA8)`.
+    pub fn cutscene_frame_rgba(&self) -> Option<(u32, u32, &[u8])> {
+        let player = self.engine.cutscene()?;
+        let frame = player.current_frame()?;
+        let metadata = player.metadata();
+        Some((metadata.width, metadata.height, frame.rgba8.as_slice()))
+    }
+
+    /// Forward new session-owned audio engine events (script SFX/music
+    /// commands and dialogue voice starts) to this runtime's backend.
+    ///
+    /// The session keeps its deterministic `NullSoundBackend` engine for
+    /// replay/snapshot state. Windowed play mirrors its playback intents here
+    /// so the real backend (or recording Null fallback) plays the same SFX,
+    /// music transitions, and voice lines. Volume, cutscene, attached-SFX,
+    /// and gate events are not mirrored.
+    pub fn sync_session_events(&mut self, session: &GameSession) {
+        let events = session.audio_events();
+        let mut start = self.forwarded_session_events.min(events.len());
+        let anchor_matches = match (&self.last_forwarded_event, start.checked_sub(1)) {
+            (Some(last), Some(index)) => events.get(index) == Some(last),
+            (None, _) => start == 0,
+            (Some(_), None) => false,
+        };
+        if !anchor_matches {
+            start = match &self.last_forwarded_event {
+                Some(last) => events
+                    .iter()
+                    .rposition(|event| event == last)
+                    .map(|index| index + 1)
+                    .unwrap_or(0),
+                None => 0,
+            };
+        }
+        self.forwarded_session_events = events.len();
+        let pending: Vec<AudioEvent> = events[start..].to_vec();
+        if let Some(last) = pending.last() {
+            self.last_forwarded_event = Some(last.clone());
+        }
+        for event in pending {
+            self.forward_session_event(&event.kind);
+        }
+    }
+
+    fn forward_session_event(&mut self, kind: &AudioEventKind) {
+        match kind {
+            AudioEventKind::SfxStarted {
+                name,
+                target,
+                percent,
+                looped,
+                ..
+            } => {
+                let options = SfxPlayOptions::listener()
+                    .with_target(target.clone())
+                    .with_percent(*percent)
+                    .with_looped(*looped);
+                let _ = self.engine.play_sfx(name, options);
+            }
+            AudioEventKind::SfxStopped { name, .. } => {
+                let _ = self.engine.stop_sfx(name);
+            }
+            AudioEventKind::SfxFadeStarted { name, .. } => {
+                let _ = self.engine.fade_sfx(name);
+            }
+            AudioEventKind::MusicQueued { name, looped } => {
+                let _ = self.engine.play_music_with_loop(name, *looped);
+            }
+            AudioEventKind::MusicStopped { reason, .. } => {
+                if *reason != crate::audio::MusicStopReason::Transition {
+                    self.engine.stop_music();
+                }
+            }
+            AudioEventKind::VoiceStarted {
+                line_id,
+                part,
+                duration_ms,
+                has_audio,
+                ..
+            } => {
+                if *has_audio {
+                    let _ = self
+                        .engine
+                        .start_voice_part(line_id, *part, Some(*duration_ms));
+                }
+            }
+            AudioEventKind::VoiceStopped { reason, .. } => {
+                self.engine.stop_voice(*reason);
+            }
+            AudioEventKind::AttachedAdded { .. }
+            | AudioEventKind::AttachedRemoved { .. }
+            | AudioEventKind::AttachedTriggered { .. }
+            | AudioEventKind::MusicStarted { .. }
+            | AudioEventKind::MusicFadeStarted { .. }
+            | AudioEventKind::VoiceMissing { .. }
+            | AudioEventKind::SamplesChanged { .. }
+            | AudioEventKind::NextAreaSfxRandomSet
+            | AudioEventKind::VolumesChanged(_)
+            | AudioEventKind::Cutscene(_) => {}
+        }
     }
 
     fn route_dialogue(&mut self, session: &mut GameSession) {
