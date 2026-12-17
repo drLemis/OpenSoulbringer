@@ -230,7 +230,7 @@ pub fn prepare_launch(
     engine_override: Option<&Path>,
     write_config_if_missing: bool,
 ) -> Result<LaunchPlan, LauncherError> {
-    let resolved = Config::resolve(request)?;
+    let mut resolved = Config::resolve(request)?;
     if resolved.effective.data.root.as_os_str().is_empty() {
         return Err(LauncherError::NoDataRoot {
             message: resolved.missing_data_root_message(),
@@ -249,9 +249,23 @@ pub fn prepare_launch(
 
     if write_config_if_missing {
         if !resolved.config_exists {
-            resolved
-                .base_config
-                .save_file(&resolved.config_path.path, &SaveOptions::default())?;
+            // First-run headless setup: persist the normalized data root and a
+            // recent entry, while leaving other CLI overrides out of the file.
+            let mut config = resolved.base_config.clone();
+            config.data.root = game_root.clone();
+            config
+                .data
+                .recent
+                .retain(|entry| !paths_equal_ci(entry, &game_root));
+            config.data.recent.insert(0, game_root.clone());
+            if config.data.recent.len() > MAX_RECENT_ROOTS {
+                config.data.recent.truncate(MAX_RECENT_ROOTS);
+            }
+            config.save_file(&resolved.config_path.path, &SaveOptions::default())?;
+            resolved.base_config = config;
+            resolved.config_exists = true;
+            resolved.config_sha256 =
+                crate::config::sha256_file_or_empty(&resolved.config_path.path);
         } else if resolved.needs_rewrite {
             let migrated_from = resolved
                 .found_schema_version
@@ -266,6 +280,8 @@ pub fn prepare_launch(
                 warnings: resolved.warnings.clone(),
             };
             loaded.save_migrated(&resolved.config_path.path)?;
+            resolved.config_sha256 =
+                crate::config::sha256_file_or_empty(&resolved.config_path.path);
         }
     }
 

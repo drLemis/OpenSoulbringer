@@ -17,22 +17,32 @@ C runtime linkage for the release binaries: 'static' (default, self-contained
 .PARAMETER SkipZip
 Do not create dist/opensoulbringer-<version>-windows-x64.zip.
 
+.PARAMETER StageOnly
+Skip cargo build and reuse existing release binaries from the dist folder or
+target\release. Regenerate docs, version.json, and SHA256SUMS.txt only.
+
 .EXAMPLE
 pwsh -NoProfile -File scripts\build_dist.ps1
 
 .EXAMPLE
 pwsh -NoProfile -File scripts\build_dist.ps1 -Crt dynamic -SkipZip
+
+.EXAMPLE
+pwsh -NoProfile -File scripts\build_dist.ps1 -StageOnly -SkipZip
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('static', 'dynamic')]
     [string]$Crt = 'static',
 
-    [switch]$SkipZip
+    [switch]$SkipZip,
+
+    [switch]$StageOnly
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$LASTEXITCODE = 0
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'Cargo.toml') -PathType Leaf)) {
@@ -45,49 +55,123 @@ if (-not $versionMatch) {
     throw "Cannot read package version from $cargoToml."
 }
 $version = $versionMatch.Matches[0].Groups[1].Value
+$configModule = Join-Path $repoRoot 'src\config\mod.rs'
+if (-not (Test-Path -LiteralPath $configModule -PathType Leaf)) {
+    throw "Cannot find config schema module at $configModule."
+}
+$schemaMatch = Select-String -LiteralPath $configModule -Pattern 'pub const CURRENT_SCHEMA_VERSION:\s*u32\s*=\s*(\d+)\s*;' | Select-Object -First 1
+if (-not $schemaMatch) {
+    throw "Cannot read CURRENT_SCHEMA_VERSION from $configModule."
+}
+$configSchemaVersion = [int]$schemaMatch.Matches[0].Groups[1].Value
 $distName = "opensoulbringer-$version-windows-x64"
 $distRoot = Join-Path $repoRoot 'dist'
 $distDir = Join-Path $distRoot $distName
 $zipPath = Join-Path $distRoot "$distName.zip"
 
 if ($Crt -eq 'static') {
-    $env:RUSTFLAGS = '-C target-feature=+crt-static'
     $crtLabel = 'static CRT (+crt-static)'
 } else {
-    $env:RUSTFLAGS = ''
     $crtLabel = 'dynamic CRT (MSVC runtime DLLs required)'
 }
 
-Write-Host "Building OpenSoulbringer $version ($crtLabel)..."
-Push-Location $repoRoot
-try {
-    & cargo build --release --bin opensoulbringer --bin opensoulbringer-launcher --features launcher
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build failed with exit code $LASTEXITCODE."
+$gitCommand = Get-Command git -ErrorAction SilentlyContinue
+if (-not $gitCommand) {
+    throw 'Cannot read git commit: git was not found on PATH.'
+}
+$gitCommit = (& git -C $repoRoot rev-parse HEAD 2>$null | Select-Object -First 1)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$gitCommit)) {
+    throw 'Cannot read git commit: git rev-parse HEAD failed.'
+}
+$gitCommit = ([string]$gitCommit).Trim()
+$gitStatusLines = @(& git -C $repoRoot status --porcelain 2>$null | Where-Object { $_ -match '\S' })
+if ($LASTEXITCODE -ne 0) {
+    throw 'Cannot read git status: git status --porcelain failed.'
+}
+$gitDirty = $gitStatusLines.Count -gt 0
+$gitDirtyCount = $gitStatusLines.Count
+
+if ($StageOnly) {
+    Write-Host "Staging OpenSoulbringer $version ($crtLabel) without a cargo build..."
+} else {
+    if ($Crt -eq 'static') {
+        $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    } else {
+        $env:RUSTFLAGS = ''
     }
-} finally {
-    Pop-Location
+    Write-Host "Building OpenSoulbringer $version ($crtLabel)..."
+    Push-Location $repoRoot
+    try {
+        & cargo build --release --bin opensoulbringer --bin opensoulbringer-launcher --features launcher
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE."
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
 $releaseDir = Join-Path $repoRoot 'target\release'
 $engineExe = Join-Path $releaseDir 'opensoulbringer.exe'
 $launcherExe = Join-Path $releaseDir 'opensoulbringer-launcher.exe'
-foreach ($exe in @($engineExe, $launcherExe)) {
-    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        throw "Expected release binary not found: $exe"
+
+if (-not $StageOnly) {
+    foreach ($exe in @($engineExe, $launcherExe)) {
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Expected release binary not found: $exe"
+        }
+    }
+    if (Test-Path -LiteralPath $distDir) {
+        Remove-Item -LiteralPath $distDir -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $zipPath) {
+        Remove-Item -LiteralPath $zipPath -Force
+    }
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+    Copy-Item -LiteralPath $engineExe -Destination (Join-Path $distDir 'opensoulbringer.exe') -Force
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $distDir 'opensoulbringer-launcher.exe') -Force
+} else {
+    $distEngine = Join-Path $distDir 'opensoulbringer.exe'
+    $distLauncher = Join-Path $distDir 'opensoulbringer-launcher.exe'
+    $engineSource = $null
+    $launcherSource = $null
+    if ((Test-Path -LiteralPath $distEngine -PathType Leaf) -and (Test-Path -LiteralPath $distLauncher -PathType Leaf)) {
+        $engineSource = $distEngine
+        $launcherSource = $distLauncher
+    } elseif ((Test-Path -LiteralPath $engineExe -PathType Leaf) -and (Test-Path -LiteralPath $launcherExe -PathType Leaf)) {
+        $engineSource = $engineExe
+        $launcherSource = $launcherExe
+    } else {
+        throw 'StageOnly requires release binaries in the dist folder or target\release.'
+    }
+    if (-not (Test-Path -LiteralPath $distDir)) {
+        New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+    }
+    if (-not $engineSource.Equals($distEngine, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $engineSource -Destination $distEngine -Force
+    }
+    if (-not $launcherSource.Equals($distLauncher, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $launcherSource -Destination $distLauncher -Force
     }
 }
 
-if (Test-Path -LiteralPath $distDir) {
-    Remove-Item -LiteralPath $distDir -Recurse -Force
+function Assert-VersionOutput {
+    param(
+        [Parameter(Mandatory)][string]$ExePath,
+        [Parameter(Mandatory)][string]$Expected
+    )
+    $LASTEXITCODE = 0
+    $output = (& $ExePath '--version' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Version check failed for $ExePath (exit code $LASTEXITCODE): $output"
+    }
+    if ($output -ne $Expected) {
+        throw "Version mismatch for $ExePath`: got '$output', expected '$Expected'."
+    }
 }
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-Copy-Item -LiteralPath $engineExe -Destination (Join-Path $distDir 'opensoulbringer.exe') -Force
-Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $distDir 'opensoulbringer-launcher.exe') -Force
+Assert-VersionOutput -ExePath (Join-Path $distDir 'opensoulbringer.exe') -Expected "opensoulbringer $version"
+Assert-VersionOutput -ExePath (Join-Path $distDir 'opensoulbringer-launcher.exe') -Expected "opensoulbringer-launcher $version"
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 function Write-DistText {
@@ -211,7 +295,14 @@ you select.
 | `config.example.toml` | Example configuration matching schema version 1 |
 | `QUICKSTART.txt` | Short quick-start text |
 | `README.md` | This file |
+| `DATA_POLICY.md` | Data, write, config, log, and license-status policy |
+| `THIRD_PARTY_NOTICES.md` | Dependency versions and license metadata |
+| `RELEASE_CHECKLIST.md` | Release verification checklist |
+| `version.json` | Release manifest: package version, config schema, commit, CRT mode, and binary hashes |
 | `SHA256SUMS.txt` | SHA-256, byte size, and file name for each file |
+
+The project license decision is pending. This preview release has no project
+`LICENSE` file. See `DATA_POLICY.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## Quick start
 
@@ -290,6 +381,16 @@ saves under `<game>\data\save` when `[save] dir` is empty and `--save-dir` is
 not passed, matching original layout. Use `--save-dir <DIR>` or set
 `[save] dir` to keep saves elsewhere. Backups of replaced saves are enabled
 by default (`[save] backups = true`).
+
+The engine and launcher write local crash and error logs under
+`%LOCALAPPDATA%\OpenSoulbringer\logs\` by default. Set
+`OPENSOULBRINGER_LOG_DIR` to override the directory, or set
+`OPENSOULBRINGER_LOG_DISABLED=1` to disable log writes. Logs are capped and
+rotated. They contain version, panic/error summary, path context, and a
+backtrace/cause summary only. They do not contain original game asset bytes,
+save contents, or capture contents. On a panic or error, OpenSoulbringer
+prints a recovery message that points to the log path and save backups. The
+handler does not delete or modify saves.
 
 ## Known limitations
 
@@ -386,13 +487,137 @@ Write-DistText -Path (Join-Path $distDir 'config.example.toml') -Content $config
 Write-DistText -Path (Join-Path $distDir 'README.md') -Content $readme
 Write-DistText -Path (Join-Path $distDir 'QUICKSTART.txt') -Content $quickstart
 
+$trackedDocs = [ordered]@{
+    'DATA_POLICY.md' = Join-Path $repoRoot 'docs\DATA_POLICY.md'
+    'THIRD_PARTY_NOTICES.md' = Join-Path $repoRoot 'docs\THIRD_PARTY_NOTICES.md'
+    'RELEASE_CHECKLIST.md' = Join-Path $repoRoot 'docs\RELEASE_CHECKLIST.md'
+}
+foreach ($entry in $trackedDocs.GetEnumerator()) {
+    if (-not (Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
+        throw "Missing tracked release document: $($entry.Value)"
+    }
+    Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $distDir $entry.Key) -Force
+}
+
+$distEngine = Join-Path $distDir 'opensoulbringer.exe'
+$distLauncher = Join-Path $distDir 'opensoulbringer-launcher.exe'
+foreach ($exe in @($distEngine, $distLauncher)) {
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw "Missing expected dist binary: $exe"
+    }
+}
+$engineInfo = Get-Item -LiteralPath $distEngine
+$launcherInfo = Get-Item -LiteralPath $distLauncher
+$engineHash = (Get-FileHash -LiteralPath $distEngine -Algorithm SHA256).Hash.ToLowerInvariant()
+$launcherHash = (Get-FileHash -LiteralPath $distLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+$manifest = [ordered]@{
+    manifest_version = 1
+    package = 'opensoulbringer'
+    package_version = $version
+    config_schema_version = $configSchemaVersion
+    target = 'windows-x64'
+    crt = $Crt
+    crt_label = $crtLabel
+    git_commit = $gitCommit
+    git_dirty = $gitDirty
+    git_dirty_file_count = $gitDirtyCount
+    engine = [ordered]@{
+        file = 'opensoulbringer.exe'
+        size_bytes = $engineInfo.Length
+        sha256 = $engineHash
+    }
+    launcher = [ordered]@{
+        file = 'opensoulbringer-launcher.exe'
+        size_bytes = $launcherInfo.Length
+        sha256 = $launcherHash
+    }
+}
+$manifestText = ($manifest | ConvertTo-Json -Depth 4)
+$manifestPath = Join-Path $distDir 'version.json'
+Write-DistText -Path $manifestPath -Content $manifestText
+
+$manifestReload = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+if ([int]$manifestReload.manifest_version -ne 1) {
+    throw "Version manifest mismatch: manifest_version is '$($manifestReload.manifest_version)', expected 1."
+}
+if ([string]$manifestReload.package_version -ne $version) {
+    throw "Version manifest mismatch: package_version is '$($manifestReload.package_version)', expected '$version'."
+}
+if ([int]$manifestReload.config_schema_version -ne $configSchemaVersion) {
+    throw "Version manifest mismatch: config_schema_version is '$($manifestReload.config_schema_version)', expected $configSchemaVersion."
+}
+if ([string]$manifestReload.git_commit -ne $gitCommit) {
+    throw "Version manifest mismatch: git_commit is '$($manifestReload.git_commit)', expected '$gitCommit'."
+}
+$engineReloadHash = (Get-FileHash -LiteralPath $distEngine -Algorithm SHA256).Hash.ToLowerInvariant()
+$launcherReloadHash = (Get-FileHash -LiteralPath $distLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+if ([string]$manifestReload.engine.sha256 -ne $engineReloadHash -or [int64]$manifestReload.engine.size_bytes -ne $engineInfo.Length) {
+    throw 'Version manifest mismatch: engine size or SHA-256 does not match opensoulbringer.exe.'
+}
+if ([string]$manifestReload.launcher.sha256 -ne $launcherReloadHash -or [int64]$manifestReload.launcher.size_bytes -ne $launcherInfo.Length) {
+    throw 'Version manifest mismatch: launcher size or SHA-256 does not match opensoulbringer-launcher.exe.'
+}
+
+$preChecksumFiles = @(
+    'opensoulbringer.exe',
+    'opensoulbringer-launcher.exe',
+    'config.example.toml',
+    'README.md',
+    'QUICKSTART.txt',
+    'DATA_POLICY.md',
+    'THIRD_PARTY_NOTICES.md',
+    'RELEASE_CHECKLIST.md',
+    'version.json'
+)
+$expectedFiles = @($preChecksumFiles + @('SHA256SUMS.txt'))
+foreach ($name in $preChecksumFiles) {
+    $path = Join-Path $distDir $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Missing expected dist file: $path"
+    }
+}
+$unexpected = @(Get-ChildItem -LiteralPath $distDir -File | Where-Object { $_.Name -notin $expectedFiles } | Sort-Object Name)
+if ($unexpected.Count -gt 0) {
+    $names = ($unexpected | ForEach-Object { $_.Name }) -join ', '
+    throw "Unexpected file(s) in dist folder: $names"
+}
+
 $distFiles = Get-ChildItem -LiteralPath $distDir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
 $sumLines = [System.Collections.Generic.List[string]]::new()
 foreach ($file in $distFiles) {
     $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $sumLines.Add(("{0}  {1}  {2}" -f $hash, $file.Length, $file.Name))
 }
-Write-DistText -Path (Join-Path $distDir 'SHA256SUMS.txt') -Content ($sumLines -join "`n")
+$sumPath = Join-Path $distDir 'SHA256SUMS.txt'
+Write-DistText -Path $sumPath -Content ($sumLines -join "`n")
+
+foreach ($name in $expectedFiles) {
+    $path = Join-Path $distDir $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Missing expected dist file after checksum generation: $path"
+    }
+}
+$verifiedSums = @(Get-Content -LiteralPath $sumPath | Where-Object { $_ -match '\S' })
+if ($verifiedSums.Count -ne ($expectedFiles.Count - 1)) {
+    throw "SHA256SUMS.txt has $($verifiedSums.Count) lines, expected $($expectedFiles.Count - 1)."
+}
+foreach ($line in $verifiedSums) {
+    if ($line -notmatch '^([0-9a-f]{64})  (\d+)  (.+)$') {
+        throw "Malformed SHA256SUMS.txt line: $line"
+    }
+    $expectedHash = $Matches[1]
+    $expectedSize = [int64]$Matches[2]
+    $fileName = $Matches[3]
+    $filePath = Join-Path $distDir $fileName
+    if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+        throw "SHA256SUMS.txt names a missing dist file: $fileName"
+    }
+    $actualInfo = Get-Item -LiteralPath $filePath
+    $actualHash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualInfo.Length -ne $expectedSize -or $actualHash -ne $expectedHash) {
+        throw "SHA256SUMS.txt mismatch for $fileName."
+    }
+}
 
 if (-not $SkipZip) {
     Compress-Archive -Path $distDir -DestinationPath $zipPath -CompressionLevel Optimal -Force

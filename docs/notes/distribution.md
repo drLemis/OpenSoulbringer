@@ -4,6 +4,12 @@ Status: implementation note, 2026-12-17. This note records the first ready
 preview distribution of OpenSoulbringer 0.1.0 for Windows x64, the repeatable
 build script, and the release verification results.
 
+Follow-up from issue #53 (release metadata, diagnostics, setup tests, and
+release checklist): see the section at the end of this file. The distribution
+folder was staged with the updated script in `-StageOnly -SkipZip` mode against
+the commit `54d87b6` release binaries. A full release rebuild is still needed
+after the render and workspace changes are committed.
+
 ## Build source
 
 - Package version: `0.1.0` (`Cargo.toml`, unchanged).
@@ -210,6 +216,131 @@ time for `--version` was about 15 ms after the first run (32.6 ms, 15.4 ms,
   empty and `--save-dir` is not set. Use `--save-dir` or `[save] dir` to keep
   saves away from the installation. Save backups are enabled by default.
 - Tests and smoke runs in this work used temporary directories only.
+
+## P7.6 follow-up: release metadata, diagnostics, and setup (2026-12-17)
+
+### New tracked files
+
+| File | Role |
+|---|---|
+| `docs/DATA_POLICY.md` | Data, write, config, log, capture, and license-status policy. Copied into dist as `DATA_POLICY.md`. |
+| `docs/THIRD_PARTY_NOTICES.md` | Direct dependency versions and license expressions from `cargo metadata --format-version 1 --locked --features launcher`. Copied into dist as `THIRD_PARTY_NOTICES.md`. |
+| `docs/RELEASE_CHECKLIST.md` | Pre-build, build, artifact verification, clean-profile smoke, optional GitHub release/signing, and P7.8 gate checklist. Copied into dist as `RELEASE_CHECKLIST.md`. |
+| `src/diagnostics.rs` | Local size-limited crash/error log writer, rotation, panic hook, recovery message, and path context. |
+| `tests/release_diagnostics.rs` | Diagnostics tests: creation, version/path fields, size cap/rotation, no asset/save/capture bytes, disabled/read-only fallback, recovery text, top-level launcher error log, and panic-hook child process. |
+| `tests/launcher_setup.rs` | Setup tests for valid, missing, partial, and wrong roots, APPDATA config write with normalized root, portable config write, and unchanged install snapshots. |
+
+### Script changes (`scripts/build_dist.ps1`)
+
+- Added `-StageOnly` to skip `cargo build` and reuse release binaries from the
+  existing dist folder (or `target\release` if the dist folder has no
+  binaries). It regenerates docs, `version.json`, and `SHA256SUMS.txt`.
+  Default behavior is unchanged: an unqualified run removes and recreates the
+  dist folder, builds release binaries, and creates the zip.
+- Reads `CURRENT_SCHEMA_VERSION` from `src/config/mod.rs` and the package
+  version from `Cargo.toml`.
+- Records git metadata with `git rev-parse HEAD` and `git status --porcelain`.
+- Writes `version.json` with:
+  - `manifest_version`: `1`
+  - `package`: `opensoulbringer`
+  - `package_version`: `0.1.0`
+  - `config_schema_version`: `1`
+  - `target`: `windows-x64`
+  - `crt` and `crt_label`: selected CRT mode
+  - `git_commit`, `git_dirty`, `git_dirty_file_count`
+  - `engine` and `launcher` objects with `file`, `size_bytes`, and `sha256`
+- Verifies engine and launcher `--version` output against the package version.
+- Verifies `version.json` reload fields, binary sizes, and binary hashes.
+- Verifies every expected dist file exists, rejects unexpected files, and
+  verifies every `SHA256SUMS.txt` line against the actual file size and SHA-256.
+- Copies the three tracked release docs into the dist folder. The README
+  contents table and diagnostics section now name the new files and log path.
+- The project has no `LICENSE` file. The policy docs state that the project
+  license decision is pending and do not invent a license.
+
+### Diagnostics behavior
+
+- Default log directory: `%LOCALAPPDATA%\OpenSoulbringer\logs\`.
+- Override: `OPENSOULBRINGER_LOG_DIR`.
+- Disable: `OPENSOULBRINGER_LOG_DISABLED=1` (or `true`/`yes`).
+- Active file: `opensoulbringer-diagnostics.log`.
+- Limits: 64 KiB per file and 3 rotated files (`*.log.1` to `*.log.3`).
+- Entry fields: package version, component, kind (`panic` or `error`), time,
+  pid, OS/arch, panic/error summary, config path, data root, save directory,
+  backtrace or cause summary, and a data-policy line.
+- Log entries never read or include asset bytes, save contents, or capture
+  contents. Control characters and NUL bytes are removed from summaries.
+- Panic hook and top-level nonzero exit logging are wired into
+  `src/main.rs` and `src/bin/opensoulbringer-launcher.rs`. The launcher skips
+  log/recovery output for the normal `--validate-root` exit code 1 result.
+- Recovery text states that saves were not deleted or modified, points to
+  `.bak` save backups, prints the save directory or default save directory, and
+  prints the diagnostic log path. Writes that fail fall back to the OS temp
+  directory and never panic.
+- Exit codes and `--parity` behavior are unchanged. `src/app/**` was not edited.
+
+### Launcher setup audit
+
+- Existing `src/launcher/**` already has the four-step first-run wizard,
+  per-check required/optional status, headless `--validate-root` and
+  `--print-command`, and read-only install checks. No wizard layout change was
+  needed.
+- Tightened headless first-run setup in `prepare_launch`: when a missing
+  default or portable config is created, it now stores the normalized game
+  root and adds it to `data.recent` (capped at 8). Other CLI overrides are not
+  persisted, so `--parity` remains clean for later runs.
+- Bad roots return before config creation, so a failed setup writes no config.
+- `tests/launcher_setup.rs` uses temporary roots and `APPDATA` directories and
+  compares file bytes and mtimes before/after each case.
+
+### Verification results (follow-up)
+
+| Command | Result |
+|---|---|
+| `cargo test --test release_diagnostics` | 10 passed, 0 failed |
+| `cargo test --test launcher_setup --test launcher_cli --test config_root` | 5 + 6 + 7 passed, 1 ignored (`original_data_root_validates_and_detects_eriv_tpalace`) |
+| `cargo build --bin opensoulbringer --bin opensoulbringer-launcher --features launcher` | succeeded, no warnings |
+| `rustfmt --edition 2024` on changed Rust files | clean |
+| PowerShell AST parse of `scripts/build_dist.ps1` | 0 parse errors |
+| `pwsh -NoProfile -File scripts\build_dist.ps1 -StageOnly -SkipZip` | exit 0; staged docs, `version.json`, and `SHA256SUMS.txt` |
+
+Stage-only dist contents (binaries unchanged from `54d87b6`):
+
+| File | Size (bytes) | SHA-256 |
+|---|---:|---|
+| `config.example.toml` | 2,390 | `07c265c757769f0ec49bd28d16e11c50e521cf9b01242c6ff73d4688aa72abfc` |
+| `DATA_POLICY.md` | 3,306 | `3e6df2efe2895acfb723ecaa739e3e0dd33d8799227b7592039971c22b3d7d04` |
+| `opensoulbringer-launcher.exe` | 8,531,456 | `da154c013fbe3b3197b282cc61f7c8b9d30b24ae1419d4aa4c1bdfe9f3cf6968` |
+| `opensoulbringer.exe` | 11,916,800 | `ae10eb0ec2fc9595bd6c30b445b4f014916a366d6b34f81c036c3a29dd5c262e` |
+| `QUICKSTART.txt` | 2,246 | `076716207499d487dfd3125bafe1760b5f5fbd325535e03c5eacf21ca320ddf6` |
+| `README.md` | 6,932 | `915bd27e4d148d5dbdd481bb73d1c432fd25ab5a18bb2cb3c465a0383d4e9e31` |
+| `RELEASE_CHECKLIST.md` | 9,414 | `de554935098554fc9dfa2f04392085c6ac460bc62fda8d8280a547beb508feb1` |
+| `SHA256SUMS.txt` | 829 | Lists every other dist file; does not hash itself |
+| `THIRD_PARTY_NOTICES.md` | 1,707 | `6d3b07b2c2e29df70bc6236e0b8ca690134b3e9a9876898587d1f1de28792d2a` |
+| `version.json` | 678 | `771f97b3b93ab6fcfd6aadd730d09b2eddfa30c717b30cb0988cf8453537ab6d` |
+
+The staged `version.json` records `git_commit` `54d87b64ddbb2f4a6e60e6e9e53fe5a12c6381aa`,
+`git_dirty: true`, and `git_dirty_file_count: 18` because other Phase 7 work
+is in progress in the tree. The staged `dist/opensoulbringer-0.1.0-windows-x64.zip`
+is still the old six-file archive. Do not publish the staged folder or zip.
+
+### Remaining steps for the main agent
+
+1. Commit all Phase 7 work, including render wave 4 and the diagnostics/setup
+   changes, so the working tree is clean.
+2. Run the full release build:
+   ```powershell
+   pwsh -NoProfile -File scripts\build_dist.ps1
+   ```
+3. Verify `version.json` has `git_dirty: false`, `git_commit` equals the
+   release commit, `config_schema_version: 1`, and both binary hashes match
+   `SHA256SUMS.txt`.
+4. Run the clean-profile smoke test from the new zip as listed in
+   `docs/RELEASE_CHECKLIST.md`.
+5. Record the final dist file table, zip hash, smoke results, and remaining
+   open bugs in this note. Keep the parity caveat until the P7.8 gate passes.
+6. Decide the project license and add the full third-party license texts before
+   a public release.
 
 ## Known limitations and parity caveat
 

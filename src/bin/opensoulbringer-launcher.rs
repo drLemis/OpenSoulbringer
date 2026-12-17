@@ -8,11 +8,21 @@
 use std::env;
 
 use opensoulbringer::config::{CliOverrides, ConfigEnv, ResolveRequest, validate_root};
+use opensoulbringer::diagnostics::{DiagnosticContext, install_panic_hook, report_process_failure};
 use opensoulbringer::launcher::args::{LauncherArgs, parse_args, usage};
 use opensoulbringer::launcher::{EngineCommand, LauncherError, prepare_launch};
 
 fn main() {
-    let code = run(env::args().skip(1));
+    let args: Vec<String> = env::args().skip(1).collect();
+    let context = DiagnosticContext::from_args("launcher", &args);
+    install_panic_hook(context.clone());
+    let validation_mode = args
+        .iter()
+        .any(|arg| arg == "--validate-root" || arg.starts_with("--validate-root="));
+    let code = run(args);
+    if code != 0 && !(validation_mode && code == 1) {
+        report_process_failure(&context, code);
+    }
     std::process::exit(code);
 }
 

@@ -11,6 +11,7 @@ pub mod combat;
 pub mod config;
 pub mod d3d7;
 pub mod data;
+pub mod diagnostics;
 pub mod dialogue;
 pub mod entity;
 mod inspect;
