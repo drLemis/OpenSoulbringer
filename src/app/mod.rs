@@ -11,6 +11,9 @@
 //!   pointer-capture state for QoL input options.
 //! - [`inventory_view`]: view-only inventory sorting/filtering and verified
 //!   item comparison tooltip data over snapshots.
+//! - [`screens`]: Phase 6 P6.1 screen state machine, save-slot listing and
+//!   validation, and view builders for load/save, options, inventory, journal,
+//!   pause, credits, and message popups.
 //! - [`terrain`]: Phase 6 P6.3 camera selection and `render3d` terrain view
 //!   resources for the windowed loop and replay frames, with fallback to the
 //!   orthographic world preview when terrain resources are unavailable.
@@ -24,6 +27,7 @@ pub mod input;
 pub mod inventory_view;
 pub mod replay;
 pub mod replay_input;
+pub mod screens;
 pub mod terrain;
 pub mod window;
 pub mod window_state;
