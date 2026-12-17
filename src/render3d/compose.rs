@@ -1,0 +1,270 @@
+//! Full-frame composition: terrain, `.ob` objects, character sprites, snow
+//! overlay, HUD, cursor, and the RGB565 output-surface emulation.
+
+use std::path::{Path, PathBuf};
+
+use crate::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use crate::world::WorldMap;
+
+use super::Render3dError;
+use super::camera::Camera;
+use super::hud::{HudAssets, HudState, draw_hud};
+use super::objects::{ObjectRenderOptions, ObjectRenderStats, build_objects, draw_object_mesh};
+use super::pages::{TextureCache, quantize_rgb565_buffer};
+use super::sprites::{SpriteCache, compose_character_sprites};
+use super::terrain::{
+    ShadeOptions, TerrainRenderOptions, TerrainRenderStats, build_terrain, draw_terrain_mesh,
+};
+
+/// Character billboard placement configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterPose {
+    /// Directory containing the profile's `.ty7` parts and parameter files.
+    pub profile_dir: PathBuf,
+    /// Level code subdirectory holding `b16s.b16` (for `eriv`: `"ER1"`).
+    pub pages_code: String,
+    /// Actor rotation in radians (see `.ty7` `rotation=`).
+    pub rotation: f32,
+    /// View elevation in radians (see `.ty7` `elevation=`).
+    pub elevation: f32,
+    /// Screen position of the character's feet (center bottom) in pixels.
+    pub anchor: [f32; 2],
+    /// Character height in screen pixels.
+    pub height_px: f32,
+}
+
+/// Deterministic snow overlay options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnowOptions {
+    pub enabled: bool,
+    pub seed: u64,
+    pub tick: u64,
+    pub count: usize,
+}
+
+impl Default for SnowOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            seed: 0,
+            tick: 100,
+            count: 140,
+        }
+    }
+}
+
+/// One deterministic snow particle rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnowParticle {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+    pub brightness: u8,
+}
+
+/// Generate deterministic snow specks inside `[0,width) x [0,height)`.
+pub fn snow_particles(
+    width: u32,
+    height: u32,
+    seed: u64,
+    tick: u64,
+    count: usize,
+) -> Vec<SnowParticle> {
+    let mut state = seed
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(tick.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ 0xD1B5_4A32_D192_ED03;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let r = next();
+        let x = (r % width.max(1) as u64) as u32;
+        let y = ((r >> 20) % height.max(1) as u64) as u32;
+        let size = 1 + ((r >> 40) % 3) as u32;
+        let brightness = 190 + ((r >> 48) % 66) as u8;
+        out.push(SnowParticle {
+            x,
+            y,
+            size,
+            brightness,
+        });
+    }
+    out
+}
+
+/// Full-frame options.
+pub struct FullFrameOptions {
+    pub width: u32,
+    pub height: u32,
+    pub shade: ShadeOptions,
+    pub draw_objects: bool,
+    pub character: Option<CharacterPose>,
+    pub hud: Option<HudState>,
+    pub snow: SnowOptions,
+    pub rgb565_output: bool,
+    pub model_paths: std::collections::BTreeMap<String, PathBuf>,
+}
+
+impl Default for FullFrameOptions {
+    fn default() -> Self {
+        Self {
+            width: 640,
+            height: 480,
+            shade: ShadeOptions::retail(),
+            draw_objects: true,
+            character: None,
+            hud: Some(HudState::reference_arrival()),
+            snow: SnowOptions::default(),
+            rgb565_output: true,
+            model_paths: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+/// Counters for one full-frame render.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FullFrameStats {
+    pub terrain: TerrainRenderStats,
+    pub objects: ObjectRenderStats,
+    pub sprites_drawn: usize,
+    pub snow_particles: usize,
+    pub hud_drawn: bool,
+    pub rgb565_output: bool,
+}
+
+/// Render one complete 640x480 reference-style frame.
+pub fn render_full_frame(
+    data_root: &Path,
+    world: &WorldMap,
+    camera: Camera,
+    options: &FullFrameOptions,
+) -> Result<(RgbaFrame, FullFrameStats), Render3dError> {
+    if options.width == 0 || options.height == 0 {
+        return Err(Render3dError::InvalidData {
+            path: PathBuf::new(),
+            message: format!("invalid output size {}x{}", options.width, options.height),
+        });
+    }
+    if !camera.is_valid() {
+        return Err(Render3dError::InvalidData {
+            path: PathBuf::new(),
+            message: "camera contains non-finite or invalid values".to_owned(),
+        });
+    }
+    let terrain_options = TerrainRenderOptions {
+        width: options.width,
+        height: options.height,
+        shade: options.shade,
+        rgb565_output: false,
+        ..TerrainRenderOptions::default()
+    };
+    let terrain_mesh = build_terrain(
+        world,
+        camera,
+        (options.width, options.height),
+        &terrain_options,
+    );
+    let object_options = ObjectRenderOptions {
+        width: options.width,
+        height: options.height,
+        shade: options.shade,
+        model_paths: options.model_paths.clone(),
+        ..ObjectRenderOptions::default()
+    };
+    let object_mesh = if options.draw_objects {
+        build_objects(world, camera, &object_options)?
+    } else {
+        super::objects::ObjectMesh::default()
+    };
+    let config = RenderConfig::headless(options.width, options.height);
+    let mut renderer = Renderer::new(&config)?;
+    let mut cache = TextureCache::for_level(data_root, world.level_dir(), false)?;
+    renderer.begin_frame()?;
+    renderer.clear(Color::BLACK)?;
+    draw_terrain_mesh(&mut renderer, data_root, &terrain_mesh, &mut cache)?;
+    if options.draw_objects {
+        draw_object_mesh(&mut renderer, data_root, &object_mesh, &mut cache)?;
+    }
+
+    let mut stats = FullFrameStats {
+        terrain: terrain_mesh.stats,
+        objects: object_mesh.stats,
+        ..FullFrameStats::default()
+    };
+
+    // Character billboard parts (drawn over the world with alpha-test).
+    if let Some(pose) = &options.character {
+        if let Ok(profile) = super::sprites::CharacterProfile::load(&pose.profile_dir) {
+            let quads = compose_character_sprites(
+                &profile,
+                pose.rotation,
+                pose.elevation,
+                pose.anchor,
+                pose.height_px,
+            );
+            if !quads.is_empty() {
+                if let Ok(pages) = super::sprites::CharacterPages::load_from_level(
+                    world.level_dir(),
+                    &pose.pages_code,
+                ) {
+                    let mut sprite_cache = SpriteCache::from_pages(pages);
+                    stats.sprites_drawn = sprite_cache.draw_quads(&mut renderer, &quads)?;
+                    sprite_cache.release(&mut renderer);
+                }
+            }
+        }
+    }
+
+    // Deterministic snow overlay.
+    if options.snow.enabled && options.snow.count > 0 {
+        let particles = snow_particles(
+            options.width.min(536).max(1),
+            options.height.min(420).max(1),
+            options.snow.seed,
+            options.snow.tick,
+            options.snow.count,
+        );
+        stats.snow_particles = particles.len();
+        for particle in particles {
+            let color = Color::rgba(
+                particle.brightness,
+                particle.brightness,
+                particle.brightness,
+                210,
+            );
+            renderer.draw_screen_rect(
+                crate::renderer::Rect::new(
+                    particle.x as f32,
+                    particle.y as f32,
+                    particle.size as f32,
+                    particle.size as f32,
+                ),
+                color,
+            )?;
+        }
+    }
+
+    // HUD and cursor.
+    if let Some(hud_state) = &options.hud {
+        let assets = HudAssets::load(&mut renderer, data_root)?;
+        draw_hud(&mut renderer, &assets, hud_state)?;
+        stats.hud_drawn = true;
+        assets.release(&mut renderer);
+    }
+
+    let frame = renderer.end_frame()?;
+    cache.release(&mut renderer);
+    if options.rgb565_output {
+        let pixels = quantize_rgb565_buffer(frame.pixels());
+        let frame = RgbaFrame::new(frame.width(), frame.height(), pixels)?;
+        stats.rgb565_output = true;
+        Ok((frame, stats))
+    } else {
+        Ok((frame, stats))
+    }
+}

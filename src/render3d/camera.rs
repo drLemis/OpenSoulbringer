@@ -310,6 +310,18 @@ impl Projection {
     }
 }
 
+/// Fitted camera eye for `captures/original/map-eriv.png` (Allis-hut view,
+/// refined in wave 2 against terrain pages from `levels/eriv/bins.bin` plus
+/// `hamrof.ob`/crate/barrel landmarks).
+pub const CAPTURE_CAMERA_EYE: [f32; 3] = [12_102.3, 4_545.9, 1_485.0];
+/// Fitted camera target for `captures/original/map-eriv.png`.
+pub const CAPTURE_CAMERA_TARGET: [f32; 3] = [14_883.8, 4_525.7, 128.7];
+
+/// Camera used by the reference capture comparison.
+pub fn capture_camera() -> Camera {
+    Camera::new(CAPTURE_CAMERA_EYE, CAPTURE_CAMERA_TARGET)
+}
+
 /// Compute the default new-level camera for `world` (`0x004547d0`).
 ///
 /// The target is the center of the map at the interpolated center height and

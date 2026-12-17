@@ -1,34 +1,50 @@
-//! Phase 6 P6.3 wave 1: original camera projection and terrain rendering.
+//! Phase 6 P6.3 render parity: original camera projection, terrain, objects,
+//! character sprites, snow, HUD, and full-frame composition.
 //!
-//! This module implements the confirmed parts of the original world render
-//! path for `eriv` terrain:
+//! Wave 1 covered camera mapping/projection, `RPG.PAL`/`tpageNN.bin` decode,
+//! terrain cells, `.spt` type `0`/`9` geometry, and headless rendering. Wave 2
+//! adds level page overrides (`levels/<level>/bins.bin`), `.ob` loading and
+//! rendering, `.ty7` sprite parsing/profile frame selection, HUD/cursor/snow
+//! composition, RGB565 output emulation, and full-frame rendering.
 //!
-//! - [`camera::Camera`] with the screen mapping from `0x004dc540` and the
-//!   projection matrix from `0x0067c920` / `0x0050f710`.
-//! - Default new-level camera (`0x004547d0`), `cam.dat` presets, and the
-//!   `CAM` section of a save (`s_main.sav`).
-//! - `data/tpageNN.bin` pages decoded through `data/RPG.PAL` (6-bit palette
-//!   expanded to A1R5G5B5). Raw `.bin` rows are top-down and sampled directly
-//!   (`v = 0` is file row 0); `flip_page_v` exists only as a calibration probe.
-//! - Terrain mesh building from a loaded [`crate::world::WorldMap`]: normal
-//!   cells use the four neighbor cell heights, the fixed `0-2` diagonal, UVs
-//!   `(us >> 16) / 256`, per-corner distance fade and shade ramp, and special
-//!   `.spt` type `0` / `9` full quads from `.spg` records.
-//! - Headless 640x480 rendering through the existing Phase 3 [`Renderer`].
-//!
-//! See `docs/notes/render3d-implementation.md` for the formulas implemented,
-//! measured parity deltas, and the open wave 2 work.
+//! See `docs/notes/render3d-implementation.md` and
+//! `docs/notes/render3d-wave2.md` for formulas, measured diffs, and gaps.
 
 pub mod camera;
+pub mod compose;
+pub mod hud;
+pub mod objects;
 pub mod pages;
+pub mod sprites;
 pub mod terrain;
 
 pub use camera::{
-    Camera, ProjectedPoint, Projection, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenMapping, cam_dat_camera,
-    cam_dat_cameras, camera_from_save, default_camera, save_camera_from_file,
-    save_camera_from_slot,
+    CAPTURE_CAMERA_EYE, CAPTURE_CAMERA_TARGET, Camera, ProjectedPoint, Projection, SCREEN_HEIGHT,
+    SCREEN_WIDTH, ScreenMapping, cam_dat_camera, cam_dat_cameras, camera_from_save, capture_camera,
+    default_camera, save_camera_from_file, save_camera_from_slot,
 };
-pub use pages::{Palette, TextureCache, TexturePage};
+pub use compose::{
+    CharacterPose, FullFrameOptions, FullFrameStats, SnowOptions, SnowParticle, render_full_frame,
+    snow_particles,
+};
+pub use hud::{
+    CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES, HudAssets, HudState, HudTileSpec,
+    SLOT_DOT_COLOR, SLOT_DOT_POSITIONS, draw_hud, standard_hud_tiles,
+};
+pub use objects::{
+    ObFace, ObHeaderCounts, ObModel, ObObjectDef, ObVertex, ObjectBatch, ObjectMesh,
+    ObjectRenderOptions, ObjectRenderStats, build_objects, build_objects_with_models,
+    draw_object_mesh, face_screen_area, load_models, ob_uv_to_normalized, transform_ob_vertex,
+};
+pub use pages::{
+    LevelPageTable, Palette, TextureCache, TexturePage, decode_b16_page_rgba,
+    quantize_rgb565_buffer,
+};
+pub use sprites::{
+    CharacterPages, CharacterProfile, PartParameter, SelectedPart, SpriteCache, SpriteQuad,
+    Ty7Part, Ty7Record, compose_character_sprites, parse_parameter_text, select_profile_frames,
+    sprite_quad_for_part,
+};
 pub use terrain::{
     ShadeOptions, TerrainCoverage, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,
     TerrainVertex, VisibleBounds, build_terrain, render_terrain, render_terrain_frame,

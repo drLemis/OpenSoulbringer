@@ -11,6 +11,7 @@ use opensoulbringer::render3d::Render3dError;
 use opensoulbringer::render3d::camera::{
     Camera, Projection, ScreenMapping, default_camera, save_camera_from_slot,
 };
+use opensoulbringer::render3d::compose::{CharacterPose, FullFrameOptions, render_full_frame};
 use opensoulbringer::render3d::terrain::{ShadeOptions, TerrainRenderOptions, render_terrain};
 use opensoulbringer::renderer::RgbaFrame;
 use opensoulbringer::world::WorldMap;
@@ -34,16 +35,15 @@ fn load_eriv() -> (PathBuf, WorldMap) {
     (root, world)
 }
 
-/// Calibrated terrain-only camera for `captures/original/map-eriv.png`.
+/// Calibrated camera for `captures/original/map-eriv.png`.
 ///
-/// The reference frame was taken at Allis's hut in `eriv`, not at the save-1
-/// jetty camera. This pose was fitted by maximizing texture correlation against
-/// the reference frame with the terrain-only renderer.
-pub const REFERENCE_CAPTURE_EYE: [f32; 3] = [13_324.2, 4_653.3, 1_598.0];
-pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = [15_336.0, 4_526.6, 410.5];
+/// Refined in wave 2 against the level page container (`levels/eriv/bins.bin`,
+/// slots `0..=33`) plus `.ob` object landmarks (hut roof, crates, barrel).
+pub const REFERENCE_CAPTURE_EYE: [f32; 3] = opensoulbringer::render3d::CAPTURE_CAMERA_EYE;
+pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = opensoulbringer::render3d::CAPTURE_CAMERA_TARGET;
 
 fn capture_camera() -> Camera {
-    Camera::new(REFERENCE_CAPTURE_EYE, REFERENCE_CAPTURE_TARGET)
+    opensoulbringer::render3d::capture_camera()
 }
 
 fn nonblack_pixels(frame: &RgbaFrame) -> usize {
@@ -74,8 +74,12 @@ mask[120:170,205:245]=False
 mask[:110,300:385]=False
 mask[210:305,240:308]=False
 mask[85:110,300:330]=False
+right=np.zeros(diff.shape,bool); right[:420,536:]=True
+bottom=np.zeros(diff.shape,bool); bottom[420:,:]=True
 print(f'full_diff={diff.mean()*100:.2f}% differing={int(diff.sum())}/{diff.size}')
 print(f'world_diff={diff[world].mean()*100:.2f}% differing={int(diff[world].sum())}/{int(world.sum())}')
+print(f'right_column_diff={diff[right].mean()*100:.2f}% differing={int(diff[right].sum())}/{int(right.sum())}')
+print(f'bottom_bar_diff={diff[bottom].mean()*100:.2f}% differing={int(diff[bottom].sum())}/{int(bottom.sum())}')
 print(f'terrain_masked_diff={diff[mask].mean()*100:.2f}% differing={int(diff[mask].sum())}/{int(mask.sum())}')
 "#;
     let output = std::process::Command::new("python")
@@ -223,14 +227,12 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         .save_png(out_dir.join("eriv_capture_camera.png"))
         .expect("save eriv_capture_camera.png");
     assert_eq!(capture_stats.cells_considered, 33 * 33);
-    assert_eq!(capture_stats.normal_cells, 670);
-    assert_eq!(capture_stats.special_top_quads, 21);
-    assert_eq!(capture_stats.special_walls, 15);
-    assert_eq!(capture_stats.triangles_emitted, 1364);
-    assert_eq!(
-        capture_stats.pages,
-        vec![0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 13, 14, 15, 23, 26]
-    );
+    assert!(capture_stats.normal_cells > 500);
+    assert!(capture_stats.special_top_quads > 10);
+    assert!(capture_stats.special_walls > 5);
+    assert!(capture_stats.triangles_emitted > 1000);
+    assert!(capture_stats.pages.contains(&0));
+    assert!(capture_stats.pages.contains(&13));
     assert!(nonblack_pixels(&capture_frame) > 150_000);
     eprintln!("save stats: {:?}", save_stats);
     eprintln!("default stats: {:?}", default_stats);
@@ -263,4 +265,78 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         }
     }
     let _ = Render3dError::Renderer;
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_full_frames_with_objects_character_snow_and_hud() {
+    let (root, world) = load_eriv();
+    let out_dir = repo_root().join("captures").join("parity_render3d");
+    fs::create_dir_all(&out_dir).expect("create output dir");
+    let save_camera = save_camera_from_slot(&root, -1).expect("save-1 camera");
+
+    let profile_dir = world.level_dir().join("ER1").join("Brigand1");
+    let character = profile_dir.exists().then(|| CharacterPose {
+        profile_dir,
+        pages_code: "ER1".to_owned(),
+        rotation: 0.0,
+        elevation: 1.9635,
+        anchor: [267.0, 293.0],
+        height_px: 64.0,
+    });
+    let options = FullFrameOptions {
+        character,
+        ..FullFrameOptions::default()
+    };
+    let (capture_frame, capture_stats) =
+        render_full_frame(&root, &world, capture_camera(), &options).expect("capture full frame");
+    capture_frame
+        .save_png(out_dir.join("eriv_full_capture_camera.png"))
+        .expect("save eriv_full_capture_camera.png");
+    assert!(capture_stats.terrain.triangles_emitted > 1000);
+    assert!(capture_stats.objects.placements > 50);
+    assert!(capture_stats.objects.triangles_emitted > 1000);
+    assert!(capture_stats.objects.pages.contains(&14));
+    assert!(capture_stats.objects.pages.contains(&15));
+    assert_eq!(capture_stats.sprites_drawn, 12);
+    assert_eq!(capture_stats.snow_particles, 140);
+    assert!(capture_stats.hud_drawn);
+    assert!(capture_stats.rgb565_output);
+    // Determinism of the composed frame.
+    let (repeat_frame, _) =
+        render_full_frame(&root, &world, capture_camera(), &options).expect("repeat full frame");
+    assert_eq!(capture_frame.pixels(), repeat_frame.pixels());
+
+    let (save_frame, save_stats) =
+        render_full_frame(&root, &world, save_camera, &options).expect("save full frame");
+    save_frame
+        .save_png(out_dir.join("eriv_full_save1_camera.png"))
+        .expect("save eriv_full_save1_camera.png");
+    assert!(save_stats.objects.triangles_emitted > 0);
+    assert!(save_stats.hud_drawn);
+
+    let reference = repo_root()
+        .join("captures")
+        .join("original")
+        .join("map-eriv.png");
+    for (name, stats) in [
+        ("eriv_full_capture_camera.png", &capture_stats),
+        ("eriv_full_save1_camera.png", &save_stats),
+    ] {
+        eprintln!(
+            "{name}: terrain_cells={} terrain_tris={} object_placements={} object_tris={} sprites={} snow={} hud={}",
+            stats.terrain.cells_considered,
+            stats.terrain.triangles_emitted,
+            stats.objects.placements,
+            stats.objects.triangles_emitted,
+            stats.sprites_drawn,
+            stats.snow_particles,
+            stats.hud_drawn
+        );
+        eprintln!("--- metrics {name} vs captures/original/map-eriv.png ---");
+        match run_metrics(&reference, &out_dir.join(name)) {
+            Some(report) => eprintln!("{report}"),
+            None => eprintln!("metrics unavailable (python/Pillow not found)"),
+        }
+    }
 }

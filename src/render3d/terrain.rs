@@ -76,6 +76,8 @@ pub struct TerrainRenderOptions {
     pub winding_cull: bool,
     /// Optional page remap for calibration (`material -> tpage file`).
     pub page_remap: BTreeMap<u8, u8>,
+    /// Emulate the original 16-bit RGB565 output target on the final frame.
+    pub rgb565_output: bool,
 }
 
 impl Default for TerrainRenderOptions {
@@ -87,6 +89,7 @@ impl Default for TerrainRenderOptions {
             flip_page_v: false,
             winding_cull: true,
             page_remap: BTreeMap::new(),
+            rgb565_output: true,
         }
     }
 }
@@ -553,7 +556,7 @@ pub fn winding_culled(v0: [f32; 2], v1: [f32; 2], v2: [f32; 2]) -> bool {
     (v0[0] - v2[0]) * (v0[1] - v1[1]) < (v0[0] - v1[0]) * (v0[1] - v2[1])
 }
 
-fn clamp_depth(z: f32) -> f32 {
+pub(crate) fn clamp_depth(z: f32) -> f32 {
     if z.is_finite() {
         z.clamp(0.0, 1.0)
     } else {
@@ -606,12 +609,19 @@ pub fn render_terrain(
     let mesh = build_terrain(world, camera, (options.width, options.height), options);
     let config = RenderConfig::headless(options.width, options.height);
     let mut renderer = Renderer::new(&config)?;
-    let mut cache = TextureCache::new(data_root, options.flip_page_v)?;
+    let mut cache = TextureCache::for_level(data_root, world.level_dir(), options.flip_page_v)?;
     renderer.begin_frame()?;
     renderer.clear(Color::BLACK)?;
     draw_terrain_mesh(&mut renderer, data_root, &mesh, &mut cache)?;
     let frame = renderer.end_frame()?;
     cache.release(&mut renderer);
+    if options.rgb565_output {
+        let pixels = super::pages::quantize_rgb565_buffer(frame.pixels());
+        return Ok((
+            crate::renderer::RgbaFrame::new(frame.width(), frame.height(), pixels)?,
+            mesh.stats,
+        ));
+    }
     Ok((frame, mesh.stats))
 }
 
