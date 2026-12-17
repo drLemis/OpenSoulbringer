@@ -23,6 +23,7 @@ pub mod ai_save;
 mod bytes;
 pub mod error;
 pub mod hardening;
+pub mod live_state;
 pub mod main_save;
 pub mod paths;
 pub mod quicksave;
@@ -37,6 +38,11 @@ pub use error::SaveError;
 pub use hardening::{
     BACKUP_DIR_NAME, DEFAULT_BACKUP_RETENTION, WriteOptions, backup_directory, backup_existing,
     backup_file_path, write_atomic_with, write_file_with_options,
+};
+pub use live_state::{
+    LIVE_STATE_FILE_NAME, LIVE_STATE_SCHEMA_VERSION, LiveCharacterState, LiveState,
+    live_state_path, read_live_state_if_present, remove_live_state_if_present,
+    write_live_state_file,
 };
 pub use main_save::{
     AD_WORD_COUNT, AdSection, CAMERA_BYTES, CameraSection, CharacterRecord, D_RECORD_SIZE,
@@ -66,8 +72,9 @@ pub use save_dat::{
     parse_save_dat, read_save_dat, write_save_dat, write_save_dat_with_options,
 };
 pub use script_save::{
-    MAX_SCRIPT_FLAGS, SCRIPT_FORMAT_VERSION, SHIPPED_SCRIPT_FLAG_COUNT, ScriptFlag, ScriptHeader,
-    ScriptOpaqueSections, ScriptSave, parse_script_save, read_script_save, write_script_save,
+    DoorKeyEntry, MAX_SCRIPT_FLAGS, SCRIPT_FORMAT_VERSION, SHIPPED_SCRIPT_FLAG_COUNT, ScriptFlag,
+    ScriptHeader, ScriptOpaqueSections, ScriptSave, decode_door_keys_payload,
+    encode_door_keys_payload, parse_script_save, read_script_save, write_script_save,
     write_script_save_with_options,
 };
 

@@ -117,6 +117,22 @@ impl ScriptHeader {
     }
 }
 
+/// One `DOORKEY` entry: a door id and the key object id added to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoorKeyEntry {
+    pub door: String,
+    pub key: String,
+}
+
+impl DoorKeyEntry {
+    pub fn new(door: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            door: door.into(),
+            key: key.into(),
+        }
+    }
+}
+
 /// Opaque payloads of the script sections that are validated but not decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptOpaqueSections {
@@ -371,6 +387,40 @@ fn validate_door_keys(cur: &mut Cursor<'_>, what: &str) -> Result<(), SaveError>
         skip_counted_string(cur, what)?;
     }
     Ok(())
+}
+
+/// Decode a `DOORKEY` opaque payload into `(door, key)` entries.
+pub fn decode_door_keys_payload(payload: &[u8]) -> Result<Vec<DoorKeyEntry>, SaveError> {
+    let mut cur = Cursor::new(payload, FILE);
+    let count = cur.u16("DOORKEY count")? as u32;
+    let count = cur.check_records(count, 6, "DOORKEY entry")?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let door = read_counted_name(&mut cur, "DOORKEY door name")?;
+        let key = read_counted_name(&mut cur, "DOORKEY key name")?;
+        entries.push(DoorKeyEntry { door, key });
+    }
+    if !cur.is_empty() {
+        return Err(corrupt(
+            FILE,
+            cur.pos,
+            format!("{} trailing byte(s) in DOORKEY payload", cur.remaining()),
+        ));
+    }
+    Ok(entries)
+}
+
+/// Encode `(door, key)` entries into the `DOORKEY` payload layout.
+pub fn encode_door_keys_payload(entries: &[DoorKeyEntry]) -> Result<Vec<u8>, SaveError> {
+    let count = u16::try_from(entries.len())
+        .map_err(|_| corrupt(FILE, 0, "DOORKEY count exceeds 65535 entries"))?;
+    let mut out = Vec::new();
+    write_u16(&mut out, count);
+    for entry in entries {
+        write_counted_string(&mut out, &entry.door, "DOORKEY door name")?;
+        write_counted_string(&mut out, &entry.key, "DOORKEY key name")?;
+    }
+    Ok(out)
 }
 
 fn validate_char_profman(cur: &mut Cursor<'_>, what: &str) -> Result<(), SaveError> {

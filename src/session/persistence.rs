@@ -4,19 +4,21 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::entity::{
-    ActorModelState, CharacterSpawn, DoorComponent, DoorSpawn, DoorState as EntityDoorState,
-    ObjectId, ObjectPlacementDef, PlacementDef, WorldPosition,
+    ActorModelState, CharacterSpawn, DoorComponent, DoorId, DoorSpawn,
+    DoorState as EntityDoorState, ObjectId, ObjectPlacementDef, PlacementDef, WorldPosition,
 };
 use crate::inventory::{
     CharacterInventory, DefRef, Equipment, Inventory, ItemId, ItemInstance, ItemInstanceFlags,
     ItemPool, Shop,
 };
 use crate::save::{
-    AiSave, CharacterRecord, DoorRecord, DoorState as SaveDoorState, ImidTable, ItemRecord,
-    MainSave, QUICKSAVE_SLOT, QuickSaveMetadata, SaveData, SavePaths, ScriptFlag, ScriptSave,
-    ShopRecord, WriteOptions, quicksave_paths, read_quicksave_bundle, read_save_files_from_paths,
-    validate_menu_slot_metadata, validate_slot_number, write_quicksave_with_options,
-    write_save_files_to_dir,
+    AiSave, CharacterRecord, DoorKeyEntry, DoorRecord, DoorState as SaveDoorState, ImidTable,
+    ItemRecord, LIVE_STATE_FILE_NAME, LiveCharacterState, LiveState, MainSave, QUICKSAVE_SLOT,
+    QuickSaveMetadata, SaveData, SaveError, SavePaths, ScriptFlag, ScriptSave, ShopRecord,
+    WriteOptions, decode_door_keys_payload, encode_door_keys_payload, live_state_path,
+    quicksave_paths, read_live_state_if_present, read_quicksave_bundle, read_save_files_from_paths,
+    remove_live_state_if_present, validate_menu_slot_metadata, validate_slot_number,
+    write_file_with_options, write_quicksave_with_options, write_save_files_to_dir,
 };
 use crate::world::{PlayerStart, WorldMap};
 
@@ -398,7 +400,134 @@ impl GameSession {
                 super::script_state::encode_charsets(&self.script_meta.charsets)
                     .map_err(SessionError::InvalidState)?;
         }
+        // Door keys use the real `DOORKEY` section. Leave the baseline payload
+        // untouched when the live key pairs match so untouched original saves
+        // stay byte-identical; encode deterministic `(door, key)` pairs
+        // otherwise.
+        let live_door_keys = self.canonical_door_keys();
+        let baseline_door_keys = self
+            .baseline_save
+            .as_ref()
+            .and_then(|save| decode_door_keys_payload(&save.script.opaque.door_keys).ok());
+        let preserve_door_keys = baseline_door_keys
+            .as_ref()
+            .is_some_and(|previous| door_key_sets_equal(previous, &live_door_keys));
+        if !preserve_door_keys && !(self.baseline_save.is_none() && live_door_keys.is_empty()) {
+            script.opaque.door_keys =
+                encode_door_keys_payload(&live_door_keys).map_err(SessionError::Save)?;
+        }
         Ok(script)
+    }
+
+    /// Deduplicated `(door name, key)` pairs in deterministic door and key
+    /// insertion order.
+    fn canonical_door_keys(&self) -> Vec<DoorKeyEntry> {
+        let mut seen = BTreeSet::new();
+        let mut entries = Vec::new();
+        for door in self.entities.doors() {
+            for key in &door.keys {
+                let identity = (door.name.to_ascii_lowercase(), key.to_ascii_lowercase());
+                if seen.insert(identity) {
+                    entries.push(DoorKeyEntry::new(&door.name, key));
+                }
+            }
+        }
+        entries
+    }
+
+    fn current_live_state(&self) -> LiveState {
+        let characters = self
+            .entities
+            .characters()
+            .map(|character| LiveCharacterState {
+                name: character.script_id.clone(),
+                profile: character.profile.clone(),
+                x: character.position.x,
+                y: character.position.y,
+                z: character.position.z,
+                facing: character.facing,
+            })
+            .collect();
+        LiveState::new(self.player_model.clone(), characters)
+    }
+
+    fn reconstructed_baseline_live_state(&self, baseline: &SaveData) -> LiveState {
+        let world = self.world.as_ref();
+        let characters = baseline
+            .main
+            .characters
+            .iter()
+            .map(|record| {
+                let (position, facing) = character_position_and_facing(world, &record.name);
+                LiveCharacterState {
+                    name: record.name.clone(),
+                    profile: record.name.clone(),
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    facing,
+                }
+            })
+            .collect();
+        LiveState::new(None, characters)
+    }
+
+    /// Decide whether this save needs `s_live.json` and serialize it before
+    /// any slot file is replaced. Untouched original saves reconstruct exactly
+    /// from start points and write no sidecar.
+    fn prepare_live_sidecar(&self) -> Result<Option<(LiveState, Vec<u8>)>, SessionError> {
+        let live = self.current_live_state();
+        let write_sidecar = match self.baseline_save.as_ref() {
+            None => true,
+            Some(baseline) => {
+                if self.baseline_live_state.is_some() {
+                    true
+                } else {
+                    let reconstructed = self.reconstructed_baseline_live_state(baseline);
+                    !live_state_equivalent(&live, &reconstructed)
+                }
+            }
+        };
+        if !write_sidecar {
+            return Ok(None);
+        }
+        let bytes = live.to_json().map_err(SessionError::Save)?;
+        Ok(Some((live, bytes)))
+    }
+
+    fn write_live_sidecar(
+        &mut self,
+        slot_dir: &Path,
+        prepared: Option<(LiveState, Vec<u8>)>,
+        options: &WriteOptions,
+    ) -> Result<Option<LiveState>, SessionError> {
+        match prepared {
+            Some((state, bytes)) => {
+                write_file_with_options(&live_state_path(slot_dir), &bytes, options)
+                    .map_err(SessionError::Save)?;
+                Ok(Some(state))
+            }
+            None => {
+                remove_live_state_if_present(slot_dir).map_err(SessionError::Save)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn apply_door_keys(&mut self, entries: &[DoorKeyEntry]) {
+        for entry in entries {
+            let ids: Vec<DoorId> = self
+                .entities
+                .doors()
+                .filter(|door| door.name.eq_ignore_ascii_case(&entry.door))
+                .map(|door| door.id)
+                .collect();
+            for id in ids {
+                if let Ok(door) = self.entities.door_mut(id) {
+                    door.keys.push(entry.key.clone());
+                }
+            }
+        }
     }
 
     fn build_script_flags(&self, previous: &[ScriptFlag]) -> Vec<ScriptFlag> {
@@ -446,8 +575,11 @@ impl GameSession {
             .or(self.last_saved_slot)
             .unwrap_or_else(|| detect_slot_from_dir(dir).unwrap_or(-1));
         let save = self.build_save_data(slot)?;
+        let prepared_live = self.prepare_live_sidecar()?;
         let paths = write_save_files_to_dir(dir, &save, options)?;
+        let baseline_live = self.write_live_sidecar(&paths.slot_dir, prepared_live, options)?;
         self.baseline_save = Some(save);
+        self.baseline_live_state = baseline_live;
         self.last_saved_slot = Some(slot);
         self.last_save_dir = Some(paths.slot_dir);
         Ok(())
@@ -472,11 +604,35 @@ impl GameSession {
         let data_dir = dir.parent().unwrap_or(dir);
         let paths = SavePaths::in_dir(save_slot, data_dir, dir);
         let save = read_save_files_from_paths(&paths)?;
-        self.apply_save_data(save)
+        let live = read_live_state_if_present(&paths.slot_dir).map_err(SessionError::Save)?;
+        self.apply_save_data(save, live.as_ref())
     }
 
-    fn apply_save_data(&mut self, save: SaveData) -> Result<(), SessionError> {
+    fn apply_save_data(
+        &mut self,
+        save: SaveData,
+        live: Option<&LiveState>,
+    ) -> Result<(), SessionError> {
         let save_slot = save.slot;
+        if let Some(live) = live {
+            live.validate().map_err(SessionError::Save)?;
+            for entry in &live.characters {
+                if !save
+                    .main
+                    .characters
+                    .iter()
+                    .any(|record| record.name.eq_ignore_ascii_case(&entry.name))
+                {
+                    return Err(SessionError::Save(SaveError::Corrupt {
+                        file: LIVE_STATE_FILE_NAME,
+                        offset: 0,
+                        message: format!("character {:?} is not present in s_main.sav", entry.name),
+                    }));
+                }
+            }
+        }
+        let door_keys =
+            decode_door_keys_payload(&save.script.opaque.door_keys).map_err(SessionError::Save)?;
         // Apply area/map first so positions and script lookups work.
         if !save.main.header.area.is_empty() {
             let world = WorldMap::load(
@@ -537,7 +693,8 @@ impl GameSession {
         self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
         self.script_meta.refresh_counts(&mut self.script_hooks);
         self.presentation.reset_for_map();
-        self.presentation.player_model = None;
+        self.presentation.player_model = live.and_then(|state| state.player_model.clone());
+        self.player_model = live.and_then(|state| state.player_model.clone());
         self.reset_dialogue_transient();
 
         // Items.
@@ -552,25 +709,26 @@ impl GameSession {
 
         // Characters and their inventory/equipment references.
         for record in &save.main.characters {
-            let spawn = character_spawn_from_record(record, self.world.as_ref())?;
+            let live_character = live.and_then(|state| state.character(&record.name));
+            let spawn = character_spawn_from_record(record, self.world.as_ref(), live_character)?;
             let id = self.entities.spawn_character(spawn)?;
-            let character_name = self
+            let (character_name, character_profile) = self
                 .entities
                 .character(id)
-                .map(|character| character.script_id.clone())
-                .unwrap_or_else(|_| record.name.clone());
+                .map(|character| (character.script_id.clone(), character.profile.clone()))
+                .unwrap_or_else(|_| (record.name.clone(), record.name.clone()));
             if self.entities.definition(&character_name).is_none() {
                 let _ = self
                     .entities
                     .define_character(crate::entity::CharacterDefinition::new(
                         &character_name,
-                        &character_name,
+                        &character_profile,
                     ));
             }
             let _ = self
                 .dialogue
                 .profiles_mut()
-                .register_character(&character_name, &character_name);
+                .register_character(&character_name, &character_profile);
             let inventory = inventory_from_record(record);
             self.inventory.insert(&character_name, inventory);
         }
@@ -580,6 +738,7 @@ impl GameSession {
             let spawn = door_spawn_from_record(record)?;
             self.entities.add_door(spawn)?;
         }
+        self.apply_door_keys(&door_keys);
 
         // Shops.
         for record in &save.main.shops {
@@ -607,6 +766,7 @@ impl GameSession {
         self.loaded_slot = Some(save_slot);
         self.last_saved_slot = Some(save_slot);
         self.baseline_save = Some(save);
+        self.baseline_live_state = live.cloned();
 
         if let Some(level) = self.active_level() {
             if self.find_script_by_stem(&level).is_some() {
@@ -642,9 +802,12 @@ impl GameSession {
     ) -> Result<SavePaths, SessionError> {
         validate_slot_number(slot)?;
         let save = self.build_save_data(slot)?;
+        let prepared_live = self.prepare_live_sidecar()?;
         let paths =
             crate::save::write_save_files_with_options(&self.config.data_root, &save, options)?;
+        let baseline_live = self.write_live_sidecar(&paths.slot_dir, prepared_live, options)?;
         self.baseline_save = Some(save);
+        self.baseline_live_state = baseline_live;
         self.last_saved_slot = Some(slot);
         self.last_save_dir = Some(paths.slot_dir.clone());
         Ok(paths)
@@ -679,6 +842,7 @@ impl GameSession {
     ) -> Result<SavePaths, SessionError> {
         validate_slot_number(slot)?;
         let save = self.build_save_data(slot)?;
+        let prepared_live = self.prepare_live_sidecar()?;
         let paths = crate::save::write_save_with_slot_metadata_with_options(
             &self.config.data_root,
             &save,
@@ -687,7 +851,9 @@ impl GameSession {
             timestamp,
             options,
         )?;
+        let baseline_live = self.write_live_sidecar(&paths.slot_dir, prepared_live, options)?;
         self.baseline_save = Some(save);
+        self.baseline_live_state = baseline_live;
         self.last_saved_slot = Some(slot);
         self.last_save_dir = Some(paths.slot_dir.clone());
         if (0..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
@@ -709,7 +875,8 @@ impl GameSession {
         validate_menu_slot_metadata(&self.config.data_root, slot)?;
         let paths = SavePaths::new(&self.config.data_root, slot);
         let save = read_save_files_from_paths(&paths)?;
-        self.apply_save_data(save)?;
+        let live = read_live_state_if_present(&paths.slot_dir).map_err(SessionError::Save)?;
+        self.apply_save_data(save, live.as_ref())?;
         self.loaded_slot = Some(slot);
         self.last_saved_slot = Some(slot);
         self.last_save_dir = Some(paths.slot_dir);
@@ -728,6 +895,7 @@ impl GameSession {
         options: &WriteOptions,
     ) -> Result<SavePaths, SessionError> {
         let save = self.build_save_data(QUICKSAVE_SLOT)?;
+        let prepared_live = self.prepare_live_sidecar()?;
         let (area, map) = match self.world.as_ref() {
             Some(world) => (world.entry().level.clone(), world.entry().map_file.clone()),
             None => (self.active_map.clone().unwrap_or_default(), String::new()),
@@ -746,7 +914,9 @@ impl GameSession {
         );
         let paths =
             write_quicksave_with_options(&self.config.data_root, &save, &metadata, options)?;
+        let baseline_live = self.write_live_sidecar(&paths.slot_dir, prepared_live, options)?;
         self.baseline_save = Some(save);
+        self.baseline_live_state = baseline_live;
         self.last_saved_slot = Some(QUICKSAVE_SLOT);
         self.last_save_dir = Some(paths.slot_dir.clone());
         Ok(paths)
@@ -760,7 +930,8 @@ impl GameSession {
     pub fn load_quick(&mut self) -> Result<(), SessionError> {
         let bundle = read_quicksave_bundle(&self.config.data_root)?;
         let paths = quicksave_paths(&self.config.data_root);
-        self.apply_save_data(bundle.save)?;
+        let live = read_live_state_if_present(&paths.slot_dir).map_err(SessionError::Save)?;
+        self.apply_save_data(bundle.save, live.as_ref())?;
         self.loaded_slot = Some(QUICKSAVE_SLOT);
         self.last_saved_slot = Some(QUICKSAVE_SLOT);
         self.last_save_dir = Some(paths.slot_dir.clone());
@@ -781,6 +952,43 @@ impl GameSession {
     pub fn save_dat(&self) -> &crate::save::SaveDat {
         &self.save_dat
     }
+}
+
+fn door_key_sets_equal(left: &[DoorKeyEntry], right: &[DoorKeyEntry]) -> bool {
+    fn normalized(entries: &[DoorKeyEntry]) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.door.to_ascii_lowercase(),
+                    entry.key.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        pairs.dedup();
+        pairs
+    }
+    normalized(left) == normalized(right)
+}
+
+fn live_state_equivalent(left: &LiveState, right: &LiveState) -> bool {
+    if left.player_model != right.player_model || left.characters.len() != right.characters.len() {
+        return false;
+    }
+    let mut left_chars: Vec<&LiveCharacterState> = left.characters.iter().collect();
+    let mut right_chars: Vec<&LiveCharacterState> = right.characters.iter().collect();
+    let key = |entry: &LiveCharacterState| entry.name.to_ascii_lowercase();
+    left_chars.sort_by_key(|entry| key(entry));
+    right_chars.sort_by_key(|entry| key(entry));
+    left_chars.iter().zip(right_chars.iter()).all(|(a, b)| {
+        a.name.eq_ignore_ascii_case(&b.name)
+            && a.profile == b.profile
+            && a.x == b.x
+            && a.y == b.y
+            && a.z == b.z
+            && a.facing.to_bits() == b.facing.to_bits()
+    })
 }
 
 fn detect_slot_from_dir(dir: &Path) -> Option<i32> {
@@ -877,9 +1085,18 @@ fn position_from_start(world: &WorldMap, start: &PlayerStart) -> (WorldPosition,
 fn character_spawn_from_record(
     record: &CharacterRecord,
     world: Option<&WorldMap>,
+    live: Option<&LiveCharacterState>,
 ) -> Result<CharacterSpawn, SessionError> {
-    let (position, facing) = character_position_and_facing(world, &record.name);
-    let mut spawn = CharacterSpawn::new(record.name.clone(), record.name.clone());
+    let (fallback_position, fallback_facing) = character_position_and_facing(world, &record.name);
+    let (position, facing, profile) = match live {
+        Some(state) => (
+            WorldPosition::new(state.x, state.y, state.z),
+            state.facing,
+            state.profile.clone(),
+        ),
+        None => (fallback_position, fallback_facing, record.name.clone()),
+    };
+    let mut spawn = CharacterSpawn::new(record.name.clone(), profile);
     spawn.position = position;
     spawn.facing = facing;
     spawn.hp = record.hp;
