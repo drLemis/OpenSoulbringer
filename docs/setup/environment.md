@@ -18,6 +18,7 @@ Recorded: 2026-12-17.
 | Noesis B16 script | reference revision `724a3945` | Installed as `plugins\python\fmt_soulbringer_b16.py` in the Noesis folder | File installed from `NEW Tools/Soulbringer/Soulbringer_b16_bin_Noesis_script.py` in `bartlomiejduda/Tools`. |
 | DDrawCompat | 0.7.2 | `C:\Users\Lemis\AppData\Local\Programs\DDrawCompat\v0.7.2\ddraw.dll` | Archive extracted, `ddraw.dll` present. Applied to the original game root for the launch check. |
 | GOG compatibility patch | 2012 build | Already in the original game root (`patch.dll` and GOG-edited binaries) | Present before setup; no download needed. |
+| FFmpeg / ffprobe | 8.1.2-full_build (Gyan) | `C:\Users\Lemis\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1.2-full_build\bin` | Already installed. Used to cross-check `intro.bik` metadata. Chosen open-source Bink decoder for Phase 5.3. |
 
 ## Sources
 

@@ -46,4 +46,8 @@ Tests assert observable behavior through these seams. They do not call private h
 
 ## Current state
 
-Phase 0 provides the compiling package, domain module placeholders, documentation skeleton, reference summaries, and command-line smoke tests. No game format, VM, renderer, or gameplay code exists yet.
+Phase 0 provides the compiling package, domain module placeholders, documentation, reference summaries, original-game launch notes, and command-line smoke tests.
+
+Phase 1 provides the validated `data` readers for `.s` scripts, `.b16` textures, `NWOBJ.DAT`, `s_main.sav`, localization data, and Bink metadata. The `opensoulbringer inspect` command checks all 767 supported files in the retail game root with 0 failures. The format reference is `docs/FORMATS.md`, and the script language reference is `docs/SCRIPT_LANG.md`.
+
+The script VM, renderer, and gameplay modules are still placeholders.
