@@ -389,11 +389,12 @@ fn font_set_loads_case_insensitively_and_applies_width_spacing() {
 fn measure_advance_kerning_spacing_and_line_height() {
     let font = synthetic_font();
     // Advance formula: width + spacing + (kerning adjust if found else +1).
+    // Material-0 space glyphs advance by their width without the +1 step.
     let plain = TextStyle::left();
     assert!((measure_word(&font, "A", &plain) - 7.0).abs() < 1e-4);
     assert!((measure_word(&font, "AB", &plain) - 11.0).abs() < 1e-4);
     assert!((measure_word(&font, "AC", &plain) - (6.0 + 2.0 + 4.0 + 1.0)).abs() < 1e-4);
-    assert!((measure_line(&font, "A B", &plain) - (7.0 + 5.0 + 6.0)).abs() < 1e-4);
+    assert!((measure_line(&font, "A B", &plain) - (7.0 + 4.0 + 6.0)).abs() < 1e-4);
 
     let no_kern = TextStyle::left().with_kerning(false);
     assert!((measure_word(&font, "AB", &no_kern) - 13.0).abs() < 1e-4);
@@ -418,11 +419,11 @@ fn measure_advance_kerning_spacing_and_line_height() {
 fn wrapping_breaks_words_and_preserves_paragraphs() {
     let font = synthetic_font();
     let style = TextStyle::left();
-    // "AA" = 14, space = 5, "AA" = 14 => 33 total.
+    // "AA" = 14, space = 4, "AA" = 14 => 32 total.
     let wide = layout_text(&font, "AA AA", Rect::new(0.0, 0.0, 40.0, 60.0), &style);
     assert_eq!(wide.lines.len(), 1);
     assert_eq!(wide.lines[0].text, "AA AA");
-    assert!((wide.width - 33.0).abs() < 1e-4);
+    assert!((wide.width - 32.0).abs() < 1e-4);
 
     let wrapped = layout_text(&font, "AA AA", Rect::new(0.0, 0.0, 30.0, 60.0), &style);
     assert_eq!(wrapped.lines.len(), 2);
@@ -720,6 +721,8 @@ fn ui_layout_rectangles_are_documented_and_contained() {
     ] {
         assert_rect_inside_canvas(rect, label);
     }
+    assert_eq!(main_menu.copyright.right(), 640.0);
+    assert_eq!(main_menu.copyright.y, 460.0);
     assert_eq!(main_menu.items().len(), 5);
     assert_eq!(main_menu.items()[0].key, "e_opt0ng");
     assert_eq!(main_menu.items()[4].action, MainMenuAction::Quit);
@@ -946,6 +949,10 @@ fn text_ui_assets_load_synthetic_dir_and_render_frames_with_fallbacks() {
     assert_eq!(assets.fonts.len(), 4);
     assert_eq!(assets.atlas.len(), 4);
     assert!(assets.textures.is_empty(), "no .b16 files in synthetic dir");
+    assert!(
+        assets.main_menu_background.is_none(),
+        "no pre-composed background without menu tiles"
+    );
     assert_eq!(assets.localizer.resolve("opt0ng"), "New Game");
     assert_eq!(assets.localizer.resolve("pan189"), "COMBO");
     assert_eq!(renderer.texture_count(), 4);

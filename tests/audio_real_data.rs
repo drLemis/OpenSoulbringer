@@ -303,3 +303,176 @@ fn audio_real_intro_bik_metadata_and_cutscene_timing() {
     let disabled = FlagsFile::parse_str("FRONTEND=0\n");
     assert!(!should_play_intro(&disabled, false));
 }
+
+fn save_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create PNG capture directory");
+    }
+    let file = fs::File::create(path).expect("create PNG file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("write PNG header");
+    writer.write_image_data(rgba).expect("write PNG pixels");
+}
+
+fn verify_rgba_png(path: &std::path::Path, width: u32, height: u32, expected: &[u8]) {
+    let bytes = fs::read(path).expect("read PNG");
+    assert_eq!(
+        &bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        "PNG signature"
+    );
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        fs::File::open(path).expect("open PNG"),
+    ));
+    let mut reader = decoder.read_info().expect("PNG header");
+    let mut decoded = vec![0u8; reader.output_buffer_size().expect("PNG output size")];
+    let info = reader.next_frame(&mut decoded).expect("decode PNG");
+    assert_eq!((info.width, info.height), (width, height));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(&decoded[..info.buffer_size()], expected);
+}
+
+fn assert_frame_varied(rgba: &[u8], width: usize, height: usize, label: &str) {
+    assert_eq!(rgba.len(), width * height * 4, "{label}: RGBA byte count");
+    let mut colors = BTreeSet::new();
+    let mut non_black = 0usize;
+    let mut opaque = 0usize;
+    for pixel in rgba.chunks_exact(4) {
+        colors.insert((pixel[0], pixel[1], pixel[2]));
+        if pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 {
+            non_black += 1;
+        }
+        if pixel[3] == 255 {
+            opaque += 1;
+        }
+    }
+    assert!(
+        colors.len() > 64,
+        "{label}: expected varied colors, got {}",
+        colors.len()
+    );
+    assert!(
+        non_black > (width * height) / 10,
+        "{label}: expected non-empty image, got {non_black} non-black pixels"
+    );
+    assert_eq!(
+        opaque,
+        width * height,
+        "{label}: expected opaque RGBA output"
+    );
+}
+
+#[test]
+#[ignore = "requires original game data and ffmpeg; set SOULBRINGER_GAME_DIR to run"]
+fn audio_real_intro_bik_ffmpeg_decodes_frames_png_and_audio() {
+    let Some(root) = game_root() else {
+        return;
+    };
+    let assets = AudioAssets::new(&root);
+    let intro_path = assets.intro_bik_path().expect("find intro.bik");
+    let metadata = read_metadata(&intro_path).expect("read intro.bik metadata");
+    assert_eq!((metadata.width, metadata.height), (320, 240));
+    assert_eq!(metadata.frame_count, 2461);
+
+    // Sequential presentation through CutscenePlayer: frame 0, frame 1, skip.
+    let mut player = CutscenePlayer::open_intro(&intro_path).expect("open intro player");
+    let events = player.tick(0);
+    assert!(matches!(events[0], CutsceneEvent::Started { .. }));
+    assert_eq!(
+        events[1],
+        CutsceneEvent::FramePresented {
+            index: 0,
+            timestamp_ms: 0
+        }
+    );
+    let frame0 = player.current_frame_rgba().expect("frame 0 RGBA").to_vec();
+    assert_frame_varied(&frame0, 320, 240, "frame 0");
+    assert_eq!(
+        player.current_frame_rgba_indexed().map(|(index, _)| index),
+        Some(0)
+    );
+    let captures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("captures/audio");
+    let png0 = captures.join("intro_frame_0000.png");
+    save_rgba_png(&png0, 320, 240, &frame0);
+    verify_rgba_png(&png0, 320, 240, &frame0);
+
+    let events = player.tick(40);
+    assert_eq!(
+        events,
+        vec![CutsceneEvent::FramePresented {
+            index: 1,
+            timestamp_ms: 40
+        }]
+    );
+    let frame1 = player.current_frame_rgba().expect("frame 1 RGBA").to_vec();
+    assert_frame_varied(&frame1, 320, 240, "frame 1");
+    assert_ne!(frame0, frame1, "frame 1 must differ from frame 0");
+    let skipped = player.skip();
+    assert!(skipped.contains(&CutsceneEvent::Skipped));
+    assert!(player.is_done());
+    assert!(player.current_frame_rgba().is_none());
+    drop(player);
+
+    // Later frame by seek/skip on a fresh FFmpeg pipe.
+    let mut source = FfmpegVideoSource::open(&intro_path).expect("open FFmpeg video source");
+    assert_eq!(source.frame_count(), 2461);
+    let frame600 = source.frame_at(600).expect("decode frame 600");
+    assert_eq!(frame600.index, 600);
+    assert_eq!(frame600.timestamp_ms, 24_000);
+    assert_frame_varied(&frame600.rgba8, 320, 240, "frame 600");
+    let diff_count = frame600
+        .rgba8
+        .chunks_exact(4)
+        .zip(frame0.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        diff_count > 1000,
+        "frame 600 should differ from frame 0, differing pixels: {diff_count}"
+    );
+    let png600 = captures.join("intro_frame_0600.png");
+    save_rgba_png(&png600, 320, 240, &frame600.rgba8);
+    verify_rgba_png(&png600, 320, 240, &frame600.rgba8);
+
+    let frame601 = source
+        .next_frame()
+        .expect("decode frame 601 after seek")
+        .expect("frame 601 present");
+    assert_eq!(frame601.index, 601);
+    assert_eq!(frame601.timestamp_ms, 24_040);
+    assert_frame_varied(&frame601.rgba8, 320, 240, "frame 601");
+    drop(source);
+
+    // Cutscene audio track decodes as 44.1 kHz stereo PCM16.
+    let mut audio = FfmpegAudioSource::open(&intro_path).expect("open FFmpeg audio source");
+    assert_eq!(audio.sample_rate(), 44_100);
+    assert_eq!(audio.channels(), 2);
+    let first_chunk = audio.read_samples(4410).expect("decode first audio chunk");
+    assert_eq!(first_chunk.len(), 4410 * 2);
+    assert!(
+        first_chunk.iter().any(|&sample| sample.abs() > 200),
+        "audio should not be silent"
+    );
+    let mut total_frames = first_chunk.len() / 2;
+    loop {
+        let chunk = audio.read_samples(8192).expect("decode audio chunk");
+        if chunk.is_empty() {
+            break;
+        }
+        assert_eq!(chunk.len() % 2, 0);
+        total_frames += chunk.len() / 2;
+    }
+    // 98.44 s at 44.1 kHz = 4,341,204 frames.
+    assert!(
+        (4_300_000..=4_400_000).contains(&total_frames),
+        "unexpected decoded audio frame count {total_frames}"
+    );
+
+    eprintln!(
+        "saved {} and {}; decoded intro audio frames: {total_frames}",
+        png0.display(),
+        png600.display()
+    );
+}

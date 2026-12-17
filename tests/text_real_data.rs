@@ -351,7 +351,11 @@ fn real_assets_render_main_menu_hud_and_dialogue_to_temp_pngs() {
     }
     assert_eq!(assets.localizer.resolve("opt0ng"), "New Game");
     assert_eq!(assets.localizer.resolve("ah0001"), "Wake up, sir!");
-    assert_eq!(renderer.texture_count(), 16);
+    assert!(
+        assets.main_menu_background.is_some(),
+        "composed main-menu background texture"
+    );
+    assert_eq!(renderer.texture_count(), 17);
 
     let out_dir = temp_png_dir();
     let pid = std::process::id();
@@ -449,7 +453,7 @@ fn real_assets_render_main_menu_hud_and_dialogue_to_temp_pngs() {
     renderer
         .release_texture(portrait)
         .expect("release portrait");
-    assert_eq!(renderer.texture_count(), 16);
+    assert_eq!(renderer.texture_count(), 17);
     assets.release(&mut renderer);
     assert_eq!(renderer.texture_count(), 0);
 }
