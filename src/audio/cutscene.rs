@@ -11,12 +11,18 @@
 //! - [`FfmpegAudioSource`]: optional adapter for the Bink audio track as
 //!   interleaved signed 16-bit PCM.
 //!
+//! Both FFmpeg adapters resolve the executable with
+//! [`resolve_ffmpeg_program`]: an explicit `OPENSOULBRINGER_FFMPEG` path, then
+//! an `ffmpeg.exe` sibling beside the running executable, then `ffmpeg` on
+//! `PATH`.
+//!
 //! Tests use stub [`CutsceneFrameSource`] implementations; full decode is
 //! optional at runtime and documented in `docs/notes/audio-implementation.md`.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 use crate::data::bink::{BinkMetadata, VideoFrame, VideoSource, read_metadata};
@@ -143,9 +149,11 @@ impl CutscenePlayer {
 
     /// Open `intro.bik` metadata and create an FFmpeg-backed player.
     ///
-    /// The FFmpeg child process starts lazily on the first frame request, so
-    /// this succeeds even when `ffmpeg` is absent; decoding then reports a
-    /// clean error event.
+    /// FFmpeg resolves through [`resolve_ffmpeg_program`] (see
+    /// `docs/notes/cutscene-playability.md`). An invalid `OPENSOULBRINGER_FFMPEG`
+    /// path fails here with a clear error. The FFmpeg child process starts
+    /// lazily on the first frame request, so a missing `ffmpeg` on `PATH`
+    /// still opens metadata; decoding then reports a clean error event.
     pub fn open_intro(path: &Path) -> AudioResult<Self> {
         let source = FfmpegVideoSource::open(path).map_err(AudioError::from_data)?;
         Ok(Self::new(Box::new(source)))
@@ -475,6 +483,205 @@ pub fn ffmpeg_audio_args(path: &Path) -> Vec<OsString> {
     ]
 }
 
+/// Environment variable that overrides the FFmpeg executable used for cutscene
+/// video and audio decoding.
+pub const FFMPEG_OVERRIDE_ENV: &str = "OPENSOULBRINGER_FFMPEG";
+
+/// File name of the FFmpeg executable expected beside the running executable.
+#[cfg(windows)]
+pub const FFMPEG_SIBLING_FILE_NAME: &str = "ffmpeg.exe";
+/// File name of the FFmpeg executable expected beside the running executable.
+#[cfg(not(windows))]
+pub const FFMPEG_SIBLING_FILE_NAME: &str = "ffmpeg";
+
+/// Program name used when no override or sibling executable is present. The
+/// process launcher resolves this name through `PATH`.
+pub const FFMPEG_PATH_PROGRAM: &str = "ffmpeg";
+
+/// Where the resolved FFmpeg executable came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfmpegProgramSource {
+    /// `OPENSOULBRINGER_FFMPEG` environment variable.
+    EnvironmentOverride,
+    /// `ffmpeg.exe` (`ffmpeg` on non-Windows) beside the running executable.
+    SiblingExecutable,
+    /// `ffmpeg` resolved through `PATH`.
+    PathLookup,
+}
+
+impl FfmpegProgramSource {
+    /// Short stable label for logs, diagnostics, and tests.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EnvironmentOverride => "environment_override",
+            Self::SiblingExecutable => "sibling_executable",
+            Self::PathLookup => "path_lookup",
+        }
+    }
+}
+
+/// FFmpeg executable selected by the deterministic discovery order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedFfmpegProgram {
+    program: OsString,
+    source: FfmpegProgramSource,
+}
+
+impl ResolvedFfmpegProgram {
+    /// Executable path or command name to pass to `std::process::Command::new`.
+    pub fn program(&self) -> &OsStr {
+        &self.program
+    }
+
+    /// Which discovery rule selected this program.
+    pub fn source(&self) -> FfmpegProgramSource {
+        self.source
+    }
+
+    /// Consume the value and return the executable path or command name.
+    pub fn into_program(self) -> OsString {
+        self.program
+    }
+
+    /// Human-readable description for diagnostics.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} ({})",
+            Path::new(&self.program).display(),
+            self.source.as_str()
+        )
+    }
+}
+
+/// Error returned when `OPENSOULBRINGER_FFMPEG` does not name an executable
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfmpegDiscoveryError {
+    /// Environment variable that supplied the invalid value.
+    pub variable: &'static str,
+    /// Path value taken from the environment variable.
+    pub path: PathBuf,
+}
+
+impl fmt::Display for FfmpegDiscoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} points to '{}', but that path is missing or is not an executable file; \
+             unset it or correct the path",
+            self.variable,
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for FfmpegDiscoveryError {}
+
+/// Resolve the FFmpeg executable for cutscene decoding using process inputs.
+///
+/// Discovery order:
+/// 1. `OPENSOULBRINGER_FFMPEG`, when non-empty after trimming whitespace and
+///    optional surrounding double quotes. A missing or non-executable file
+///    returns a clear [`FfmpegDiscoveryError`] instead of falling through.
+/// 2. `ffmpeg.exe` (`ffmpeg` on non-Windows) beside the running executable.
+/// 3. The `ffmpeg` command on `PATH`.
+pub fn resolve_ffmpeg_program() -> Result<ResolvedFfmpegProgram, FfmpegDiscoveryError> {
+    let env_override = std::env::var_os(FFMPEG_OVERRIDE_ENV);
+    let current_exe = std::env::current_exe().ok();
+    resolve_ffmpeg_program_with(
+        env_override.as_deref(),
+        current_exe.as_deref(),
+        is_executable_file,
+    )
+}
+
+/// Deterministic resolver with injected environment value, running executable
+/// path, and executable-file predicate.
+///
+/// Tests use this to cover the discovery order without changing the process
+/// environment or requiring a real FFmpeg binary.
+pub fn resolve_ffmpeg_program_with<F>(
+    env_override: Option<&OsStr>,
+    current_exe: Option<&Path>,
+    is_executable_file: F,
+) -> Result<ResolvedFfmpegProgram, FfmpegDiscoveryError>
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(path) = env_override.and_then(normalize_env_override) {
+        if is_executable_file(&path) {
+            return Ok(ResolvedFfmpegProgram {
+                program: path.into_os_string(),
+                source: FfmpegProgramSource::EnvironmentOverride,
+            });
+        }
+        return Err(FfmpegDiscoveryError {
+            variable: FFMPEG_OVERRIDE_ENV,
+            path,
+        });
+    }
+
+    if let Some(exe) = current_exe {
+        if let Some(parent) = exe.parent() {
+            let candidate = parent.join(FFMPEG_SIBLING_FILE_NAME);
+            if is_executable_file(&candidate) {
+                return Ok(ResolvedFfmpegProgram {
+                    program: candidate.into_os_string(),
+                    source: FfmpegProgramSource::SiblingExecutable,
+                });
+            }
+        }
+    }
+
+    Ok(ResolvedFfmpegProgram {
+        program: OsString::from(FFMPEG_PATH_PROGRAM),
+        source: FfmpegProgramSource::PathLookup,
+    })
+}
+
+/// Return `true` when `path` is a regular file that can be executed.
+///
+/// On Unix, the owner, group, or other execute bit must be set. On Windows, a
+/// regular file is accepted; the process launcher reports spawn failures.
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn normalize_env_override(value: &OsStr) -> Option<PathBuf> {
+    if let Some(text) = value.to_str() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        if unquoted.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(unquoted))
+    } else if value.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(value))
+    }
+}
+
 /// Optional FFmpeg subprocess video source implementing [`VideoSource`].
 pub struct FfmpegVideoSource {
     path: std::path::PathBuf,
@@ -486,9 +693,16 @@ pub struct FfmpegVideoSource {
 }
 
 impl FfmpegVideoSource {
-    /// Open metadata for `path` using the `ffmpeg` executable on `PATH`.
+    /// Open metadata for `path` after resolving the FFmpeg executable with
+    /// [`resolve_ffmpeg_program`].
+    ///
+    /// The decoder child still starts lazily on the first frame request. When
+    /// no override or sibling executable exists, discovery falls back to
+    /// `ffmpeg` on `PATH` and a missing command reports a clean decode error.
     pub fn open(path: &Path) -> DataResult<Self> {
-        Self::open_with_program(path, "ffmpeg")
+        let resolved =
+            resolve_ffmpeg_program().map_err(|err| DataError::new(path, err.to_string()))?;
+        Self::open_with_program(path, resolved.into_program())
     }
 
     /// Open metadata for `path` with an explicit FFmpeg executable.
@@ -737,9 +951,12 @@ pub struct FfmpegAudioSource {
 }
 
 impl FfmpegAudioSource {
-    /// Start decoding audio track 0 of `path` with `ffmpeg` on `PATH`.
+    /// Start decoding audio track 0 of `path` after resolving the FFmpeg
+    /// executable with [`resolve_ffmpeg_program`].
     pub fn open(path: &Path) -> DataResult<Self> {
-        Self::open_with_program(path, "ffmpeg")
+        let resolved =
+            resolve_ffmpeg_program().map_err(|err| DataError::new(path, err.to_string()))?;
+        Self::open_with_program(path, resolved.into_program())
     }
 
     /// Start decoding audio track 0 with an explicit FFmpeg executable.
