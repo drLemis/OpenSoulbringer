@@ -1,0 +1,787 @@
+//! Script VM execution engine. Phase 2.3 owns this module.
+
+use std::collections::{BTreeSet, HashMap};
+
+use super::commands;
+use super::error::VmError;
+use super::host::{ScriptHost, Value};
+use super::parser::{
+    Argument, Block, BlockKind, Command, CompareOp, Expr, Script, Statement, SwitchExpr,
+};
+
+/// Limits for one VM instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VmOptions {
+    /// Maximum statements executed before a step-limit error.
+    pub max_steps: usize,
+    /// Maximum iterations of one `WHILE` loop before the loop stops.
+    pub max_loop_iterations: usize,
+    /// Maximum nested `RunS` / `TryToRunS` VIG calls. Zero forwards them to the host.
+    pub max_call_depth: usize,
+}
+
+impl Default for VmOptions {
+    fn default() -> Self {
+        Self {
+            max_steps: 1_000_000,
+            max_loop_iterations: 10_000,
+            max_call_depth: 16,
+        }
+    }
+}
+
+impl VmOptions {
+    /// Options for the all-scripts validation runner.
+    ///
+    /// Loops execute at most one body iteration, and `RunS` / `TryToRunS` calls
+    /// are forwarded to the mock host instead of recursing into other VIG blocks.
+    pub fn validation() -> Self {
+        Self {
+            max_steps: 1_000_000,
+            max_loop_iterations: 1,
+            max_call_depth: 0,
+        }
+    }
+}
+
+/// Statistics accumulated since the last [`ScriptVM::reset_stats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VmStats {
+    pub commands_executed: usize,
+    pub loops_truncated: usize,
+    pub max_call_depth_seen: usize,
+}
+
+/// The Phase 2 script VM.
+///
+/// The VM owns script variables (case-insensitive names, integer values), loaded
+/// VIG bodies, execution limits, and statistics. Game-facing effects go through
+/// a [`ScriptHost`]. See `docs/SCRIPT_LANG.md` and `ghidra/notes/vm-dispatch.md`
+/// for the reverse-engineered dispatch and the unverified semantics still left
+/// for Phase 4.
+#[derive(Debug, Clone)]
+pub struct ScriptVM {
+    variables: HashMap<String, i64>,
+    vignettes: HashMap<String, Vec<Statement>>,
+    options: VmOptions,
+    steps: usize,
+    call_depth: usize,
+    stats: VmStats,
+    executed_commands: BTreeSet<String>,
+}
+
+impl Default for ScriptVM {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptVM {
+    pub fn new() -> Self {
+        Self::with_options(VmOptions::default())
+    }
+
+    pub fn validation() -> Self {
+        Self::with_options(VmOptions::validation())
+    }
+
+    pub fn with_options(options: VmOptions) -> Self {
+        Self {
+            variables: HashMap::new(),
+            vignettes: HashMap::new(),
+            options,
+            steps: 0,
+            call_depth: 0,
+            stats: VmStats::default(),
+            executed_commands: BTreeSet::new(),
+        }
+    }
+
+    pub fn options(&self) -> VmOptions {
+        self.options
+    }
+
+    pub fn stats(&self) -> VmStats {
+        self.stats
+    }
+
+    /// Distinct command names executed since the last reset.
+    pub fn executed_commands(&self) -> &BTreeSet<String> {
+        &self.executed_commands
+    }
+
+    pub fn reset_stats(&mut self) {
+        self.steps = 0;
+        self.stats = VmStats::default();
+    }
+
+    /// Clear variables, registered VIG bodies, call depth, and statistics.
+    pub fn reset(&mut self) {
+        self.variables.clear();
+        self.vignettes.clear();
+        self.steps = 0;
+        self.call_depth = 0;
+        self.stats = VmStats::default();
+        self.executed_commands.clear();
+    }
+
+    /// Get a variable value. Missing variables read as zero.
+    pub fn variable(&self, name: &str) -> i64 {
+        self.variables
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Set a variable value.
+    pub fn set_variable(&mut self, name: &str, value: i64) {
+        self.variables.insert(name.to_ascii_lowercase(), value);
+    }
+
+    /// Borrow all VM-owned variables. Keys are lowercase.
+    pub fn variables(&self) -> &HashMap<String, i64> {
+        &self.variables
+    }
+
+    /// Register all `VIG` blocks from a script for `RunS` / `TryToRunS`.
+    ///
+    /// Duplicate VIG names overwrite earlier registrations (last loaded wins).
+    pub fn register_script(&mut self, script: &Script) {
+        for block in &script.blocks {
+            if let BlockKind::Vig { name, .. } = &block.kind {
+                self.vignettes.insert(name.clone(), block.body.clone());
+            }
+        }
+    }
+
+    /// Register VIG blocks, then execute every `SETUP` block in source order.
+    pub fn execute_script<H: ScriptHost + ?Sized>(
+        &mut self,
+        script: &Script,
+        host: &mut H,
+    ) -> Result<(), VmError> {
+        self.register_script(script);
+        for block in &script.blocks {
+            if matches!(block.kind, BlockKind::Setup) {
+                self.execute_block(block, host)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute one block body without evaluating its VIG condition.
+    pub fn execute_block<H: ScriptHost + ?Sized>(
+        &mut self,
+        block: &Block,
+        host: &mut H,
+    ) -> Result<(), VmError> {
+        self.exec_statements(&block.body, host)
+    }
+
+    /// Execute a registered VIG body by case-insensitive name.
+    ///
+    /// Returns `Ok(false)` when the name is not registered.
+    pub fn run_vig<H: ScriptHost + ?Sized>(
+        &mut self,
+        name: &str,
+        host: &mut H,
+    ) -> Result<bool, VmError> {
+        let key = name.to_ascii_lowercase();
+        let Some(body) = self.vignettes.get(&key).cloned() else {
+            return Ok(false);
+        };
+        if self.call_depth >= self.options.max_call_depth && self.options.max_call_depth != 0 {
+            return Err(VmError::at_line(
+                0,
+                format!(
+                    "script call depth limit {} reached",
+                    self.options.max_call_depth
+                ),
+            ));
+        }
+        self.call_depth += 1;
+        self.stats.max_call_depth_seen = self.stats.max_call_depth_seen.max(self.call_depth);
+        let result = self.exec_statements(&body, host);
+        self.call_depth -= 1;
+        result?;
+        Ok(true)
+    }
+
+    /// Evaluate a condition expression, including host predicates.
+    pub fn evaluate<H: ScriptHost + ?Sized>(
+        &mut self,
+        expr: &Expr,
+        host: &mut H,
+    ) -> Result<bool, VmError> {
+        self.eval_expr(expr, host, 0)
+    }
+
+    fn exec_statements<H: ScriptHost + ?Sized>(
+        &mut self,
+        statements: &[Statement],
+        host: &mut H,
+    ) -> Result<(), VmError> {
+        for statement in statements {
+            self.tick_step(Self::statement_line(statement))?;
+            match statement {
+                Statement::Command(command) => self.exec_command(command, host)?,
+                Statement::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    line,
+                } => {
+                    if self.eval_expr(condition, host, *line)? {
+                        self.exec_statements(then_branch, host)?;
+                    } else if let Some(else_branch) = else_branch {
+                        self.exec_statements(else_branch, host)?;
+                    }
+                }
+                Statement::While {
+                    condition,
+                    body,
+                    line,
+                } => {
+                    let mut iterations = 0usize;
+                    loop {
+                        self.tick_step(*line)?;
+                        if iterations >= self.options.max_loop_iterations {
+                            self.stats.loops_truncated += 1;
+                            break;
+                        }
+                        if !self.eval_expr(condition, host, *line)? {
+                            break;
+                        }
+                        self.exec_statements(body, host)?;
+                        iterations += 1;
+                    }
+                }
+                Statement::Switch {
+                    expression,
+                    cases,
+                    default,
+                    line,
+                } => {
+                    let value = self.eval_switch(expression, host, *line)?;
+                    if let Some(case) = cases.iter().find(|case| case.label == value) {
+                        self.exec_statements(&case.body, host)?;
+                    } else if let Some(default) = default {
+                        self.exec_statements(&default.body, host)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn statement_line(statement: &Statement) -> usize {
+        match statement {
+            Statement::Command(command) => command.line,
+            Statement::If { line, .. }
+            | Statement::While { line, .. }
+            | Statement::Switch { line, .. } => *line,
+        }
+    }
+
+    fn tick_step(&mut self, line: usize) -> Result<(), VmError> {
+        self.steps += 1;
+        if self.steps > self.options.max_steps {
+            return Err(VmError::at_line(
+                line,
+                format!("script step limit {} exceeded", self.options.max_steps),
+            ));
+        }
+        Ok(())
+    }
+
+    fn exec_command<H: ScriptHost + ?Sized>(
+        &mut self,
+        command: &Command,
+        host: &mut H,
+    ) -> Result<(), VmError> {
+        self.stats.commands_executed += 1;
+        let args = values(&command.args);
+        let line = command.line;
+        let name = command.name.as_str();
+        self.executed_commands.insert(name.to_owned());
+
+        match name {
+            "set" => {
+                expect_argc(command, 2)?;
+                let target = expect_word(command, &args, 0)?;
+                let value = expect_int(command, &args, 1)?;
+                self.set_variable(&target, value);
+                Ok(())
+            }
+            "add" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(arg_count_error(command, "1 or 2", args.len()));
+                }
+                let target = expect_word(command, &args, 0)?;
+                self.set_variable(&target, 1);
+                Ok(())
+            }
+            "addto" => {
+                expect_argc(command, 2)?;
+                let target = expect_word(command, &args, 0)?;
+                let delta = expect_int(command, &args, 1)?;
+                let current = self.variable(&target);
+                self.set_variable(&target, current.saturating_add(delta));
+                Ok(())
+            }
+            "remove" => {
+                expect_argc(command, 1)?;
+                let target = expect_word(command, &args, 0)?;
+                self.set_variable(&target, 0);
+                Ok(())
+            }
+            "removemany" => {
+                if args.is_empty() {
+                    return Err(arg_count_error(command, "at least 1", 0));
+                }
+                for index in 0..args.len() {
+                    let target = expect_word(command, &args, index)?;
+                    self.set_variable(&target, 0);
+                }
+                Ok(())
+            }
+            "clearflags" => {
+                expect_argc(command, 0)?;
+                self.variables.clear();
+                Ok(())
+            }
+            "runs" | "trytoruns" => {
+                expect_argc(command, 1)?;
+                let target = expect_word(command, &args, 0)?;
+                let target_key = target.to_ascii_lowercase();
+
+                if self.options.max_call_depth == 0 || !self.vignettes.contains_key(&target_key) {
+                    host.action(name, &args)?;
+                    return Ok(());
+                }
+
+                if self.call_depth >= self.options.max_call_depth {
+                    return Err(VmError::new(
+                        line,
+                        Some(name),
+                        format!(
+                            "script call depth limit {} reached",
+                            self.options.max_call_depth
+                        ),
+                    ));
+                }
+                // execute the VIG body synchronously
+                let Some(body) = self.vignettes.get(&target_key).cloned() else {
+                    unreachable!("presence checked above");
+                };
+                self.call_depth += 1;
+                self.stats.max_call_depth_seen =
+                    self.stats.max_call_depth_seen.max(self.call_depth);
+                let result = self.exec_statements(&body, host);
+                self.call_depth -= 1;
+                result
+            }
+            "rem" => Ok(()),
+            _ if commands::is_builtin_command(name) || commands::is_action_command(name) => {
+                host.action(name, &args).map_err(|mut err| {
+                    if err.line == 0 {
+                        err.line = line;
+                    }
+                    if err.command.is_none() {
+                        err.command = Some(name.to_owned());
+                    }
+                    err
+                })
+            }
+            _ => Err(VmError::new(
+                line,
+                Some(name),
+                "unknown command (not in the Phase 2.2 dispatch map)",
+            )),
+        }
+    }
+
+    fn eval_switch<H: ScriptHost + ?Sized>(
+        &mut self,
+        expression: &SwitchExpr,
+        host: &mut H,
+        line: usize,
+    ) -> Result<i64, VmError> {
+        match expression {
+            SwitchExpr::Rand(upper) => {
+                if *upper <= 0 {
+                    return Err(VmError::at_line(
+                        line,
+                        format!("RAND bound must be positive, got {upper}"),
+                    ));
+                }
+                let value = host.random_below(*upper).map_err(|mut err| {
+                    if err.line == 0 {
+                        err.line = line;
+                    }
+                    err
+                })?;
+                if !(0..*upper).contains(&value) {
+                    return Err(VmError::at_line(
+                        line,
+                        format!("host random value {value} is outside 0..{upper}"),
+                    ));
+                }
+                Ok(value)
+            }
+            SwitchExpr::Choice => Ok(host.last_choice()),
+            SwitchExpr::Flag(name) | SwitchExpr::Atom(name) => Ok(self.lookup_variable(name, host)),
+        }
+    }
+
+    fn eval_expr<H: ScriptHost + ?Sized>(
+        &mut self,
+        expr: &Expr,
+        host: &mut H,
+        line: usize,
+    ) -> Result<bool, VmError> {
+        match expr {
+            Expr::Or(left, right) => {
+                if self.eval_expr(left, host, line)? {
+                    Ok(true)
+                } else {
+                    self.eval_expr(right, host, line)
+                }
+            }
+            Expr::And(left, right) => {
+                if self.eval_expr(left, host, line)? {
+                    self.eval_expr(right, host, line)
+                } else {
+                    Ok(false)
+                }
+            }
+            Expr::Not(inner) => Ok(!self.eval_expr(inner, host, line)?),
+            Expr::Compare { left, op, right } => {
+                let value = self.lookup_variable(left, host);
+                Ok(match op {
+                    CompareOp::Eq => value == *right,
+                    CompareOp::Lt => value < *right,
+                    CompareOp::Gt => value > *right,
+                })
+            }
+            Expr::Atom(atom) => {
+                if atom.eq_ignore_ascii_case("false") {
+                    Ok(false)
+                } else if atom.eq_ignore_ascii_case("true") {
+                    Ok(true)
+                } else {
+                    host.predicate(atom).map_err(|mut err| {
+                        if err.line == 0 {
+                            err.line = line;
+                        }
+                        err
+                    })
+                }
+            }
+        }
+    }
+
+    fn lookup_variable<H: ScriptHost + ?Sized>(&self, name: &str, host: &H) -> i64 {
+        let key = name.to_ascii_lowercase();
+        self.variables
+            .get(&key)
+            .copied()
+            .or_else(|| host.variable(name))
+            .unwrap_or(0)
+    }
+}
+
+fn values(args: &[Argument]) -> Vec<Value> {
+    args.iter()
+        .map(|arg| match arg {
+            Argument::Int(value) => Value::Int(*value),
+            Argument::String(value) => Value::Text(value.clone()),
+            Argument::Word(value) => Value::Word(value.clone()),
+        })
+        .collect()
+}
+
+fn arg_count_error(command: &Command, expected: &str, actual: usize) -> VmError {
+    VmError::new(
+        command.line,
+        Some(&command.name),
+        format!("expected {expected} arguments, got {actual}"),
+    )
+}
+
+fn expect_argc(command: &Command, expected: usize) -> Result<(), VmError> {
+    let actual = command.args.len();
+    if actual != expected {
+        return Err(arg_count_error(command, &expected.to_string(), actual));
+    }
+    Ok(())
+}
+
+fn expect_word(command: &Command, args: &[Value], index: usize) -> Result<String, VmError> {
+    let value = args
+        .get(index)
+        .ok_or_else(|| arg_count_error(command, &format!("more than {index}"), args.len()))?;
+    match value {
+        Value::Word(word) => Ok(word.clone()),
+        _ => Err(VmError::new(
+            command.line,
+            Some(&command.name),
+            format!("argument {} must be an unquoted word", index + 1),
+        )),
+    }
+}
+
+fn expect_int(command: &Command, args: &[Value], index: usize) -> Result<i64, VmError> {
+    let value = args
+        .get(index)
+        .ok_or_else(|| arg_count_error(command, &format!("more than {index}"), args.len()))?;
+    match value {
+        Value::Int(int) => Ok(*int),
+        _ => Err(VmError::new(
+            command.line,
+            Some(&command.name),
+            format!("argument {} must be an integer", index + 1),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::host::MockHost;
+    use crate::script::parser::parse_script;
+
+    fn script(source: &str) -> Script {
+        parse_script(source).expect("test script must parse")
+    }
+
+    #[test]
+    fn state_commands_update_variables() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script(
+            "SETUP\nSet gt_count 5\nAddTo gt_count 7\nAdd gt_flag\nRemove gt_flag\nAdd gg_keep\nRemoveMany gg_a gg_b\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("GT_COUNT"), 12);
+        assert_eq!(vm.variable("gt_flag"), 0);
+        assert_eq!(vm.variable("gg_keep"), 1);
+        assert_eq!(vm.variable("gg_a"), 0);
+        assert_eq!(vm.variable("gg_b"), 0);
+        assert!(host.calls().is_empty());
+    }
+
+    #[test]
+    fn clear_flags_clears_vm_variables() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        vm.execute_script(
+            &script("SETUP\nSet gt_a 1\nSet gg_b 2\nClearFlags\nEND\n"),
+            &mut host,
+        )
+        .unwrap();
+
+        assert!(vm.variables().is_empty());
+    }
+
+    #[test]
+    fn if_else_and_predicates_are_evaluated() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        host.set_predicate("ISDEAD-bob", true);
+        let script = script(
+            "SETUP\nSet gg_result 0\nIF ISDEAD-bob && !FALSE\nSet gg_result 1\nELSE\nSet gg_result 2\nENDIF\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_result"), 1);
+        assert_eq!(host.predicate_calls(), ["ISDEAD-bob"]);
+    }
+
+    #[test]
+    fn comparisons_and_host_variables_work() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        host.set_variable("gg_host", 9);
+        let script = script(
+            "SETUP\nSet gt_local 3\nIF gg_host>8 && gt_local<4 && gt_local=3\nSet gg_ok 1\nENDIF\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_ok"), 1);
+    }
+
+    #[test]
+    fn while_loop_respects_iteration_limit() {
+        let mut vm = ScriptVM::with_options(VmOptions {
+            max_loop_iterations: 3,
+            ..VmOptions::default()
+        });
+        let mut host = MockHost::new();
+        let script = script("SETUP\nSet gg_n 0\nWHILE gg_n<10\nAddTo gg_n 1\nENDWHILE\nEND\n");
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_n"), 3);
+        assert_eq!(vm.stats().loops_truncated, 1);
+
+        let mut validation = ScriptVM::validation();
+        validation
+            .execute_script(&script, &mut MockHost::new())
+            .unwrap();
+        assert_eq!(validation.variable("gg_n"), 1);
+        assert_eq!(validation.stats().loops_truncated, 1);
+    }
+
+    #[test]
+    fn switch_handles_rand_flag_choice_and_default() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        host.push_random(1);
+        host.set_last_choice(2);
+        let source = "SETUP\nSet gg_r 0\nSWITCH RAND-2\nCASE 0\nSet gg_r 10\nCASE 1\nSet gg_r 11\nDEFAULT\nSet gg_r 12\nENDSWITCH\nSet gg_c 0\nSWITCH Choice\nCASE 2\nSet gg_c 22\nENDSWITCH\nSet gg_f 0\nSWITCH FLAG-gg_missing\nCASE 0\nSet gg_f 30\nENDSWITCH\nEND\n";
+        vm.execute_script(&script(source), &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_r"), 11);
+        assert_eq!(vm.variable("gg_c"), 22);
+        assert_eq!(vm.variable("gg_f"), 30);
+    }
+
+    #[test]
+    fn host_random_out_of_range_is_an_error() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        host.push_random(2);
+        let err = vm
+            .execute_script(
+                &script("SETUP\nSWITCH RAND-2\nCASE 0\nSet gg_x 1\nENDSWITCH\nEND\n"),
+                &mut host,
+            )
+            .unwrap_err();
+        assert!(err.message.contains("outside"));
+    }
+
+    #[test]
+    fn action_commands_are_forwarded_and_recorded() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script =
+            script("SETUP\nAwardOb P sword \"Sword\"\nWait 1500\nLoadScript setup.s\nEND\n");
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(host.calls().len(), 3);
+        assert_eq!(host.calls()[0].command, "awardob");
+        assert_eq!(
+            host.calls()[0].args,
+            vec![
+                Value::Word("P".to_owned()),
+                Value::Word("sword".to_owned()),
+                Value::Text("Sword".to_owned()),
+            ]
+        );
+        assert_eq!(host.calls()[1].command, "wait");
+        assert_eq!(host.calls()[1].args, vec![Value::Int(1500)]);
+        assert_eq!(host.calls()[2].command, "loadscript");
+        assert_eq!(
+            host.calls()[2].args,
+            vec![Value::Word("setup.s".to_owned())]
+        );
+    }
+
+    #[test]
+    fn runs_executes_same_script_vig_or_forwards_to_host() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script(
+            "SETUP\nRunS Helper\nTryToRunS Missing\nEND\nVIG Helper FALSE\nMessage \"hi\"\nEND\n",
+        );
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(host.calls().len(), 2);
+        assert_eq!(host.calls()[0].command, "message");
+        assert_eq!(host.calls()[1].command, "trytoruns");
+        assert_eq!(
+            host.calls()[1].args,
+            vec![Value::Word("Missing".to_owned())]
+        );
+    }
+
+    #[test]
+    fn validation_mode_forwards_runs_to_host() {
+        let mut vm = ScriptVM::validation();
+        let mut host = MockHost::new();
+        let script = script("SETUP\nRunS Helper\nEND\nVIG Helper FALSE\nSet gg_x 1\nEND\n");
+        vm.execute_script(&script, &mut host).unwrap();
+
+        assert_eq!(vm.variable("gg_x"), 0);
+        assert_eq!(host.calls().len(), 1);
+        assert_eq!(host.calls()[0].command, "runs");
+    }
+
+    #[test]
+    fn unknown_command_is_an_error_with_line_and_name() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        let script = script("SETUP\nSet gg_x 1\nNotARealCommand 1\nEND\n");
+        let err = vm.execute_script(&script, &mut host).unwrap_err();
+        assert_eq!(err.line, 3);
+        assert_eq!(err.command.as_deref(), Some("notarealcommand"));
+        assert!(err.message.contains("unknown command"));
+    }
+
+    #[test]
+    fn builtins_pause_and_abort_route_to_host() {
+        let mut vm = ScriptVM::new();
+        let mut host = MockHost::new();
+        vm.execute_script(
+            &script("SETUP\npause\nunpause\nabort\ncancelabort\nEND\n"),
+            &mut host,
+        )
+        .unwrap();
+        let names: Vec<_> = host
+            .calls()
+            .iter()
+            .map(|call| call.command.as_str())
+            .collect();
+        assert_eq!(names, ["pause", "unpause", "abort", "cancelabort"]);
+    }
+
+    #[test]
+    fn host_errors_propagate_with_line_context() {
+        struct FailingHost;
+        impl ScriptHost for FailingHost {
+            fn predicate(&mut self, _atom: &str) -> Result<bool, VmError> {
+                Ok(false)
+            }
+            fn action(&mut self, command: &str, _args: &[Value]) -> Result<(), VmError> {
+                Err(VmError::at_line(0, format!("host rejected {command}")))
+            }
+        }
+
+        let mut vm = ScriptVM::new();
+        let mut host = FailingHost;
+        let err = vm
+            .execute_script(&script("SETUP\nWait 10\nEND\n"), &mut host)
+            .unwrap_err();
+        assert_eq!(err.line, 2);
+        assert_eq!(err.command.as_deref(), Some("wait"));
+        assert!(err.message.contains("host rejected"));
+    }
+
+    #[test]
+    fn step_limit_prevents_infinite_loops() {
+        let mut vm = ScriptVM::with_options(VmOptions {
+            max_steps: 20,
+            max_loop_iterations: 100,
+            max_call_depth: 16,
+        });
+        let mut host = MockHost::new();
+        let err = vm
+            .execute_script(
+                &script("SETUP\nWHILE !MenuExit\nWait 1\nENDWHILE\nEND\n"),
+                &mut host,
+            )
+            .unwrap_err();
+        assert!(err.message.contains("step limit"));
+    }
+}
