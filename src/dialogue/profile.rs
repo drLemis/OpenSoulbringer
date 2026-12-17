@@ -1,0 +1,260 @@
+//! Character profile registry and portrait resolution.
+//!
+//! The engine profile list maps a profile ID to a short two-character code and
+//! a portrait filename under `data/ports/`. Dialogue resolves a line prefix
+//! (the first two characters of the line ID) or an explicit character ID to a
+//! profile portrait through this table.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use super::error::DialogueError;
+
+/// One profile entry with its short code and portrait filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// Profile identifier, for example `Scitizen_Ash`.
+    pub id: String,
+    /// Two-character profile code, for example `AS`. May be empty.
+    pub short_code: String,
+    /// Portrait filename under `data/ports/`, or None when the profile has none.
+    pub portrait: Option<String>,
+    /// Optional display/speaker name from the profile record.
+    pub speaker: Option<String>,
+}
+
+impl Profile {
+    /// Construct a profile entry.
+    pub fn new(
+        id: impl Into<String>,
+        short_code: impl Into<String>,
+        portrait: Option<impl Into<String>>,
+        speaker: Option<impl Into<String>>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            short_code: short_code.into(),
+            portrait: portrait.map(Into::into),
+            speaker: speaker.map(Into::into),
+        }
+    }
+}
+
+pub(crate) fn validate_character_id(command: &str, value: &str) -> Result<(), DialogueError> {
+    let valid = !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || byte == b'.'
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(DialogueError::InvalidCharacterId {
+            command: command.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+}
+
+/// Injectable profile table used for line prefixes, speaker names, and portraits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileRegistry {
+    /// Profiles keyed by lowercase profile ID.
+    profiles: BTreeMap<String, Profile>,
+    /// Short code keyed to lowercase profile ID.
+    by_code: BTreeMap<String, String>,
+    /// Character ID keyed to lowercase profile ID.
+    characters: BTreeMap<String, String>,
+    /// Direct portrait overrides keyed by lowercase character ID.
+    character_portraits: BTreeMap<String, String>,
+}
+
+impl ProfileRegistry {
+    /// Create an empty profile registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register or replace a profile.
+    pub fn register_profile(&mut self, profile: Profile) {
+        let id_key = profile.id.to_ascii_lowercase();
+        if let Some(old) = self.profiles.remove(&id_key) {
+            let old_code = old.short_code.to_ascii_lowercase();
+            if !old_code.is_empty()
+                && old_code != "#"
+                && self.by_code.get(&old_code).map(String::as_str) == Some(id_key.as_str())
+            {
+                self.by_code.remove(&old_code);
+            }
+        }
+        let code_key = profile.short_code.trim().to_ascii_lowercase();
+        if !code_key.is_empty() && code_key != "#" {
+            self.by_code.insert(code_key, id_key.clone());
+        }
+        self.profiles.insert(id_key, profile);
+    }
+
+    /// Map a character ID to a profile ID. IDs match case-insensitively.
+    pub fn register_character(
+        &mut self,
+        char_id: &str,
+        profile_id: &str,
+    ) -> Result<(), DialogueError> {
+        validate_character_id("register_character", char_id)?;
+        if profile_id.trim().is_empty() {
+            return Err(DialogueError::InvalidArgument {
+                command: "register_character".to_owned(),
+                message: "profile id must not be empty".to_owned(),
+            });
+        }
+        self.characters.insert(
+            char_id.to_ascii_lowercase(),
+            profile_id.to_ascii_lowercase(),
+        );
+        Ok(())
+    }
+
+    /// Set a direct portrait filename override for a character ID.
+    pub fn set_character_portrait(&mut self, char_id: &str, portrait: &str) {
+        self.character_portraits
+            .insert(char_id.to_ascii_lowercase(), portrait.to_owned());
+    }
+
+    /// Look up a profile by ID.
+    pub fn profile(&self, profile_id: &str) -> Option<&Profile> {
+        self.profiles.get(&profile_id.to_ascii_lowercase())
+    }
+
+    /// Look up a profile by its two-character short code.
+    pub fn profile_for_code(&self, code: &str) -> Option<&Profile> {
+        let id = self.by_code.get(&code.to_ascii_lowercase())?;
+        self.profiles.get(id)
+    }
+
+    /// Look up a character's profile through the character map, or through a
+    /// profile whose ID equals the character ID.
+    pub fn profile_for_character(&self, char_id: &str) -> Option<&Profile> {
+        let key = char_id.to_ascii_lowercase();
+        if let Some(profile_id) = self.characters.get(&key) {
+            if let Some(profile) = self.profiles.get(profile_id) {
+                return Some(profile);
+            }
+        }
+        self.profiles.get(&key)
+    }
+
+    /// Portrait filename for a profile short code.
+    pub fn portrait_for_code(&self, code: &str) -> Option<&str> {
+        self.profile_for_code(code)?.portrait.as_deref()
+    }
+
+    /// Portrait filename for a character ID, honoring direct overrides.
+    pub fn portrait_for_character(&self, char_id: &str) -> Option<&str> {
+        let key = char_id.to_ascii_lowercase();
+        if let Some(portrait) = self.character_portraits.get(&key) {
+            return Some(portrait.as_str());
+        }
+        self.profile_for_character(char_id)?.portrait.as_deref()
+    }
+
+    /// Speaker name for a profile short code.
+    pub fn speaker_for_code(&self, code: &str) -> Option<&str> {
+        let profile = self.profile_for_code(code)?;
+        Some(profile.speaker.as_deref().unwrap_or(profile.id.as_str()))
+    }
+
+    /// Speaker name for a character ID.
+    pub fn speaker_for_character(&self, char_id: &str) -> Option<&str> {
+        let profile = self.profile_for_character(char_id)?;
+        Some(profile.speaker.as_deref().unwrap_or(profile.id.as_str()))
+    }
+
+    /// Return true when `char_id` is known as a character or profile ID.
+    pub fn is_known_character(&self, char_id: &str) -> bool {
+        let key = char_id.to_ascii_lowercase();
+        self.characters.contains_key(&key)
+            || self.profiles.contains_key(&key)
+            || self.by_code.contains_key(&key)
+    }
+
+    /// Replace a profile portrait by profile ID, short code, or character ID.
+    ///
+    /// An unknown target is stored as a direct character portrait override so a
+    /// later lookup still resolves it. Returns true when an existing profile or
+    /// character mapping was updated.
+    pub fn change_profile_portrait(&mut self, target: &str, portrait: &str) -> bool {
+        let key = target.to_ascii_lowercase();
+        let profile_id = self.characters.get(&key).cloned().or_else(|| {
+            if self.profiles.contains_key(&key) {
+                Some(key.clone())
+            } else {
+                self.by_code.get(&key).cloned()
+            }
+        });
+
+        if let Some(profile_id) = profile_id {
+            if let Some(profile) = self.profiles.get_mut(&profile_id) {
+                profile.portrait = Some(portrait.to_owned());
+            }
+            if let Some(character_id) = self
+                .characters
+                .iter()
+                .find_map(|(char_id, mapped)| (mapped == &profile_id).then(|| char_id.clone()))
+            {
+                self.character_portraits
+                    .insert(character_id, portrait.to_owned());
+            }
+            // Update direct character overrides for this character key too.
+            if self.characters.contains_key(&key) {
+                self.character_portraits.insert(key, portrait.to_owned());
+            }
+            true
+        } else {
+            self.character_portraits.insert(key, portrait.to_owned());
+            false
+        }
+    }
+
+    /// Parse profile records from `cinfo.dat` text.
+    ///
+    /// Each `START` record has at least eight whitespace-separated fields:
+    /// `START <profile-id> <a> <b> <flag> <speaker> <short-code> <portrait> ...`.
+    /// A `#` short code or portrait means none.
+    pub fn parse_cinfo(text: &str) -> Self {
+        let mut registry = Self::new();
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 8 || !fields[0].eq_ignore_ascii_case("START") {
+                continue;
+            }
+            let id = fields[1];
+            let speaker = clean_cinfo_field(fields[5]);
+            let short_code = clean_cinfo_field(fields[6]).unwrap_or_default();
+            let portrait = clean_cinfo_field(fields[7]);
+            registry.register_profile(Profile {
+                id: id.to_owned(),
+                short_code,
+                portrait,
+                speaker,
+            });
+        }
+        registry
+    }
+
+    /// Read and parse profile records from a `cinfo.dat` file.
+    pub fn load_cinfo(path: &Path) -> Result<Self, DialogueError> {
+        let text = fs::read_to_string(path).map_err(|err| DialogueError::Data {
+            path: path.to_path_buf(),
+            message: format!("read failed: {err}"),
+        })?;
+        Ok(Self::parse_cinfo(&text))
+    }
+}
+
+fn clean_cinfo_field(field: &str) -> Option<String> {
+    if field.is_empty() || field == "#" {
+        None
+    } else {
+        Some(field.to_owned())
+    }
+}
