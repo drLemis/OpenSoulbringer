@@ -200,7 +200,13 @@ fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, TextError> {
     let mut localizer = Localizer::new();
     let lang_dir = data_dir.join("lang").join("english");
     if lang_dir.is_dir() {
-        for candidate in ["e_panel.uni", "e_stage1.uni", "stage1.uni"] {
+        for candidate in [
+            "e_panel.uni",
+            "e_stage1.uni",
+            "stage1.uni",
+            "e_obj.uni",
+            "e_qltext.uni",
+        ] {
             if let Ok(path) = find_file_case_insensitive(&lang_dir, candidate) {
                 localizer.load_optional_uni(&path)?;
             }

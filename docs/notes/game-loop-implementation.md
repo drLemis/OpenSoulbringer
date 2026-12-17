@@ -837,3 +837,54 @@ is passed.
   P6.3 wave 2, and the render3d adapter/terrain gaps listed in
   `docs/notes/render3d-implementation.md` (special types 1..8, texture wrap,
   exact lighting/shade) remain open.
+
+## P6.1 UI screens follow-up
+
+Status: implemented, 2026-12-17. See `docs/notes/ui-screens.md` for the full
+screen map, controls, rendering approximations, save integration, and
+screenshots.
+
+- **Screen state machine (`src/app/screens.rs`):** deterministic modal stack
+  with LoadGame, SaveGame, Options (read-only resolved settings summary),
+  view-only Inventory (25-slot backpack view, verified item detail lines,
+  description, equipped lines, QoL sort/filter/tooltip reuse), read-only
+  Journal from `quest_log()` using `phil`, Pause menu with quit confirmation,
+  Credits/About, and Message/error popup states. `ScreenInput` maps existing
+  `InputAction`s (Escape/Back, Enter, arrows/WASD, digits, Y/N/Tab) and mouse
+  hover/click uses shared layout rectangles. New default action
+  `ToggleJournal` (`J`) opens the Journal.
+- **Rendering (`src/text/screens.rs`):** styled dark panels with the existing
+  gold border and loaded fonts (`magc`, `5px*`, `hbut`, `phil`, `cred`) draw
+  every screen through the existing `Renderer` UI API. Load/Save/Options/
+  Credits are full-screen; Inventory/Journal/Pause/Message draw over the
+  current frame. Original panel art is not modeled; approximations are listed
+  in `docs/notes/ui-screens.md`. Default in-game frames with no screen open
+  and headless replay/headless play output are unchanged.
+- **Window loop (`src/app/window.rs`):** Esc opens Pause, `I` opens Inventory,
+  `J` opens Journal, Pause items open Save/Load/Options/Credits, and the main
+  menu Load/Options/Credits actions now open their screens. Any open screen
+  pauses fixed-tick simulation and held-key movement; closing resumes.
+  Mouse hover/click is routed to the screen stack; loading a valid slot
+  enters the game and clears the stack, failed loads push an error popup and
+  leave the session unchanged.
+- **Save integration:** Load Game lists menu slots `0..=4` from configured
+  `save.dat` metadata plus the quicksave row when enabled and present, with
+  full hardened bundle validation and `valid`/`empty`/`missing`/`corrupt`
+  statuses. Save Game uses existing hardened slot writes and metadata updates
+  with overwrite confirmation and metadata refresh. Corrupt/empty/missing
+  slot activation shows the hardened error popup instead of exiting.
+- **Tests and samples:** `tests/ui_screens.rs` adds 5 default synthetic tests
+  (state transitions/hit testing, overwrite flow, slot validation and
+  load/save error safety with temp `save.dir` + `save.dat`, view-only
+  inventory/journal rendering determinism). `examples/ui_screens_demo.rs`
+  rendered 9 real-data PNGs under `captures/ui/` (`load_game.png`,
+  `save_game_overwrite.png`, `options.png`, `inventory.png`, `journal.png`,
+  `pause.png`, `pause_quit_confirm.png`, `credits.png`, `message_error.png`;
+  inventory uses original save-1 content read-only, journal falls back to
+  sample entries when the save quest log is empty).
+  Targeted tests passed: `ui_screens` 5, `text` 16, `qol` 7, `qol_parity` 2,
+  `app_cli` 2, `app_settings` 8, `app_terrain` 7, `replay_cli` 5 (0 failed).
+- **Remaining gaps:** exact original panel art/layout/localization, item
+  icons/actions/containers/shops, journal scrolling, save previews/rename,
+  editable options/rebinding UI, and windowed manual GPU smoke in this batch
+  (another agent was editing `src/render3d/**`).

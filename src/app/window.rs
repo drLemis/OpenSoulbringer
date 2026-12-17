@@ -24,7 +24,9 @@ use crate::renderer::{
 use crate::session::GameSession;
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
-    UI_LAYOUT, draw_dialogue_log_screen, draw_main_menu_screen, draw_role_text,
+    UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
+    draw_journal_screen, draw_main_menu_screen, draw_message_popup, draw_options_screen,
+    draw_pause_screen, draw_role_text, draw_slot_list_screen,
 };
 use crate::world::{
     WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot_view,
@@ -39,10 +41,13 @@ use super::common::{
     resolve_intro_path,
 };
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
-use super::inventory_view::{
-    INVENTORY_VIEW_ROWS, InventoryViewOptions, build_inventory_view, inventory_filter_label,
-    inventory_panel_rect, inventory_row_label, inventory_row_rect, inventory_tooltip_rect,
-    item_tooltip_for_character,
+use super::inventory_view::InventoryViewOptions;
+use super::screens::{
+    CreditsState, InventoryState, JournalState, OptionsState, PauseState, Screen, ScreenOpen,
+    ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, credits_screen_view,
+    inventory_entry_count, inventory_view_from_session, journal_view_from_session, list_save_slots,
+    load_save_slot, message_popup_view, options_screen_view, pause_screen_view, save_menu_slot,
+    screen_input_for_actions, slot_list_screen_view,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window_state::{
@@ -183,8 +188,7 @@ struct GameWindowApp {
     audio: AudioRuntime,
     menu: MainMenuState,
     in_game: bool,
-    paused: bool,
-    pause_yes: bool,
+    screens: ScreenStack,
     status: Option<String>,
     hovered_dialogue_row: Option<usize>,
     number_choices: bool,
@@ -199,7 +203,6 @@ struct GameWindowApp {
     dialogue_render_options: DialogueRenderOptions,
     dialogue_log_enabled: bool,
     dialogue_log_open: bool,
-    inventory_open: bool,
     inventory_options: InventoryViewOptions,
     inventory_filter_enabled: bool,
     inventory_filter_category: Option<ItemCategory>,
@@ -269,8 +272,7 @@ impl GameWindowApp {
             audio,
             menu: MainMenuState::new(),
             in_game: false,
-            paused: false,
-            pause_yes: false,
+            screens: ScreenStack::new(),
             status: None,
             hovered_dialogue_row: None,
             number_choices,
@@ -285,7 +287,6 @@ impl GameWindowApp {
             dialogue_render_options,
             dialogue_log_enabled,
             dialogue_log_open: false,
-            inventory_open: false,
             inventory_options,
             inventory_filter_enabled,
             inventory_filter_category: None,
@@ -664,11 +665,9 @@ impl GameWindowApp {
 
     fn enter_game(&mut self) {
         self.in_game = true;
-        self.paused = false;
-        self.pause_yes = false;
+        self.screens.clear();
         self.hovered_dialogue_row = None;
         self.held_keys.clear();
-        self.inventory_open = false;
         self.dialogue_log_open = false;
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
@@ -699,34 +698,149 @@ impl GameWindowApp {
                 self.start_new_game(&map);
             }
             MainMenuAction::LoadGame => {
-                let target = match &self.args.load {
-                    Some(target) => Some(target.clone()),
-                    None => self.ctx.default_load_target(),
-                };
-                match target {
-                    Some(target) => self.load_game_target(&target),
-                    None => {
-                        self.status = Some(
-                            "Load Game: no save found under data\\save (use --load <slot-or-dir>)"
-                                .to_owned(),
-                        );
-                    }
-                }
+                self.open_load_game_screen();
             }
             MainMenuAction::Options => {
-                self.status = Some(
-                    "Options: edit config.toml through opensoulbringer-launcher; QoL defaults stay off."
-                        .to_owned(),
-                );
+                self.open_options_screen();
             }
             MainMenuAction::Credits => {
-                self.status = Some(format!(
-                    "OpenSoulbringer {} — clean-room Soulbringer engine reimplementation",
-                    crate::VERSION
-                ));
+                self.open_credits_screen();
             }
             MainMenuAction::Quit => self.request_quit(event_loop),
         }
+    }
+
+    fn open_screen_kind(&mut self, kind: ScreenOpen) {
+        match kind {
+            ScreenOpen::LoadGame => self.open_load_game_screen(),
+            ScreenOpen::SaveGame => self.open_save_game_screen(),
+            ScreenOpen::Options => self.open_options_screen(),
+            ScreenOpen::Credits => self.open_credits_screen(),
+        }
+    }
+
+    fn open_load_game_screen(&mut self) {
+        self.status = None;
+        let slots = list_save_slots(&self.ctx, SlotListPurpose::LoadGame);
+        self.screens
+            .push(Screen::LoadGame(SlotListState::for_load(slots)));
+    }
+
+    fn open_save_game_screen(&mut self) {
+        self.status = None;
+        let slots = list_save_slots(&self.ctx, SlotListPurpose::SaveGame);
+        self.screens
+            .push(Screen::SaveGame(SlotListState::for_save(slots)));
+    }
+
+    fn open_options_screen(&mut self) {
+        self.status = None;
+        self.screens
+            .push(Screen::Options(OptionsState::from_settings(
+                &self.ctx.resolved.effective,
+            )));
+    }
+
+    fn open_credits_screen(&mut self) {
+        self.status = None;
+        let state = CreditsState::from_context(&self.ctx.resolved.effective, &self.ctx.game_root);
+        self.screens.push(Screen::Credits(state));
+    }
+
+    fn open_inventory_screen(&mut self) {
+        let state = InventoryState::new(self.inventory_filter_category, 0);
+        let row_count = inventory_entry_count(&self.session, &state, &self.inventory_options);
+        let mut state = state;
+        state.set_row_count(row_count);
+        self.screens.push(Screen::Inventory(state));
+    }
+
+    fn open_journal_screen(&mut self) {
+        let entry_count = self.session.quest_log().len();
+        self.screens
+            .push(Screen::Journal(JournalState::new(entry_count)));
+    }
+
+    fn open_pause_screen(&mut self) {
+        self.screens.push(Screen::Pause(PauseState::new()));
+        self.status = None;
+    }
+
+    fn cycle_inventory_filter(&mut self) {
+        if !self.inventory_filter_enabled {
+            return;
+        }
+        if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
+            state.cycle_filter();
+        }
+        self.sync_inventory_screen();
+    }
+
+    fn sync_inventory_screen(&mut self) {
+        let Some(Screen::Inventory(state)) = self.screens.top() else {
+            return;
+        };
+        let snapshot_state = state.clone();
+        let row_count =
+            inventory_entry_count(&self.session, &snapshot_state, &self.inventory_options);
+        self.inventory_filter_category = snapshot_state.filter_category;
+        if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
+            state.set_row_count(row_count);
+        }
+    }
+
+    fn load_slot_from_screen(&mut self, slot: i32) {
+        match load_save_slot(&self.ctx, &mut self.session, slot) {
+            Ok(description) => {
+                self.audio.sync_session_events(&self.session);
+                self.refresh_world_resources();
+                self.status = None;
+                self.enter_game();
+                println!("window: loaded save {description}");
+            }
+            Err(error) => {
+                self.screens.push_message("Error loading game!", error);
+            }
+        }
+    }
+
+    fn save_slot_from_screen(&mut self, slot: i32) {
+        match save_menu_slot(&self.ctx, &mut self.session, slot, None, None) {
+            Ok(dir) => {
+                let slots = list_save_slots(&self.ctx, SlotListPurpose::SaveGame);
+                if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
+                    state.refresh(slots);
+                    state.clear_overwrite();
+                    state.set_status(Some(format!(
+                        "Saved to slot {} ({})",
+                        slot + 1,
+                        dir.display()
+                    )));
+                }
+                println!("window: saved slot {slot} to {}", dir.display());
+            }
+            Err(error) => {
+                if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
+                    state.clear_overwrite();
+                }
+                self.screens.push_message("Error saving game!", error);
+            }
+        }
+    }
+
+    fn handle_screen_outcome(&mut self, outcome: ScreenOutcome, event_loop: &ActiveEventLoop) {
+        match outcome {
+            ScreenOutcome::None | ScreenOutcome::Closed => {}
+            ScreenOutcome::LoadSlot(slot) => self.load_slot_from_screen(slot),
+            ScreenOutcome::SaveSlot(slot) => self.save_slot_from_screen(slot),
+            ScreenOutcome::OpenScreen(kind) => self.open_screen_kind(kind),
+            ScreenOutcome::QuitConfirmed => self.request_quit(event_loop),
+        }
+        self.refresh_pointer_capture();
+    }
+
+    fn modal_paused(&self) -> bool {
+        self.in_game && !self.screens.is_empty()
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
@@ -764,7 +878,7 @@ impl GameWindowApp {
             self.focused,
             self.right_button_down,
             self.in_game,
-            self.paused,
+            self.modal_paused(),
         );
         let active = self.pointer_capture.active();
         if was_active == active {
@@ -824,11 +938,12 @@ impl GameWindowApp {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
-                self.inventory_open = false;
+                self.screens.clear();
                 self.dialogue_log_open = false;
                 self.camera_pan = (0.0, 0.0);
                 self.hovered_dialogue_row = None;
                 self.status = Some(format!("Quickload loaded {description}"));
+                self.refresh_pointer_capture();
             }
             Err(error) => {
                 self.status = Some(format!("Quickload failed: {error}"));
@@ -852,7 +967,7 @@ impl GameWindowApp {
         }
         let actions = self.bindings.actions_for_key(code);
         // Pressed.
-        if self.in_game && !self.paused {
+        if self.in_game && self.screens.is_empty() {
             if actions.iter().any(|action| {
                 matches!(
                     action,
@@ -869,6 +984,13 @@ impl GameWindowApp {
             return;
         }
         if !self.in_game {
+            if !self.screens.is_empty() {
+                if let Some(input) = screen_input_for_actions(&actions) {
+                    let outcome = self.screens.handle_input(input);
+                    self.handle_screen_outcome(outcome, event_loop);
+                }
+                return;
+            }
             for action in actions {
                 match action {
                     InputAction::MenuUp => {
@@ -893,43 +1015,46 @@ impl GameWindowApp {
             }
             return;
         }
-        if self.paused {
-            for action in actions {
+        if !self.screens.is_empty() {
+            for action in &actions {
                 match action {
-                    InputAction::Pause | InputAction::PauseNo => {
-                        self.paused = false;
-                        self.pause_yes = false;
-                        self.refresh_pointer_capture();
-                    }
-                    InputAction::PauseToggle => {
-                        self.pause_yes = !self.pause_yes;
-                    }
-                    InputAction::PauseYes => {
-                        self.request_quit(event_loop);
-                    }
-                    InputAction::Confirm => {
-                        if self.pause_yes {
-                            self.request_quit(event_loop);
-                        } else {
-                            self.paused = false;
+                    InputAction::ToggleInventory => {
+                        if matches!(self.screens.top(), Some(Screen::Inventory(_))) {
+                            self.screens.pop();
                             self.refresh_pointer_capture();
+                            return;
+                        }
+                    }
+                    InputAction::ToggleJournal => {
+                        if matches!(self.screens.top(), Some(Screen::Journal(_))) {
+                            self.screens.pop();
+                            self.refresh_pointer_capture();
+                            return;
+                        }
+                    }
+                    InputAction::InventoryFilterCycle => {
+                        if matches!(self.screens.top(), Some(Screen::Inventory(_))) {
+                            self.cycle_inventory_filter();
+                            return;
                         }
                     }
                     _ => {}
                 }
+            }
+            if let Some(input) = screen_input_for_actions(&actions) {
+                let outcome = self.screens.handle_input(input);
+                self.handle_screen_outcome(outcome, event_loop);
             }
             return;
         }
         for action in actions {
             match action {
                 InputAction::Pause => {
-                    if self.inventory_open || self.dialogue_log_open {
-                        self.inventory_open = false;
+                    if self.dialogue_log_open {
                         self.dialogue_log_open = false;
                         self.status = None;
                     } else {
-                        self.paused = true;
-                        self.pause_yes = false;
+                        self.open_pause_screen();
                         self.held_keys.clear();
                         self.right_button_down = false;
                         self.refresh_pointer_capture();
@@ -939,19 +1064,20 @@ impl GameWindowApp {
                     let _ = self.session.skip_speech();
                 }
                 InputAction::ToggleInventory => {
-                    self.inventory_open = !self.inventory_open;
+                    self.open_inventory_screen();
+                    self.held_keys.clear();
+                    self.right_button_down = false;
+                    self.refresh_pointer_capture();
                     self.status = None;
                 }
-                InputAction::InventoryFilterCycle => {
-                    if self.inventory_open && self.inventory_filter_enabled {
-                        self.inventory_filter_category = match self.inventory_filter_category {
-                            None => Some(ItemCategory::General),
-                            Some(ItemCategory::General) => Some(ItemCategory::Weapon),
-                            Some(ItemCategory::Weapon) => Some(ItemCategory::Armor),
-                            Some(ItemCategory::Armor) => None,
-                        };
-                    }
+                InputAction::ToggleJournal => {
+                    self.open_journal_screen();
+                    self.held_keys.clear();
+                    self.right_button_down = false;
+                    self.refresh_pointer_capture();
+                    self.status = None;
                 }
+                InputAction::InventoryFilterCycle => {}
                 InputAction::ToggleDialogueLog => {
                     if self.dialogue_log_enabled {
                         self.dialogue_log_open = !self.dialogue_log_open;
@@ -978,20 +1104,14 @@ impl GameWindowApp {
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
         let (cx, cy) = self.cursor_canvas;
+        if !self.screens.is_empty() {
+            let outcome = self.screens.pointer_click(cx, cy);
+            self.handle_screen_outcome(outcome, event_loop);
+            return;
+        }
         if !self.in_game {
             let action = self.menu.pointer_click(cx, cy);
             self.handle_menu_action(action, event_loop);
-            return;
-        }
-        if self.paused {
-            let yes = Rect::new(240.0, 210.0, 160.0, 36.0);
-            let no = Rect::new(240.0, 258.0, 160.0, 36.0);
-            if yes.contains(cx, cy) {
-                self.request_quit(event_loop);
-            } else if no.contains(cx, cy) {
-                self.paused = false;
-                self.pause_yes = false;
-            }
             return;
         }
         if self.session.dialogue().menu_active() {
@@ -1010,6 +1130,10 @@ impl GameWindowApp {
 
     fn update_cursor_hover(&mut self) {
         let (cx, cy) = self.cursor_canvas;
+        if !self.screens.is_empty() {
+            self.screens.pointer_move(cx, cy);
+            return;
+        }
         if !self.in_game {
             self.menu.pointer_move(cx, cy);
             return;
@@ -1024,7 +1148,7 @@ impl GameWindowApp {
     }
 
     fn step_game_tick(&mut self) {
-        if !self.in_game || self.paused {
+        if !self.in_game || !self.screens.is_empty() {
             return;
         }
         let mut dx = 0.0f32;
@@ -1121,22 +1245,28 @@ impl GameWindowApp {
                 &self.menu,
                 self.status.as_deref(),
             )
+            .and_then(|_| {
+                draw_screen_stack(
+                    renderer,
+                    self.ui.as_ref(),
+                    &self.session,
+                    &self.screens,
+                    &self.inventory_options,
+                    self.inventory_tooltips,
+                )
+            })
         } else {
             let options = GameFrameOptions {
-                paused: self.paused,
-                pause_yes: self.pause_yes,
                 hovered_dialogue_row: self.hovered_dialogue_row,
                 number_choices: self.number_choices,
                 status: self.status.as_deref(),
                 dialogue: self.dialogue_render_options,
                 dialogue_log_enabled: self.dialogue_log_enabled,
                 dialogue_log_open: self.dialogue_log_open,
-                inventory_open: self.inventory_open,
                 inventory_options: &self.inventory_options,
-                inventory_filter_category: self.inventory_filter_category,
                 inventory_tooltips: self.inventory_tooltips,
                 camera_pan: self.camera_pan,
-                cursor: self.cursor_canvas,
+                screens: &self.screens,
             };
             draw_game_frame(
                 renderer,
@@ -1298,7 +1428,7 @@ impl ApplicationHandler for GameWindowApp {
                 button: MouseButton::Right,
                 ..
             } => {
-                if self.in_game && !self.paused {
+                if self.in_game && self.screens.is_empty() {
                     self.right_button_down = state == ElementState::Pressed;
                     self.refresh_pointer_capture();
                 }
@@ -1323,7 +1453,7 @@ impl ApplicationHandler for GameWindowApp {
         event: DeviceEvent,
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
-            if self.right_button_down && self.in_game && !self.paused {
+            if self.right_button_down && self.in_game && self.screens.is_empty() {
                 let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
                 self.camera_pan.0 = (self.camera_pan.0 + dx).clamp(-640.0, 640.0);
                 self.camera_pan.1 = (self.camera_pan.1 + dy).clamp(-480.0, 480.0);
@@ -1356,7 +1486,7 @@ impl ApplicationHandler for GameWindowApp {
             }
             return;
         }
-        if self.in_game && !self.paused {
+        if self.in_game && self.screens.is_empty() {
             self.accumulated += dt;
             let tick_dt = Duration::from_millis(TICK_MS);
             let mut steps = 0u32;
@@ -1635,154 +1765,100 @@ fn draw_fallback_dialogue(
 }
 
 struct GameFrameOptions<'a> {
-    paused: bool,
-    pause_yes: bool,
     hovered_dialogue_row: Option<usize>,
     number_choices: bool,
     status: Option<&'a str>,
     dialogue: DialogueRenderOptions,
     dialogue_log_enabled: bool,
     dialogue_log_open: bool,
-    inventory_open: bool,
     inventory_options: &'a InventoryViewOptions,
-    inventory_filter_category: Option<ItemCategory>,
     inventory_tooltips: bool,
     camera_pan: (f32, f32),
-    cursor: (f32, f32),
+    screens: &'a ScreenStack,
 }
 
-fn draw_inventory_overlay(
+fn draw_screen_stack(
     renderer: &mut Renderer,
     ui: Option<&TextUiAssets>,
     session: &GameSession,
-    options: &InventoryViewOptions,
-    filter_category: Option<ItemCategory>,
-    show_tooltips: bool,
-    cursor: (f32, f32),
+    screens: &ScreenStack,
+    inventory_options: &InventoryViewOptions,
+    inventory_tooltips: bool,
 ) -> Result<(), String> {
-    let game_snapshot = session.game_snapshot();
-    let Some(character) = game_snapshot
-        .inventory
-        .characters
-        .iter()
-        .find(|character| character.name.eq_ignore_ascii_case("P"))
-        .or_else(|| game_snapshot.inventory.characters.first())
-    else {
-        return Ok(());
-    };
-    let mut view_options = options.clone();
-    if view_options.filter.enabled {
-        view_options.filter.category = filter_category;
-    } else {
-        view_options.filter.category = None;
-    }
-    let view = build_inventory_view(&character.backpack, session.item_db(), &view_options);
-    renderer
-        .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 120))
-        .map_err(|error| error.to_string())?;
-    draw_box(
-        renderer,
-        inventory_panel_rect(),
-        Color::rgba(14, 12, 18, 235),
-        Color::rgb(168, 138, 72),
-    )?;
-    let Some(assets) = ui else {
-        return Ok(());
-    };
-    let panel = inventory_panel_rect();
-    let _ = draw_role_text(
-        renderer,
-        assets,
-        FontRole::Interface,
-        640,
-        &format!(
-            "Inventory (I)  filter: {}",
-            inventory_filter_label(view_options.filter.category)
-        ),
-        Rect::new(panel.x + 10.0, panel.y + 8.0, panel.width - 20.0, 20.0),
-        &TextStyle::left().with_color(Color::rgb(255, 238, 176)),
-    )
-    .map_err(|error| error.to_string())?;
-    if view.entries.is_empty() {
-        let _ = draw_role_text(
-            renderer,
-            assets,
-            FontRole::Interface,
-            640,
-            "(empty)",
-            Rect::new(panel.x + 10.0, panel.y + 36.0, panel.width - 20.0, 20.0),
-            &TextStyle::left().with_color(Color::WHITE),
-        )
-        .map_err(|error| error.to_string())?;
-        return Ok(());
-    }
-    let mut hovered_entry: Option<(&super::inventory_view::InventoryViewEntry, usize)> = None;
-    for (row, entry) in view.entries.iter().take(INVENTORY_VIEW_ROWS).enumerate() {
-        let row_rect = inventory_row_rect(row);
-        let hovered = row_rect.contains(cursor.0, cursor.1);
-        if hovered {
-            hovered_entry = Some((entry, row));
-        }
-        if hovered {
-            draw_box(
-                renderer,
-                row_rect,
-                Color::rgba(64, 50, 22, 235),
-                Color::rgb(255, 238, 176),
-            )?;
-        }
-        let label = inventory_row_label(entry);
-        let _ = draw_role_text(
-            renderer,
-            assets,
-            FontRole::Interface,
-            640,
-            &label,
-            Rect::new(
-                row_rect.x + 3.0,
-                row_rect.y,
-                (row_rect.width - 6.0).max(0.0),
-                row_rect.height,
-            ),
-            &TextStyle::left().with_color(Color::WHITE),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    if show_tooltips {
-        if let Some((entry, _row)) = hovered_entry {
-            let tooltip = item_tooltip_for_character(
-                &entry.item,
-                character,
-                &game_snapshot.inventory.item_pool,
-                session.item_db(),
-            );
-            let rect = inventory_tooltip_rect();
-            draw_box(
-                renderer,
-                rect,
-                Color::rgba(8, 8, 12, 235),
-                Color::rgb(168, 138, 72),
-            )?;
-            for (line_index, line) in tooltip.lines().iter().take(12).enumerate() {
-                let _ = draw_role_text(
-                    renderer,
-                    assets,
-                    FontRole::Interface,
-                    640,
-                    line,
-                    Rect::new(
-                        rect.x + 5.0,
-                        rect.y + 6.0 + line_index as f32 * 18.0,
-                        rect.width - 10.0,
-                        18.0,
-                    ),
-                    &TextStyle::left().with_color(Color::WHITE),
-                )
-                .map_err(|error| error.to_string())?;
+    for screen in screens.stack() {
+        let Some(assets) = ui else {
+            draw_screen_fallback(renderer, screen)?;
+            continue;
+        };
+        match screen {
+            Screen::LoadGame(state) => {
+                let view = slot_list_screen_view(state, SlotListPurpose::LoadGame);
+                draw_slot_list_screen(renderer, assets, &view)
+                    .map_err(|error| error.to_string())?;
+            }
+            Screen::SaveGame(state) => {
+                let view = slot_list_screen_view(state, SlotListPurpose::SaveGame);
+                draw_slot_list_screen(renderer, assets, &view)
+                    .map_err(|error| error.to_string())?;
+            }
+            Screen::Options(state) => {
+                let view = options_screen_view(state);
+                draw_options_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
+            Screen::Inventory(state) => {
+                let view = inventory_view_from_session(
+                    session,
+                    state,
+                    inventory_options,
+                    inventory_tooltips,
+                );
+                draw_inventory_screen(renderer, assets, &view)
+                    .map_err(|error| error.to_string())?;
+            }
+            Screen::Journal(state) => {
+                let view = journal_view_from_session(session, state);
+                draw_journal_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
+            Screen::Pause(state) => {
+                let view = pause_screen_view(state);
+                draw_pause_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
+            Screen::Credits(state) => {
+                let view = credits_screen_view(state);
+                draw_credits_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
+            Screen::Message(state) => {
+                let view = message_popup_view(state);
+                draw_message_popup(renderer, assets, &view).map_err(|error| error.to_string())?;
             }
         }
     }
     Ok(())
+}
+
+fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), String> {
+    let (dim, panel) = match screen {
+        Screen::LoadGame(_) | Screen::SaveGame(_) | Screen::Options(_) | Screen::Credits(_) => {
+            (false, Rect::new(16.0, 16.0, 608.0, 448.0))
+        }
+        Screen::Pause(_) => (true, Rect::new(180.0, 96.0, 280.0, 300.0)),
+        Screen::Inventory(_) | Screen::Journal(_) => (true, Rect::new(24.0, 24.0, 592.0, 432.0)),
+        Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
+    };
+    let clear = if dim {
+        Color::rgba(0, 0, 0, 150)
+    } else {
+        Color::rgb(10, 10, 16)
+    };
+    renderer
+        .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), clear)
+        .map_err(|error| error.to_string())?;
+    draw_box(
+        renderer,
+        panel,
+        Color::rgba(14, 12, 18, 244),
+        Color::rgb(168, 138, 72),
+    )
 }
 
 fn draw_game_frame(
@@ -1852,99 +1928,15 @@ fn draw_game_frame(
                 .map_err(|error| error.to_string())?;
         }
     }
-    if options.inventory_open {
-        draw_inventory_overlay(
-            renderer,
-            ui,
-            session,
-            options.inventory_options,
-            options.inventory_filter_category,
-            options.inventory_tooltips,
-            options.cursor,
-        )?;
-    }
     draw_status_line(renderer, ui, options.status)?;
-    if options.paused {
-        renderer
-            .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 150))
-            .map_err(|error| error.to_string())?;
-        draw_box(
-            renderer,
-            Rect::new(190.0, 140.0, 260.0, 190.0),
-            Color::rgba(14, 12, 18, 240),
-            Color::rgb(168, 138, 72),
-        )?;
-        draw_box(
-            renderer,
-            Rect::new(240.0, 210.0, 160.0, 36.0),
-            if options.pause_yes {
-                Color::rgba(86, 70, 28, 240)
-            } else {
-                Color::rgba(24, 22, 30, 240)
-            },
-            if options.pause_yes {
-                Color::rgb(255, 238, 176)
-            } else {
-                Color::rgb(168, 138, 72)
-            },
-        )?;
-        draw_box(
-            renderer,
-            Rect::new(240.0, 258.0, 160.0, 36.0),
-            if !options.pause_yes {
-                Color::rgba(86, 70, 28, 240)
-            } else {
-                Color::rgba(24, 22, 30, 240)
-            },
-            if !options.pause_yes {
-                Color::rgb(255, 238, 176)
-            } else {
-                Color::rgb(168, 138, 72)
-            },
-        )?;
-        if let Some(assets) = ui {
-            let _ = draw_role_text(
-                renderer,
-                assets,
-                FontRole::MainMenu,
-                640,
-                "PAUSED",
-                Rect::new(190.0, 155.0, 260.0, 30.0),
-                &TextStyle::centered().with_color(Color::rgb(255, 238, 176)),
-            )
-            .map_err(|error| error.to_string())?;
-            let _ = draw_role_text(
-                renderer,
-                assets,
-                FontRole::Interface,
-                640,
-                "Save and quit?",
-                Rect::new(190.0, 185.0, 260.0, 20.0),
-                &TextStyle::centered().with_color(Color::WHITE),
-            )
-            .map_err(|error| error.to_string())?;
-            let _ = draw_role_text(
-                renderer,
-                assets,
-                FontRole::Interface,
-                640,
-                "Yes",
-                Rect::new(240.0, 218.0, 160.0, 22.0),
-                &TextStyle::centered().with_color(Color::WHITE),
-            )
-            .map_err(|error| error.to_string())?;
-            let _ = draw_role_text(
-                renderer,
-                assets,
-                FontRole::Interface,
-                640,
-                "No",
-                Rect::new(240.0, 266.0, 160.0, 22.0),
-                &TextStyle::centered().with_color(Color::WHITE),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-    }
+    draw_screen_stack(
+        renderer,
+        ui,
+        session,
+        options.screens,
+        options.inventory_options,
+        options.inventory_tooltips,
+    )?;
     Ok(())
 }
 

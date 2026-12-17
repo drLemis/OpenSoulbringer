@@ -1,0 +1,1116 @@
+//! Rendering helpers for the Phase 6 P6.1 game UI screens.
+//!
+//! All coordinates are in the fixed 640 x 480 UI canvas. The full-screen
+//! screens (load/save slots, options, credits) draw an opaque styled
+//! background panel; inventory, journal, pause, and message popups draw a dim
+//! overlay and panels over the current frame. None of the helpers read or
+//! mutate session state: callers pass plain view structs built by
+//! `crate::app::screens`.
+//!
+//! Styling is a documented approximation: dark translucent panels with the
+//! existing placeholder gold border, selected-row highlight, and loaded fonts
+//! (`magc` titles/lists, `5px*`/`16x*` interface, `hbut` tooltips, `phil`
+//! journal, `cred` credits). Exact original panel art and screen layouts are
+//! not modeled yet.
+
+use crate::renderer::{Color, Rect, Renderer};
+
+use super::TextError;
+use super::fnt::FontRole;
+use super::layout::TextStyle;
+use super::render::{
+    TextUiAssets, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED, draw_role_text,
+};
+
+/// Full UI canvas rectangle.
+pub const SCREEN_RECT: Rect = Rect::new(0.0, 0.0, 640.0, 480.0);
+/// Opaque full-screen background color.
+pub const SCREEN_BG: Color = Color::rgb(10, 10, 16);
+/// Opaque outer panel fill.
+pub const SCREEN_PANEL_FILL: Color = Color::rgba(16, 14, 20, 255);
+/// Translucent dark overlay used behind modal screens.
+pub const SCREEN_DIM: Color = Color::rgba(0, 0, 0, 150);
+/// Normal disabled/empty text color.
+pub const SCREEN_TEXT_MUTED: Color = Color::rgb(150, 146, 138);
+/// Valid/confirmation status color.
+pub const SCREEN_TEXT_VALID: Color = Color::rgb(170, 224, 150);
+/// Error/corrupt status color.
+pub const SCREEN_TEXT_ERROR: Color = Color::rgb(255, 176, 160);
+/// Selected row fill.
+pub const ROW_SELECTED_FILL: Color = Color::rgba(70, 56, 24, 255);
+/// Hovered row fill.
+pub const ROW_HOVER_FILL: Color = Color::rgba(44, 38, 28, 255);
+/// Normal row fill.
+pub const ROW_NORMAL_FILL: Color = Color::rgba(24, 22, 30, 255);
+
+/// Top-right Back button on full-screen panels.
+pub const BACK_BUTTON_RECT: Rect = Rect::new(528.0, 26.0, 80.0, 24.0);
+/// Top-right Close button on in-game overlay panels.
+pub const OVERLAY_CLOSE_RECT: Rect = Rect::new(538.0, 30.0, 68.0, 22.0);
+
+/// Maximum number of slot rows shown on the load/save screen.
+pub const SLOT_ROW_MAX: usize = 6;
+/// Load/save list footer text rectangle.
+pub const SLOT_LIST_FOOTER_RECT: Rect = Rect::new(40.0, 430.0, 560.0, 30.0);
+/// Overwrite confirmation panel.
+pub const OVERWRITE_PANEL_RECT: Rect = Rect::new(180.0, 170.0, 280.0, 140.0);
+/// Overwrite confirmation "Yes" button.
+pub const OVERWRITE_YES_RECT: Rect = Rect::new(215.0, 260.0, 95.0, 34.0);
+/// Overwrite confirmation "No" button.
+pub const OVERWRITE_NO_RECT: Rect = Rect::new(330.0, 260.0, 95.0, 34.0);
+
+/// Visible option lines on the options screen.
+pub const OPTIONS_VISIBLE_LINES: usize = 19;
+/// Options footer text rectangle.
+pub const OPTIONS_FOOTER_RECT: Rect = Rect::new(40.0, 424.0, 560.0, 30.0);
+
+/// Inventory overlay panel.
+pub const INVENTORY_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
+/// Visible inventory rows.
+pub const INVENTORY_VISIBLE_ROWS: usize = 14;
+/// Inventory detail/tooltip panel.
+pub const INVENTORY_DETAIL_RECT: Rect = Rect::new(342.0, 76.0, 262.0, 268.0);
+/// Inventory equipped-items panel.
+pub const INVENTORY_EQUIPPED_RECT: Rect = Rect::new(36.0, 350.0, 568.0, 76.0);
+/// Inventory footer hint rectangle.
+pub const INVENTORY_FOOTER_RECT: Rect = Rect::new(36.0, 430.0, 568.0, 22.0);
+
+/// Journal overlay panel.
+pub const JOURNAL_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
+/// Visible journal entry rows.
+pub const JOURNAL_VISIBLE_ENTRIES: usize = 14;
+/// Journal entry body panel.
+pub const JOURNAL_BODY_RECT: Rect = Rect::new(226.0, 76.0, 378.0, 344.0);
+/// Journal footer hint rectangle.
+pub const JOURNAL_FOOTER_RECT: Rect = Rect::new(36.0, 430.0, 568.0, 22.0);
+
+/// Pause menu panel.
+pub const PAUSE_PANEL_RECT: Rect = Rect::new(180.0, 96.0, 280.0, 300.0);
+/// Pause footer hint rectangle.
+pub const PAUSE_FOOTER_RECT: Rect = Rect::new(190.0, 362.0, 260.0, 28.0);
+/// Pause quit confirmation panel.
+pub const PAUSE_CONFIRM_PANEL_RECT: Rect = Rect::new(190.0, 150.0, 260.0, 170.0);
+/// Pause quit confirmation "Yes" button.
+pub const PAUSE_QUIT_YES_RECT: Rect = Rect::new(212.0, 262.0, 100.0, 34.0);
+/// Pause quit confirmation "No" button.
+pub const PAUSE_QUIT_NO_RECT: Rect = Rect::new(328.0, 262.0, 100.0, 34.0);
+
+/// Message/error popup panel.
+pub const MESSAGE_PANEL_RECT: Rect = Rect::new(140.0, 140.0, 360.0, 190.0);
+/// Message popup "Ok" button.
+pub const MESSAGE_OK_RECT: Rect = Rect::new(270.0, 288.0, 100.0, 32.0);
+
+/// Credits/about lines rectangle.
+pub const CREDITS_LINES_RECT: Rect = Rect::new(48.0, 72.0, 544.0, 340.0);
+/// Credits/about footer rectangle.
+pub const CREDITS_FOOTER_RECT: Rect = Rect::new(40.0, 428.0, 560.0, 26.0);
+
+/// Row rectangle for a load/save slot list row.
+pub fn slot_row_rect(index: usize) -> Rect {
+    Rect::new(40.0, 78.0 + index as f32 * 58.0, 560.0, 54.0)
+}
+
+/// Row rectangle for a visible options line.
+pub fn options_line_rect(index: usize) -> Rect {
+    Rect::new(40.0, 58.0 + index as f32 * 18.0, 560.0, 18.0)
+}
+
+/// Row rectangle for a visible inventory entry.
+pub fn inventory_row_rect(index: usize) -> Rect {
+    Rect::new(36.0, 78.0 + index as f32 * 19.0, 296.0, 18.0)
+}
+
+/// Row rectangle for a visible journal entry.
+pub fn journal_entry_rect(index: usize) -> Rect {
+    Rect::new(36.0, 76.0 + index as f32 * 23.0, 180.0, 22.0)
+}
+
+/// Row rectangle for a pause menu item.
+pub fn pause_menu_item_rect(index: usize) -> Rect {
+    Rect::new(210.0, 140.0 + index as f32 * 36.0, 220.0, 30.0)
+}
+
+/// Status kind rendered next to a save slot row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotStatusKind {
+    Valid,
+    Empty,
+    Missing,
+    Corrupt,
+}
+
+/// One row of the load/save slot screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotListRowView {
+    pub slot_label: String,
+    pub name: String,
+    pub details: String,
+    pub status: String,
+    pub status_kind: SlotStatusKind,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// Overwrite confirmation prompt drawn over the save screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverwriteConfirmView {
+    pub prompt: String,
+    pub yes_selected: bool,
+}
+
+/// View for the load/save slot list screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotListScreenView {
+    pub title: String,
+    pub subtitle: String,
+    pub rows: Vec<SlotListRowView>,
+    pub footer: String,
+    pub footer_warning: bool,
+    pub overwrite: Option<OverwriteConfirmView>,
+}
+
+/// One options screen line (heading or label/value pair).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsLineView {
+    pub heading: bool,
+    pub label: String,
+    pub value: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// View for the options summary screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsScreenView {
+    pub title: String,
+    pub subtitle: String,
+    pub lines: Vec<OptionsLineView>,
+    pub footer: String,
+}
+
+/// One visible inventory row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryRowView {
+    /// Fallback complete label (for tests/diagnostics).
+    pub label: String,
+    /// Prefix such as `#01`.
+    pub prefix: String,
+    /// Display name key or object id, localized at draw time.
+    pub display_name: String,
+    /// Count/value suffix such as `x2 (3)`.
+    pub suffix: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// View for the view-only inventory overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryScreenView {
+    pub title: String,
+    pub subtitle: String,
+    pub rows: Vec<InventoryRowView>,
+    pub detail_lines: Vec<String>,
+    /// Item description key or literal text, localized and wrapped at draw time.
+    pub description: String,
+    pub equipped_lines: Vec<String>,
+    pub footer: String,
+}
+
+/// One visible journal entry title in the left list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalEntryRowView {
+    pub title: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// View for the read-only journal overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalScreenView {
+    pub title: String,
+    pub subtitle: String,
+    pub entries: Vec<JournalEntryRowView>,
+    pub body_title: String,
+    pub body: String,
+    pub footer: String,
+}
+
+/// One pause menu item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseMenuItemView {
+    pub label: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// Quit confirmation prompt shown inside the pause screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseConfirmView {
+    pub prompt: String,
+    pub yes_selected: bool,
+}
+
+/// View for the pause screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseScreenView {
+    pub title: String,
+    pub items: Vec<PauseMenuItemView>,
+    pub footer: String,
+    pub confirm_quit: Option<PauseConfirmView>,
+}
+
+/// View for the message/error popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePopupView {
+    pub title: String,
+    pub body: String,
+    pub ok_label: String,
+    pub ok_hovered: bool,
+}
+
+/// View for the credits/about screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditsScreenView {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub footer: String,
+}
+
+fn renderer_error(error: crate::renderer::RendererError) -> TextError {
+    TextError::Renderer(error.to_string())
+}
+
+fn inset(rect: Rect, amount: f32) -> Rect {
+    Rect::new(
+        rect.x + amount,
+        rect.y + amount,
+        (rect.width - amount * 2.0).max(0.0),
+        (rect.height - amount * 2.0).max(0.0),
+    )
+}
+
+fn draw_box(
+    renderer: &mut Renderer,
+    rect: Rect,
+    fill: Color,
+    border: Option<Color>,
+) -> Result<(), TextError> {
+    if rect.is_empty() {
+        return Ok(());
+    }
+    match border {
+        Some(border) => {
+            renderer
+                .draw_ui_rect(rect, border)
+                .map_err(renderer_error)?;
+            if rect.width > 2.0 && rect.height > 2.0 {
+                renderer
+                    .draw_ui_rect(inset(rect, 1.0), fill)
+                    .map_err(renderer_error)?;
+            }
+        }
+        None => {
+            renderer.draw_ui_rect(rect, fill).map_err(renderer_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn vcenter_rect(area: Rect, line_height: i32) -> Rect {
+    let height = line_height.max(1) as f32;
+    let y = area.y + ((area.height - height) * 0.5).max(0.0);
+    Rect::new(area.x, y, area.width, height)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    role: FontRole,
+    text: &str,
+    rect: Rect,
+    style: &TextStyle,
+) -> Result<(), TextError> {
+    draw_role_text(renderer, assets, role, 640, text, rect, style).map(|_| ())
+}
+
+fn draw_text_vcenter(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    role: FontRole,
+    text: &str,
+    area: Rect,
+    style: &TextStyle,
+) -> Result<(), TextError> {
+    let Some(font) = assets.fonts.role(role, 640) else {
+        return Ok(());
+    };
+    let rect = vcenter_rect(area, font.line_height);
+    draw_text(renderer, assets, role, text, rect, style)
+}
+
+/// Draw the opaque styled background and outer panel for a full-screen UI
+/// screen (load/save/options/credits). Exposed so demos and tests can draw
+/// message popups over the same background.
+pub fn draw_screen_background(renderer: &mut Renderer) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, SCREEN_BG)
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        Rect::new(16.0, 16.0, 608.0, 448.0),
+        SCREEN_PANEL_FILL,
+        Some(UI_PLACEHOLDER_BORDER),
+    )
+}
+
+fn draw_header(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    title: &str,
+    subtitle: &str,
+) -> Result<(), TextError> {
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        title,
+        Rect::new(34.0, 24.0, 480.0, 28.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        subtitle,
+        Rect::new(34.0, 52.0, 480.0, 18.0),
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )?;
+    draw_button(renderer, assets, BACK_BUTTON_RECT, "Back", false, false)?;
+    Ok(())
+}
+
+fn draw_button(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    rect: Rect,
+    label: &str,
+    selected: bool,
+    hovered: bool,
+) -> Result<(), TextError> {
+    draw_box(
+        renderer,
+        rect,
+        if selected {
+            ROW_SELECTED_FILL
+        } else if hovered {
+            ROW_HOVER_FILL
+        } else {
+            ROW_NORMAL_FILL
+        },
+        Some(if selected || hovered {
+            UI_TEXT_SELECTED
+        } else {
+            UI_PLACEHOLDER_BORDER
+        }),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        label,
+        rect,
+        &TextStyle::centered().with_color(if selected || hovered {
+            UI_TEXT_SELECTED
+        } else {
+            UI_TEXT_NORMAL
+        }),
+    )
+}
+
+fn draw_confirm_popup(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    panel: Rect,
+    prompt: &str,
+    yes_rect: Rect,
+    no_rect: Rect,
+    yes_selected: bool,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 160))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        panel,
+        Color::rgba(14, 12, 18, 248),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        prompt,
+        Rect::new(panel.x + 12.0, panel.y + 14.0, panel.width - 24.0, 30.0),
+        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_button(renderer, assets, yes_rect, "Yes", yes_selected, false)?;
+    draw_button(renderer, assets, no_rect, "No", !yes_selected, false)
+}
+
+/// Draw the load/save slot list screen.
+pub fn draw_slot_list_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &SlotListScreenView,
+) -> Result<(), TextError> {
+    draw_screen_background(renderer)?;
+    draw_header(renderer, assets, &view.title, &view.subtitle)?;
+    for (index, row) in view.rows.iter().take(SLOT_ROW_MAX).enumerate() {
+        let rect = slot_row_rect(index);
+        let active = row.selected || row.hovered;
+        draw_box(
+            renderer,
+            rect,
+            if row.selected {
+                ROW_SELECTED_FILL
+            } else if row.hovered {
+                ROW_HOVER_FILL
+            } else {
+                ROW_NORMAL_FILL
+            },
+            Some(if active {
+                UI_TEXT_SELECTED
+            } else {
+                UI_PLACEHOLDER_BORDER
+            }),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &row.slot_label,
+            Rect::new(rect.x + 10.0, rect.y + 6.0, 66.0, 18.0),
+            &TextStyle::left().with_color(if row.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+        let name_color = match row.status_kind {
+            SlotStatusKind::Valid => UI_TEXT_NORMAL,
+            SlotStatusKind::Empty => SCREEN_TEXT_MUTED,
+            SlotStatusKind::Missing | SlotStatusKind::Corrupt => SCREEN_TEXT_ERROR,
+        };
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            &row.name,
+            Rect::new(rect.x + 82.0, rect.y + 4.0, rect.width - 200.0, 24.0),
+            &TextStyle::left().with_color(name_color),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &row.details,
+            Rect::new(rect.x + 82.0, rect.y + 28.0, rect.width - 196.0, 18.0),
+            &TextStyle::left().with_color(if row.selected {
+                UI_TEXT_NORMAL
+            } else {
+                SCREEN_TEXT_MUTED
+            }),
+        )?;
+        let status_color = match row.status_kind {
+            SlotStatusKind::Valid => SCREEN_TEXT_VALID,
+            SlotStatusKind::Empty => SCREEN_TEXT_MUTED,
+            SlotStatusKind::Missing | SlotStatusKind::Corrupt => SCREEN_TEXT_ERROR,
+        };
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &row.status,
+            Rect::new(rect.right() - 108.0, rect.y + 6.0, 98.0, 18.0),
+            &TextStyle::right().with_color(status_color),
+        )?;
+    }
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        SLOT_LIST_FOOTER_RECT,
+        &TextStyle::left().with_color(if view.footer_warning {
+            SCREEN_TEXT_ERROR
+        } else {
+            UI_TEXT_NORMAL
+        }),
+    )?;
+    if let Some(confirm) = &view.overwrite {
+        draw_confirm_popup(
+            renderer,
+            assets,
+            OVERWRITE_PANEL_RECT,
+            &confirm.prompt,
+            OVERWRITE_YES_RECT,
+            OVERWRITE_NO_RECT,
+            confirm.yes_selected,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the options summary screen.
+pub fn draw_options_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &OptionsScreenView,
+) -> Result<(), TextError> {
+    draw_screen_background(renderer)?;
+    draw_header(renderer, assets, &view.title, &view.subtitle)?;
+    for (index, line) in view.lines.iter().take(OPTIONS_VISIBLE_LINES).enumerate() {
+        let rect = options_line_rect(index);
+        if line.heading {
+            draw_text_vcenter(
+                renderer,
+                assets,
+                FontRole::InterfaceSelected,
+                &line.label,
+                rect,
+                &TextStyle::left().with_color(UI_TEXT_SELECTED),
+            )?;
+            continue;
+        }
+        if line.selected || line.hovered {
+            draw_box(
+                renderer,
+                rect,
+                if line.selected {
+                    ROW_SELECTED_FILL
+                } else {
+                    ROW_HOVER_FILL
+                },
+                Some(if line.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &line.label,
+            Rect::new(rect.x + 6.0, rect.y, 300.0, rect.height),
+            &TextStyle::left().with_color(if line.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &line.value,
+            Rect::new(rect.x + 290.0, rect.y, rect.width - 298.0, rect.height),
+            &TextStyle::right().with_color(if line.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+    }
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        OPTIONS_FOOTER_RECT,
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the view-only inventory overlay over the current frame.
+pub fn draw_inventory_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &InventoryScreenView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        INVENTORY_PANEL_RECT,
+        Color::rgba(14, 12, 18, 244),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(36.0, 30.0, 460.0, 24.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.subtitle,
+        Rect::new(36.0, 54.0, 470.0, 18.0),
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )?;
+    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    if view.rows.is_empty() {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            "(empty)",
+            inventory_row_rect(0),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    for (index, row) in view.rows.iter().take(INVENTORY_VISIBLE_ROWS).enumerate() {
+        let rect = inventory_row_rect(index);
+        if row.selected || row.hovered {
+            draw_box(
+                renderer,
+                rect,
+                if row.selected {
+                    ROW_SELECTED_FILL
+                } else {
+                    ROW_HOVER_FILL
+                },
+                Some(if row.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        let row_text =
+            if row.display_name.is_empty() && row.prefix.is_empty() && row.suffix.is_empty() {
+                row.label.clone()
+            } else {
+                let resolved_name = assets.localizer.resolve(&row.display_name);
+                format!("{} {} {}", row.prefix, resolved_name, row.suffix)
+            };
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &row_text,
+            Rect::new(rect.x + 4.0, rect.y, rect.width - 8.0, rect.height),
+            &TextStyle::left().with_color(if row.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+    }
+    draw_box(
+        renderer,
+        INVENTORY_DETAIL_RECT,
+        Color::rgba(8, 8, 12, 235),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    let shown_detail_lines = view.detail_lines.len().min(12);
+    for (index, line) in view.detail_lines.iter().take(12).enumerate() {
+        let rect = Rect::new(
+            INVENTORY_DETAIL_RECT.x + 6.0,
+            INVENTORY_DETAIL_RECT.y + 5.0 + index as f32 * 18.0,
+            INVENTORY_DETAIL_RECT.width - 12.0,
+            18.0,
+        );
+        let resolved = assets.localizer.resolve(line);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Tooltip,
+            &resolved,
+            rect,
+            &TextStyle::left().with_color(if index == 0 {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+    }
+    if !view.description.trim().is_empty() {
+        let description_rect = Rect::new(
+            INVENTORY_DETAIL_RECT.x + 6.0,
+            INVENTORY_DETAIL_RECT.y + 5.0 + shown_detail_lines as f32 * 18.0 + 2.0,
+            INVENTORY_DETAIL_RECT.width - 12.0,
+            (INVENTORY_DETAIL_RECT.height - 5.0 - shown_detail_lines as f32 * 18.0 - 10.0).max(0.0),
+        );
+        if !description_rect.is_empty() {
+            let resolved = assets.localizer.resolve(&view.description);
+            draw_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                &resolved,
+                description_rect,
+                &TextStyle::left().with_color(UI_TEXT_NORMAL),
+            )?;
+        }
+    }
+    draw_box(
+        renderer,
+        INVENTORY_EQUIPPED_RECT,
+        Color::rgba(8, 8, 12, 235),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::InterfaceSelected,
+        "Equipped",
+        Rect::new(
+            INVENTORY_EQUIPPED_RECT.x + 6.0,
+            INVENTORY_EQUIPPED_RECT.y + 3.0,
+            INVENTORY_EQUIPPED_RECT.width - 12.0,
+            16.0,
+        ),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    for (index, line) in view.equipped_lines.iter().take(4).enumerate() {
+        let rect = Rect::new(
+            INVENTORY_EQUIPPED_RECT.x + 6.0,
+            INVENTORY_EQUIPPED_RECT.y + 20.0 + index as f32 * 14.0,
+            INVENTORY_EQUIPPED_RECT.width - 12.0,
+            14.0,
+        );
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            line,
+            rect,
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        INVENTORY_FOOTER_RECT,
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the read-only journal/quest log overlay over the current frame.
+pub fn draw_journal_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &JournalScreenView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        JOURNAL_PANEL_RECT,
+        Color::rgba(14, 12, 18, 244),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(36.0, 30.0, 460.0, 24.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.subtitle,
+        Rect::new(36.0, 54.0, 470.0, 18.0),
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )?;
+    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    for (index, entry) in view
+        .entries
+        .iter()
+        .take(JOURNAL_VISIBLE_ENTRIES)
+        .enumerate()
+    {
+        let rect = journal_entry_rect(index);
+        if entry.selected || entry.hovered {
+            draw_box(
+                renderer,
+                rect,
+                if entry.selected {
+                    ROW_SELECTED_FILL
+                } else {
+                    ROW_HOVER_FILL
+                },
+                Some(if entry.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        let resolved_title = assets.localizer.resolve(&entry.title);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Journal,
+            &resolved_title,
+            Rect::new(rect.x + 4.0, rect.y, rect.width - 8.0, rect.height),
+            &TextStyle::left().with_color(if entry.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+    }
+    draw_box(
+        renderer,
+        JOURNAL_BODY_RECT,
+        Color::rgba(8, 8, 12, 235),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    if view.body_title.is_empty() {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            "(no journal entries)",
+            Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                JOURNAL_BODY_RECT.y + 8.0,
+                JOURNAL_BODY_RECT.width - 16.0,
+                22.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    } else {
+        let resolved_body_title = assets.localizer.resolve(&view.body_title);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            &resolved_body_title,
+            Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                JOURNAL_BODY_RECT.y + 6.0,
+                JOURNAL_BODY_RECT.width - 16.0,
+                24.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+        let body_rect = Rect::new(
+            JOURNAL_BODY_RECT.x + 8.0,
+            JOURNAL_BODY_RECT.y + 34.0,
+            JOURNAL_BODY_RECT.width - 16.0,
+            JOURNAL_BODY_RECT.height - 42.0,
+        );
+        let resolved_body = assets.localizer.resolve(&view.body);
+        let body: &str = if resolved_body.trim().is_empty() {
+            "(no text)"
+        } else {
+            resolved_body.as_ref()
+        };
+        let style = TextStyle::left()
+            .with_color(UI_TEXT_NORMAL)
+            .with_extra_leading(2);
+        if assets.fonts.role(FontRole::Journal, 640).is_some() {
+            draw_text(renderer, assets, FontRole::Journal, body, body_rect, &style)?;
+        } else {
+            draw_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                body,
+                body_rect,
+                &style,
+            )?;
+        }
+    }
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        JOURNAL_FOOTER_RECT,
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the pause menu overlay (and quit confirmation when open).
+pub fn draw_pause_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &PauseScreenView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, SCREEN_DIM)
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        PAUSE_PANEL_RECT,
+        Color::rgba(14, 12, 18, 244),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(190.0, 108.0, 260.0, 26.0),
+        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+    )?;
+    for (index, item) in view.items.iter().enumerate() {
+        let rect = pause_menu_item_rect(index);
+        draw_button(
+            renderer,
+            assets,
+            rect,
+            &item.label,
+            item.selected,
+            item.hovered,
+        )?;
+    }
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        PAUSE_FOOTER_RECT,
+        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
+    )?;
+    if let Some(confirm) = &view.confirm_quit {
+        draw_confirm_popup(
+            renderer,
+            assets,
+            PAUSE_CONFIRM_PANEL_RECT,
+            &confirm.prompt,
+            PAUSE_QUIT_YES_RECT,
+            PAUSE_QUIT_NO_RECT,
+            confirm.yes_selected,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the message/error popup over the current frame.
+pub fn draw_message_popup(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &MessagePopupView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, SCREEN_DIM)
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        MESSAGE_PANEL_RECT,
+        Color::rgba(14, 12, 18, 248),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(
+            MESSAGE_PANEL_RECT.x + 12.0,
+            MESSAGE_PANEL_RECT.y + 12.0,
+            MESSAGE_PANEL_RECT.width - 24.0,
+            28.0,
+        ),
+        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.body,
+        Rect::new(
+            MESSAGE_PANEL_RECT.x + 16.0,
+            MESSAGE_PANEL_RECT.y + 44.0,
+            MESSAGE_PANEL_RECT.width - 32.0,
+            94.0,
+        ),
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )?;
+    draw_button(
+        renderer,
+        assets,
+        MESSAGE_OK_RECT,
+        &view.ok_label,
+        false,
+        view.ok_hovered,
+    )
+}
+
+/// Draw the credits/about screen.
+pub fn draw_credits_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &CreditsScreenView,
+) -> Result<(), TextError> {
+    draw_screen_background(renderer)?;
+    draw_header(renderer, assets, &view.title, "")?;
+    let mut body_start = CREDITS_LINES_RECT.y;
+    if let (Some(first), true) = (
+        view.lines.first(),
+        assets.fonts.role(FontRole::Credits, 640).is_some(),
+    ) {
+        let rect = Rect::new(48.0, 72.0, 544.0, 40.0);
+        if assets.fonts.role(FontRole::Credits, 640).is_some() {
+            draw_text(
+                renderer,
+                assets,
+                FontRole::Credits,
+                first,
+                rect,
+                &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+            )?;
+            body_start = 116.0;
+        }
+    }
+    let remaining = if assets.fonts.role(FontRole::Credits, 640).is_some() && !view.lines.is_empty()
+    {
+        &view.lines[1..]
+    } else {
+        &view.lines[..]
+    };
+    let text = remaining.join("\n");
+    let style = TextStyle::left()
+        .with_color(UI_TEXT_NORMAL)
+        .with_extra_leading(3);
+    let body_rect = Rect::new(
+        CREDITS_LINES_RECT.x,
+        body_start,
+        CREDITS_LINES_RECT.width,
+        (CREDITS_LINES_RECT.bottom() - body_start).max(0.0),
+    );
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &text,
+        body_rect,
+        &style,
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        CREDITS_FOOTER_RECT,
+        &TextStyle::centered().with_color(SCREEN_TEXT_MUTED),
+    )
+}

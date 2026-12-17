@@ -429,6 +429,60 @@ pub fn inventory_row_label(entry: &InventoryViewEntry) -> String {
     )
 }
 
+/// Display name for an item snapshot: verified identified name key from the
+/// definition, falling back to the object id. No localization or derived
+/// stats are applied here.
+pub fn item_display_name(item: &ItemSnapshot, db: &ItemDatabase) -> String {
+    db.get(item.def_ref)
+        .map(|def| def.identified_name_key.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| item.object_id.clone())
+}
+
+/// Deterministic one-line labels for a character's equipped items (held item,
+/// left hand, equipped mirror, and the 19 equipment slots). The entries are
+/// read from the snapshot only; missing pool slots are skipped.
+pub fn equipped_item_lines(
+    character: &CharacterInventorySnapshot,
+    pool: &ItemPoolSnapshot,
+    db: &ItemDatabase,
+) -> Vec<String> {
+    let mut entries: Vec<(String, ItemId)> = Vec::new();
+    let equipment = &character.equipment;
+    if let Some(id) = equipment.held {
+        entries.push(("held".to_owned(), id));
+    }
+    if let Some(id) = equipment.left_hand {
+        entries.push(("left hand".to_owned(), id));
+    }
+    if let Some(id) = equipment.equipped_mirror {
+        if equipment.held != Some(id) {
+            entries.push(("mirror".to_owned(), id));
+        }
+    }
+    for (index, slot) in equipment.slots.iter().enumerate() {
+        if let Some(id) = slot {
+            entries.push((format!("slot {}", index + 1), *id));
+        }
+    }
+    let mut lines = Vec::new();
+    for (label, id) in entries {
+        let Some(item) = pool
+            .slots
+            .get(id.index() as usize)
+            .and_then(|slot| slot.as_ref())
+        else {
+            continue;
+        };
+        lines.push(format!("{label}: {}", item_display_name(item, db)));
+    }
+    if lines.is_empty() {
+        lines.push("(nothing equipped)".to_owned());
+    }
+    lines
+}
+
 /// Panel rectangle for the windowed inventory overlay.
 pub fn inventory_panel_rect() -> Rect {
     Rect::new(40.0, 40.0, 560.0, 400.0)

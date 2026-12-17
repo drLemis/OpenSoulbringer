@@ -1,0 +1,2140 @@
+//! Phase 6 P6.1 game UI screen state machine.
+//!
+//! This module owns deterministic, renderer-independent screen state for the
+//! load/save slot lists, options summary, view-only inventory, journal,
+//! pause menu, credits/about, and message/error popups. It also contains the
+//! save-slot listing and load/save integration helpers used by the windowed
+//! loop. Headless replay and `play --headless` never call this module.
+//!
+//! Rendering lives in [`crate::text::screens`]; the pure layout rectangles
+//! there are shared by the mouse hit-testing here so rendering and input stay
+//! aligned.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::config::EffectiveSettings;
+use crate::inventory::ItemCategory;
+use crate::save::{
+    QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
+    SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
+    read_save_files_from_paths,
+};
+use crate::session::GameSession;
+use crate::text::{
+    BACK_BUTTON_RECT, CreditsScreenView, INVENTORY_VISIBLE_ROWS, InventoryRowView,
+    InventoryScreenView, JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView,
+    MESSAGE_OK_RECT, MessagePopupView, OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT,
+    OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
+    PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
+    SlotListRowView, SlotListScreenView, SlotStatusKind, inventory_row_rect, journal_entry_rect,
+    options_line_rect, pause_menu_item_rect, slot_row_rect,
+};
+
+use super::common::AppContext;
+use super::input::InputAction;
+use super::inventory_view::{
+    INVENTORY_VIEW_ROWS, InventoryViewOptions, build_inventory_view, equipped_item_lines,
+    inventory_filter_label, inventory_row_label, item_tooltip_for_character,
+};
+
+/// Which save-slot list is being shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotListPurpose {
+    LoadGame,
+    SaveGame,
+}
+
+/// Validation state of one save slot entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotStatus {
+    /// Metadata and all three save components exist and validate.
+    Valid,
+    /// The slot has no metadata row and no files.
+    Empty,
+    /// Some expected metadata or save component is missing.
+    Missing(String),
+    /// Metadata or a save component is malformed or unreadable.
+    Corrupt(String),
+}
+
+impl SlotStatus {
+    pub fn kind(&self) -> SlotStatusKind {
+        match self {
+            Self::Valid => SlotStatusKind::Valid,
+            Self::Empty => SlotStatusKind::Empty,
+            Self::Missing(_) => SlotStatusKind::Missing,
+            Self::Corrupt(_) => SlotStatusKind::Corrupt,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::Empty => "empty",
+            Self::Missing(_) => "missing",
+            Self::Corrupt(_) => "corrupt",
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        matches!(self, Self::Valid)
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Missing(message) | Self::Corrupt(message) => Some(message.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// One save slot row built from `save.dat` metadata and bundle validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveSlotInfo {
+    /// Numeric slot (`0..=4`) or [`QUICKSAVE_SLOT`].
+    pub slot: i32,
+    /// True for the dedicated QoL quicksave slot.
+    pub quicksave: bool,
+    /// Display name from metadata (or a stable default).
+    pub name: String,
+    /// Unix timestamp from metadata (`0` when unknown).
+    pub timestamp: u32,
+    /// Saved area/level from the validated `HEADER` section.
+    pub area: String,
+    /// Saved world-map file from the validated `HEADER` section.
+    pub map: String,
+    /// Validation result.
+    pub status: SlotStatus,
+    /// True when any slot file or directory already exists.
+    pub occupied: bool,
+}
+
+impl SaveSlotInfo {
+    pub fn slot_label(&self) -> String {
+        if self.quicksave {
+            "Quicksave".to_owned()
+        } else {
+            format!("Slot {}", self.slot + 1)
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.status.is_valid()
+    }
+
+    pub fn error_text(&self) -> String {
+        match &self.status {
+            SlotStatus::Valid => String::new(),
+            SlotStatus::Empty => "empty or missing save slot".to_owned(),
+            SlotStatus::Missing(message) | SlotStatus::Corrupt(message) => message.clone(),
+        }
+    }
+
+    pub fn details_text(&self) -> String {
+        let stamp = format_timestamp(self.timestamp);
+        if self.is_valid() {
+            let area = if self.area.is_empty() {
+                "<none>"
+            } else {
+                self.area.as_str()
+            };
+            let map = if self.map.is_empty() {
+                "<none>"
+            } else {
+                self.map.as_str()
+            };
+            format!("{stamp}  area: {area}  map: {map}")
+        } else if matches!(self.status, SlotStatus::Empty) {
+            "(empty slot)".to_owned()
+        } else {
+            format!("{stamp}  (no valid save data)")
+        }
+    }
+}
+
+/// Format Unix seconds as `YYYY-MM-DD HH:MM UTC`, or `-` for zero.
+pub fn format_timestamp(timestamp: u32) -> String {
+    if timestamp == 0 {
+        return "-".to_owned();
+    }
+    let days = i64::from(timestamp / 86_400);
+    let secs = timestamp % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    let hour = secs / 3_600;
+    let minute = (secs % 3_600) / 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+fn classify_save_error(error: SaveError) -> SlotStatus {
+    match error {
+        SaveError::EmptySlot { .. }
+        | SaveError::MissingComponent { .. }
+        | SaveError::MissingFile { .. } => SlotStatus::Missing(error.to_string()),
+        other => SlotStatus::Corrupt(other.to_string()),
+    }
+}
+
+fn slot_bundle_occupied(paths: &crate::save::SavePaths) -> bool {
+    paths.main.is_file() || paths.script.is_file() || paths.ai.is_file() || paths.slot_dir.is_dir()
+}
+
+/// List save slots for the load or save screen. Menu slots `0..=4` come from
+/// `<save.dat>` metadata and full hardened bundle validation. The load list
+/// includes the dedicated quicksave slot only when `[save] quicksave = true`
+/// and the quicksave either exists or has metadata.
+pub fn list_save_slots(ctx: &AppContext, purpose: SlotListPurpose) -> Vec<SaveSlotInfo> {
+    let override_dir = ctx.save_dir_override();
+    let dat_path = configured_save_dat_path(&ctx.game_root, override_dir);
+    let dat_result = SaveDat::read_or_default(&dat_path);
+    let mut slots = Vec::new();
+    for slot in 0..SAVE_DAT_SLOT_COUNT as i32 {
+        let paths = configured_slot_paths(&ctx.game_root, override_dir, slot);
+        let occupied = slot_bundle_occupied(&paths);
+        let fallback_name = format!("Slot {}", slot + 1);
+        let info = match &dat_result {
+            Err(error) => SaveSlotInfo {
+                slot,
+                quicksave: false,
+                name: fallback_name,
+                timestamp: 0,
+                area: String::new(),
+                map: String::new(),
+                status: SlotStatus::Corrupt(format!("save.dat: {error}")),
+                occupied,
+            },
+            Ok(table) => match table.record(slot as usize) {
+                Some(record) if record.is_empty() => SaveSlotInfo {
+                    slot,
+                    quicksave: false,
+                    name: "(empty)".to_owned(),
+                    timestamp: record.timestamp,
+                    area: String::new(),
+                    map: String::new(),
+                    status: SlotStatus::Empty,
+                    occupied,
+                },
+                Some(record) if record.slot != slot as u16 => SaveSlotInfo {
+                    slot,
+                    quicksave: false,
+                    name: fallback_name,
+                    timestamp: record.timestamp,
+                    area: String::new(),
+                    map: String::new(),
+                    status: SlotStatus::Corrupt(format!(
+                        "save.dat slot {slot} has validity field 0x{:04X}",
+                        record.slot
+                    )),
+                    occupied,
+                },
+                Some(record) => {
+                    let name = if record.name().trim().is_empty() {
+                        fallback_name
+                    } else {
+                        record.name()
+                    };
+                    match read_save_files_from_paths(&paths) {
+                        Ok(save) => SaveSlotInfo {
+                            slot,
+                            quicksave: false,
+                            name,
+                            timestamp: record.timestamp,
+                            area: save.main.header.area.clone(),
+                            map: save.main.header.world_map.clone(),
+                            status: SlotStatus::Valid,
+                            occupied: true,
+                        },
+                        Err(error) => SaveSlotInfo {
+                            slot,
+                            quicksave: false,
+                            name,
+                            timestamp: record.timestamp,
+                            area: String::new(),
+                            map: String::new(),
+                            status: classify_save_error(error),
+                            occupied: true,
+                        },
+                    }
+                }
+                None => SaveSlotInfo {
+                    slot,
+                    quicksave: false,
+                    name: fallback_name,
+                    timestamp: 0,
+                    area: String::new(),
+                    map: String::new(),
+                    status: SlotStatus::Corrupt("save.dat has no record for slot".to_owned()),
+                    occupied,
+                },
+            },
+        };
+        slots.push(info);
+    }
+    if purpose == SlotListPurpose::LoadGame && ctx.quicksave_enabled() {
+        let paths = configured_quicksave_paths(&ctx.game_root, override_dir);
+        let metadata_path = paths.slot_dir.join(QUICKSAVE_METADATA_FILE_NAME);
+        let existing = slot_bundle_occupied(&paths) || metadata_path.is_file();
+        if existing {
+            let mut meta_error = None;
+            let mut metadata = None;
+            if metadata_path.is_file() {
+                match std::fs::read(&metadata_path) {
+                    Ok(bytes) => match QuickSaveMetadata::from_json(&bytes) {
+                        Ok(value) => metadata = Some(value),
+                        Err(error) => meta_error = Some(format!("quicksave metadata: {error}")),
+                    },
+                    Err(error) => meta_error = Some(format!("quicksave metadata: {error}")),
+                }
+            }
+            let info = if let Some(message) = meta_error {
+                SaveSlotInfo {
+                    slot: QUICKSAVE_SLOT,
+                    quicksave: true,
+                    name: "Quicksave".to_owned(),
+                    timestamp: metadata
+                        .as_ref()
+                        .map(|m| m.timestamp.min(u64::from(u32::MAX)) as u32)
+                        .unwrap_or(0),
+                    area: String::new(),
+                    map: String::new(),
+                    status: SlotStatus::Corrupt(message),
+                    occupied: true,
+                }
+            } else {
+                match read_save_files_from_paths(&paths) {
+                    Ok(save) => {
+                        let timestamp = metadata
+                            .as_ref()
+                            .map(|m| m.timestamp.min(u64::from(u32::MAX)) as u32)
+                            .unwrap_or(0);
+                        SaveSlotInfo {
+                            slot: QUICKSAVE_SLOT,
+                            quicksave: true,
+                            name: "Quicksave".to_owned(),
+                            timestamp,
+                            area: metadata
+                                .as_ref()
+                                .map(|m| m.area.clone())
+                                .filter(|area| !area.is_empty())
+                                .unwrap_or_else(|| save.main.header.area.clone()),
+                            map: metadata
+                                .as_ref()
+                                .map(|m| m.map.clone())
+                                .filter(|map| !map.is_empty())
+                                .unwrap_or_else(|| save.main.header.world_map.clone()),
+                            status: SlotStatus::Valid,
+                            occupied: true,
+                        }
+                    }
+                    Err(error) => SaveSlotInfo {
+                        slot: QUICKSAVE_SLOT,
+                        quicksave: true,
+                        name: "Quicksave".to_owned(),
+                        timestamp: metadata
+                            .as_ref()
+                            .map(|m| m.timestamp.min(u64::from(u32::MAX)) as u32)
+                            .unwrap_or(0),
+                        area: metadata
+                            .as_ref()
+                            .map(|m| m.area.clone())
+                            .unwrap_or_default(),
+                        map: metadata.as_ref().map(|m| m.map.clone()).unwrap_or_default(),
+                        status: classify_save_error(error),
+                        occupied: true,
+                    },
+                }
+            };
+            slots.push(info);
+        }
+    }
+    slots
+}
+
+/// Load a menu slot or the quicksave slot from the load screen.
+///
+/// Validation (metadata plus all three save components) completes before
+/// [`GameSession::load_slot`] / [`GameSession::load_from_path`] can touch live
+/// state, so a failed load leaves the session unchanged and returns a clear
+/// message for the error popup.
+pub fn load_save_slot(
+    ctx: &AppContext,
+    session: &mut GameSession,
+    slot: i32,
+) -> Result<String, String> {
+    if slot == QUICKSAVE_SLOT {
+        return ctx
+            .load_quick_session(session)
+            .map_err(|error| error.message);
+    }
+    if !(0..SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
+        return Err(format!("invalid save slot {slot}"));
+    }
+    match ctx.save_dir_override() {
+        None => session
+            .load_slot(slot)
+            .map(|_| format!("slot {slot}"))
+            .map_err(|error| format!("cannot load save slot {slot}: {error}")),
+        Some(dir) => {
+            let dat_path = configured_save_dat_path(&ctx.game_root, Some(dir));
+            let table = match SaveDat::read(&dat_path) {
+                Ok(table) => table,
+                Err(SaveError::MissingFile { .. }) => {
+                    return Err(format!(
+                        "slot {slot}: empty or missing save slot ({})",
+                        dat_path.display()
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "slot {slot}: cannot read save metadata {}: {error}",
+                        dat_path.display()
+                    ));
+                }
+            };
+            let Some(record) = table.record(slot as usize) else {
+                return Err(format!("slot {slot}: save.dat has no slot record"));
+            };
+            if record.is_empty() {
+                return Err(format!(
+                    "slot {slot}: empty or missing save slot ({})",
+                    dat_path.display()
+                ));
+            }
+            if record.slot != slot as u16 {
+                return Err(format!(
+                    "slot {slot}: save metadata has validity field 0x{:04X}",
+                    record.slot
+                ));
+            }
+            let paths = configured_slot_paths(&ctx.game_root, Some(dir), slot);
+            read_save_files_from_paths(&paths).map_err(|error| {
+                format!(
+                    "cannot load save slot {slot} from {}: {error}",
+                    paths.slot_dir.display()
+                )
+            })?;
+            session.load_from_path(&paths.slot_dir).map_err(|error| {
+                format!(
+                    "cannot load save slot {slot} from {}: {error}",
+                    paths.slot_dir.display()
+                )
+            })?;
+            Ok(format!("slot {slot} ({})", paths.slot_dir.display()))
+        }
+    }
+}
+
+/// Default display name for a newly saved menu slot.
+pub fn default_save_slot_name(session: &GameSession, slot: i32) -> String {
+    match session.map() {
+        Some(world) if !world.entry().level.trim().is_empty() => {
+            format!("{} slot {}", world.entry().level, slot + 1)
+        }
+        _ => format!("Slot {}", slot + 1),
+    }
+}
+
+/// Current Unix time in seconds, saturating into `u32` for save.dat metadata.
+pub fn current_unix_timestamp() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs().min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(0)
+}
+
+/// Save the live session into menu slot `0..=4` using the hardened write
+/// options and `save.dat` metadata update. Returns the written slot directory.
+pub fn save_menu_slot(
+    ctx: &AppContext,
+    session: &mut GameSession,
+    slot: i32,
+    name: Option<&str>,
+    timestamp: Option<u32>,
+) -> Result<PathBuf, String> {
+    if !(0..SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
+        return Err(format!("invalid menu save slot {slot}"));
+    }
+    let name = name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_save_slot_name(session, slot));
+    let timestamp = timestamp.unwrap_or_else(current_unix_timestamp);
+    ctx.save_session_slot(session, slot, Some((&name, 0, timestamp)))
+        .map_err(|error| error.message)
+}
+
+// -------------------------------------------------------------------------
+// Options summary
+// -------------------------------------------------------------------------
+
+/// One options screen line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionsLine {
+    Heading(String),
+    Item { label: String, value: String },
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn percent(value: f32) -> String {
+    format!("{:.0}%", value * 100.0)
+}
+
+/// Build the read-only options summary lines from the resolved settings.
+pub fn options_lines_from_settings(effective: &EffectiveSettings) -> Vec<OptionsLine> {
+    let item = |label: &str, value: String| OptionsLine::Item {
+        label: label.to_owned(),
+        value,
+    };
+    let mut lines = Vec::new();
+    lines.push(OptionsLine::Heading("General".to_owned()));
+    lines.push(item("Profile", effective.profile.clone()));
+    lines.push(item("Schema version", effective.schema_version.to_string()));
+    lines.push(OptionsLine::Heading("Display".to_owned()));
+    lines.push(item(
+        "Window mode",
+        effective.display.mode.as_str().to_owned(),
+    ));
+    lines.push(item(
+        "Window size",
+        format!("{} x {}", effective.display.width, effective.display.height),
+    ));
+    lines.push(item(
+        "Render size",
+        format!("{} x {}", effective.render.width, effective.render.height),
+    ));
+    lines.push(item(
+        "Renderer",
+        effective.render.backend.as_str().to_owned(),
+    ));
+    lines.push(item("Output", effective.render.output.as_str().to_owned()));
+    lines.push(item("VSync", on_off(effective.display.vsync).to_owned()));
+    lines.push(item(
+        "Frame limit",
+        if effective.display.frame_limit == 0 {
+            "uncapped".to_owned()
+        } else {
+            format!("{} fps", effective.display.frame_limit)
+        },
+    ));
+    lines.push(item(
+        "Keep aspect",
+        on_off(effective.display.keep_aspect).to_owned(),
+    ));
+    lines.push(item(
+        "Integer scale",
+        on_off(effective.display.integer_scale).to_owned(),
+    ));
+    lines.push(item(
+        "Sharp bilinear",
+        on_off(effective.display.sharp_bilinear).to_owned(),
+    ));
+    lines.push(item(
+        "Window persistence",
+        on_off(effective.display.window_persist).to_owned(),
+    ));
+    lines.push(OptionsLine::Heading("Audio".to_owned()));
+    lines.push(item("Master volume", percent(effective.audio.master)));
+    lines.push(item("Music volume", percent(effective.audio.music)));
+    lines.push(item("SFX volume", percent(effective.audio.sfx)));
+    lines.push(item("Voice volume", percent(effective.audio.voice)));
+    lines.push(item(
+        "Mute on focus loss",
+        on_off(effective.audio.mute_on_focus_loss).to_owned(),
+    ));
+    lines.push(OptionsLine::Heading(
+        "QoL (defaults are original behavior)".to_owned(),
+    ));
+    lines.push(item(
+        "Key rebinding",
+        on_off(effective.qol.key_rebinding).to_owned(),
+    ));
+    lines.push(item(
+        "Mouse sensitivity",
+        format!("{:.2}", effective.qol.mouse_sensitivity),
+    ));
+    lines.push(item("Invert Y", on_off(effective.qol.invert_y).to_owned()));
+    lines.push(item(
+        "Pointer capture",
+        on_off(effective.qol.pointer_capture).to_owned(),
+    ));
+    lines.push(item(
+        "Dialogue log",
+        on_off(effective.qol.dialogue_log).to_owned(),
+    ));
+    lines.push(item(
+        "Numbered choices",
+        on_off(effective.qol.number_choices).to_owned(),
+    ));
+    lines.push(item(
+        "Subtitle contrast",
+        effective.qol.subtitle_contrast.as_str().to_owned(),
+    ));
+    lines.push(item(
+        "Inventory sort",
+        effective.qol.inventory_sort.as_str().to_owned(),
+    ));
+    lines.push(item(
+        "Inventory filter",
+        on_off(effective.qol.inventory_filter).to_owned(),
+    ));
+    lines.push(item(
+        "Item tooltips",
+        on_off(effective.qol.item_tooltips).to_owned(),
+    ));
+    lines.push(OptionsLine::Heading("Save and language".to_owned()));
+    lines.push(item(
+        "Save directory",
+        if effective.save.dir.as_os_str().is_empty() {
+            "(default data/save)".to_owned()
+        } else {
+            effective.save.dir.display().to_string()
+        },
+    ));
+    lines.push(item(
+        "Atomic writes",
+        on_off(effective.save.atomic).to_owned(),
+    ));
+    lines.push(item(
+        "Rolling backups",
+        on_off(effective.save.backups).to_owned(),
+    ));
+    lines.push(item(
+        "Quicksave slot",
+        on_off(effective.save.quicksave).to_owned(),
+    ));
+    lines.push(item(
+        "Language",
+        effective.language.current.as_str().to_owned(),
+    ));
+    lines
+}
+
+/// Read-only options screen state with selection/scroll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsState {
+    pub lines: Vec<OptionsLine>,
+    pub selected_line: usize,
+    pub scroll_top: usize,
+    pub hovered_line: Option<usize>,
+}
+
+impl OptionsState {
+    pub fn from_settings(effective: &EffectiveSettings) -> Self {
+        let lines = options_lines_from_settings(effective);
+        let selected_line = lines
+            .iter()
+            .position(|line| matches!(line, OptionsLine::Item { .. }))
+            .unwrap_or(0);
+        let mut state = Self {
+            lines,
+            selected_line,
+            scroll_top: 0,
+            hovered_line: None,
+        };
+        state.adjust_scroll();
+        state
+    }
+
+    pub fn selected_label(&self) -> Option<&str> {
+        match self.lines.get(self.selected_line) {
+            Some(OptionsLine::Item { label, .. }) => Some(label.as_str()),
+            _ => None,
+        }
+    }
+
+    fn item_line_step(&self, mut line: usize, forward: bool) -> Option<usize> {
+        let len = self.lines.len();
+        if len == 0 {
+            return None;
+        }
+        for _ in 0..len {
+            line = if forward {
+                (line + 1) % len
+            } else {
+                (line + len - 1) % len
+            };
+            if matches!(self.lines.get(line), Some(OptionsLine::Item { .. })) {
+                return Some(line);
+            }
+        }
+        None
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let forward = delta >= 0;
+        for _ in 0..delta.unsigned_abs().max(1) {
+            if let Some(next) = self.item_line_step(self.selected_line, forward) {
+                self.selected_line = next;
+            }
+        }
+        self.adjust_scroll();
+    }
+
+    pub fn adjust_scroll(&mut self) {
+        if self.lines.is_empty() {
+            self.scroll_top = 0;
+            return;
+        }
+        if self.selected_line < self.scroll_top {
+            self.scroll_top = self.selected_line;
+        }
+        if self.selected_line >= self.scroll_top + OPTIONS_VISIBLE_LINES {
+            self.scroll_top = self.selected_line + 1 - OPTIONS_VISIBLE_LINES;
+        }
+        let max_scroll = self.lines.len().saturating_sub(OPTIONS_VISIBLE_LINES);
+        self.scroll_top = self.scroll_top.min(max_scroll);
+    }
+
+    pub fn visible_line_at(&self, visible_index: usize) -> Option<usize> {
+        let index = self.scroll_top + visible_index;
+        (index < self.lines.len()).then_some(index)
+    }
+
+    fn line_index_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        for visible in 0..OPTIONS_VISIBLE_LINES {
+            if options_line_rect(visible).contains(x, y) {
+                let line = self.visible_line_at(visible)?;
+                return matches!(self.lines.get(line), Some(OptionsLine::Item { .. }))
+                    .then_some(line);
+            }
+        }
+        None
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered_line = self.line_index_at_point(x, y);
+    }
+
+    pub fn pointer_click(&mut self, x: f32, y: f32) {
+        if let Some(line) = self.line_index_at_point(x, y) {
+            self.selected_line = line;
+            self.hovered_line = Some(line);
+            self.adjust_scroll();
+        }
+    }
+}
+
+/// Build the rendered options view from the current state/scroll window.
+pub fn options_screen_view(state: &OptionsState) -> OptionsScreenView {
+    let lines = state
+        .lines
+        .iter()
+        .enumerate()
+        .skip(state.scroll_top)
+        .take(OPTIONS_VISIBLE_LINES)
+        .map(|(index, line)| match line {
+            OptionsLine::Heading(label) => OptionsLineView {
+                heading: true,
+                label: label.clone(),
+                value: String::new(),
+                selected: false,
+                hovered: false,
+            },
+            OptionsLine::Item { label, value } => OptionsLineView {
+                heading: false,
+                label: label.clone(),
+                value: value.clone(),
+                selected: index == state.selected_line,
+                hovered: state.hovered_line == Some(index),
+            },
+        })
+        .collect();
+    OptionsScreenView {
+        title: "Options".to_owned(),
+        subtitle: "Resolved settings summary (read-only)".to_owned(),
+        lines,
+        footer:
+            "Up/Down: scroll  Esc: back  Edit settings in config.toml or opensoulbringer-launcher"
+                .to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Credits / about
+// -------------------------------------------------------------------------
+
+/// Credits/about screen state (static lines built from the resolved settings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditsState {
+    pub lines: Vec<String>,
+}
+
+impl CreditsState {
+    pub fn from_context(effective: &EffectiveSettings, game_root: &Path) -> Self {
+        let save_root = match &effective.save.dir {
+            dir if !dir.as_os_str().is_empty() => dir.display().to_string(),
+            _ => format!("{}\\data\\save", game_root.display()),
+        };
+        Self {
+            lines: vec![
+                format!("OpenSoulbringer {}", crate::VERSION),
+                "Clean-room Soulbringer engine reimplementation".to_owned(),
+                "Phase 6 P6.1 UI screens".to_owned(),
+                String::new(),
+                format!(
+                    "Profile: {} (schema {})",
+                    effective.profile, effective.schema_version
+                ),
+                format!(
+                    "Renderer: {} x {} ({}, backend {})",
+                    effective.render.width,
+                    effective.render.height,
+                    effective.render.output.as_str(),
+                    effective.render.backend.as_str()
+                ),
+                format!(
+                    "Display: {} {} x {}",
+                    effective.display.mode.as_str(),
+                    effective.display.width,
+                    effective.display.height
+                ),
+                format!("Language: {}", effective.language.current.as_str()),
+                format!("Save root: {save_root}"),
+                format!("Data root: {}", game_root.display()),
+                String::new(),
+                "Soulbringer is a trademark of its respective owner.".to_owned(),
+                "Up/Down: none  Enter/Esc: back".to_owned(),
+            ],
+        }
+    }
+}
+
+pub fn credits_screen_view(state: &CreditsState) -> CreditsScreenView {
+    CreditsScreenView {
+        title: "Credits & About".to_owned(),
+        lines: state.lines.clone(),
+        footer: "Enter/Esc: back".to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Slot list state
+// -------------------------------------------------------------------------
+
+/// Overwrite confirmation state on the save screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverwriteState {
+    pub slot: i32,
+    pub yes_selected: bool,
+}
+
+/// Load/save slot list screen state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotListState {
+    pub slots: Vec<SaveSlotInfo>,
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub status_line: Option<String>,
+    pub overwrite: Option<OverwriteState>,
+}
+
+impl SlotListState {
+    pub fn new(slots: Vec<SaveSlotInfo>, selected: usize) -> Self {
+        let selected = if slots.is_empty() {
+            0
+        } else {
+            selected.min(slots.len() - 1)
+        };
+        Self {
+            slots,
+            selected,
+            hovered: None,
+            status_line: None,
+            overwrite: None,
+        }
+    }
+
+    pub fn for_load(slots: Vec<SaveSlotInfo>) -> Self {
+        let selected = slots.iter().position(SaveSlotInfo::is_valid).unwrap_or(0);
+        Self::new(slots, selected)
+    }
+
+    pub fn for_save(slots: Vec<SaveSlotInfo>) -> Self {
+        let selected = slots
+            .iter()
+            .position(|slot| !slot.occupied && matches!(slot.status, SlotStatus::Empty))
+            .unwrap_or(0);
+        Self::new(slots, selected)
+    }
+
+    pub fn refresh(&mut self, slots: Vec<SaveSlotInfo>) {
+        let current_slot = self.selected_slot().map(|slot| slot.slot);
+        self.slots = slots;
+        self.selected = current_slot
+            .and_then(|slot| self.slots.iter().position(|info| info.slot == slot))
+            .unwrap_or_else(|| self.selected.min(self.slots.len().saturating_sub(1)));
+        if let Some(overwrite) = &self.overwrite {
+            if !self.slots.iter().any(|slot| slot.slot == overwrite.slot) {
+                self.overwrite = None;
+            }
+        }
+        self.hovered = None;
+    }
+
+    pub fn selected_slot(&self) -> Option<&SaveSlotInfo> {
+        self.slots.get(self.selected)
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.slots.is_empty() || self.overwrite.is_some() {
+            return;
+        }
+        let len = self.slots.len();
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len as isize + len as isize) % len as isize) as usize;
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.slots.len() {
+            self.selected = index;
+        }
+    }
+
+    pub fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.slots.len().min(SLOT_ROW_MAX)).find(|&index| slot_row_rect(index).contains(x, y))
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        if self.overwrite.is_some() {
+            self.hovered = None;
+            return;
+        }
+        self.hovered = self.row_at_point(x, y);
+    }
+
+    pub fn clear_overwrite(&mut self) {
+        self.overwrite = None;
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status_line = status;
+    }
+}
+
+/// Build the rendered slot list view.
+pub fn slot_list_screen_view(
+    state: &SlotListState,
+    purpose: SlotListPurpose,
+) -> SlotListScreenView {
+    let (title, subtitle, hint) = match purpose {
+        SlotListPurpose::LoadGame => (
+            "Load Game",
+            "Select a save slot to load (validated before loading)",
+            "Up/Down: select  Enter: load  Esc/Back: return",
+        ),
+        SlotListPurpose::SaveGame => (
+            "Save Game",
+            "Select a slot to save into (hardened write + metadata update)",
+            "Up/Down: select  Enter: save  Esc/Back: return",
+        ),
+    };
+    let rows = state
+        .slots
+        .iter()
+        .take(SLOT_ROW_MAX)
+        .enumerate()
+        .map(|(index, slot)| SlotListRowView {
+            slot_label: slot.slot_label(),
+            name: slot.name.clone(),
+            details: slot.details_text(),
+            status: slot.status.label().to_owned(),
+            status_kind: slot.status.kind(),
+            selected: index == state.selected,
+            hovered: state.hovered == Some(index),
+        })
+        .collect();
+    let (footer, footer_warning) = if let Some(status) = &state.status_line {
+        (status.clone(), false)
+    } else if let Some(slot) = state.selected_slot() {
+        if slot.is_valid() {
+            (hint.to_owned(), false)
+        } else {
+            (
+                format!("{}: {}", slot.slot_label(), slot.error_text()),
+                true,
+            )
+        }
+    } else {
+        ("No save slots available".to_owned(), true)
+    };
+    let overwrite = state.overwrite.as_ref().map(|overwrite| {
+        let _ = overwrite;
+        crate::text::OverwriteConfirmView {
+            prompt: "Replace save game?".to_owned(),
+            yes_selected: overwrite.yes_selected,
+        }
+    });
+    SlotListScreenView {
+        title: title.to_owned(),
+        subtitle: subtitle.to_owned(),
+        rows,
+        footer,
+        footer_warning,
+        overwrite,
+    }
+}
+
+// -------------------------------------------------------------------------
+// Inventory state and view
+// -------------------------------------------------------------------------
+
+/// Cycle the view-only inventory filter category. Disabled filter ignores it.
+pub fn next_inventory_filter_category(current: Option<ItemCategory>) -> Option<ItemCategory> {
+    match current {
+        None => Some(ItemCategory::General),
+        Some(ItemCategory::General) => Some(ItemCategory::Weapon),
+        Some(ItemCategory::Weapon) => Some(ItemCategory::Armor),
+        Some(ItemCategory::Armor) => None,
+    }
+}
+
+/// View-only inventory screen state: selection, scroll, filter category, and
+/// the current filtered row count. No authoritative inventory data is stored
+/// or mutated here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryState {
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub scroll_top: usize,
+    pub row_count: usize,
+    pub filter_category: Option<ItemCategory>,
+}
+
+impl InventoryState {
+    pub fn new(filter_category: Option<ItemCategory>, row_count: usize) -> Self {
+        Self {
+            selected: 0,
+            hovered: None,
+            scroll_top: 0,
+            row_count,
+            filter_category,
+        }
+    }
+
+    pub fn set_row_count(&mut self, row_count: usize) {
+        self.row_count = row_count;
+        if row_count == 0 {
+            self.selected = 0;
+            self.hovered = None;
+            self.scroll_top = 0;
+            return;
+        }
+        self.selected = self.selected.min(row_count - 1);
+        if let Some(hovered) = self.hovered {
+            self.hovered = (hovered < row_count).then_some(hovered);
+        }
+        self.adjust_scroll();
+    }
+
+    pub fn adjust_scroll(&mut self) {
+        if self.row_count == 0 {
+            self.scroll_top = 0;
+            return;
+        }
+        if self.selected < self.scroll_top {
+            self.scroll_top = self.selected;
+        }
+        if self.selected >= self.scroll_top + INVENTORY_VISIBLE_ROWS {
+            self.scroll_top = self.selected + 1 - INVENTORY_VISIBLE_ROWS;
+        }
+        let max_scroll = self.row_count.saturating_sub(INVENTORY_VISIBLE_ROWS);
+        self.scroll_top = self.scroll_top.min(max_scroll);
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.row_count == 0 {
+            return;
+        }
+        let len = self.row_count as isize;
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len + len) % len) as usize;
+        self.adjust_scroll();
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.row_count {
+            self.selected = index;
+            self.adjust_scroll();
+        }
+    }
+
+    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        for visible in 0..INVENTORY_VISIBLE_ROWS {
+            if inventory_row_rect(visible).contains(x, y) {
+                let index = self.scroll_top + visible;
+                return (index < self.row_count).then_some(index);
+            }
+        }
+        None
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered = self.row_at_point(x, y);
+    }
+
+    pub fn pointer_click(&mut self, x: f32, y: f32) {
+        if let Some(index) = self.row_at_point(x, y) {
+            self.selected = index;
+            self.hovered = Some(index);
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn cycle_filter(&mut self) -> Option<ItemCategory> {
+        self.filter_category = next_inventory_filter_category(self.filter_category);
+        self.filter_category
+    }
+}
+
+fn player_inventory_snapshot<'a>(
+    snapshot: &'a crate::session::GameSnapshot,
+) -> Option<&'a crate::session::CharacterInventorySnapshot> {
+    snapshot
+        .inventory
+        .characters
+        .iter()
+        .find(|character| character.name.eq_ignore_ascii_case("P"))
+        .or_else(|| snapshot.inventory.characters.first())
+}
+
+fn inventory_view_options(
+    options: &InventoryViewOptions,
+    state: &InventoryState,
+) -> InventoryViewOptions {
+    let mut view_options = options.clone();
+    if view_options.filter.enabled {
+        view_options.filter.category = state.filter_category;
+    } else {
+        view_options.filter.category = None;
+    }
+    view_options
+}
+
+/// Number of entries currently visible in the view-only inventory list.
+pub fn inventory_entry_count(
+    session: &GameSession,
+    state: &InventoryState,
+    options: &InventoryViewOptions,
+) -> usize {
+    let snapshot = session.game_snapshot();
+    let Some(character) = player_inventory_snapshot(&snapshot) else {
+        return 0;
+    };
+    let view_options = inventory_view_options(options, state);
+    build_inventory_view(&character.backpack, session.item_db(), &view_options)
+        .entries
+        .len()
+}
+
+/// Build the inventory screen view from a read-only session snapshot. The
+/// detail panel lists verified fields for the selected item (or the hovered
+/// item when `[qol] item_tooltips = true`).
+pub fn inventory_view_from_session(
+    session: &GameSession,
+    state: &InventoryState,
+    options: &InventoryViewOptions,
+    show_tooltips: bool,
+) -> InventoryScreenView {
+    let snapshot = session.game_snapshot();
+    let Some(character) = player_inventory_snapshot(&snapshot) else {
+        return InventoryScreenView {
+            title: "Inventory".to_owned(),
+            subtitle: "no character inventory".to_owned(),
+            rows: Vec::new(),
+            detail_lines: vec!["(no item selected)".to_owned()],
+            description: String::new(),
+            equipped_lines: vec!["(nothing equipped)".to_owned()],
+            footer: "I/Esc: close  (view only)".to_owned(),
+        };
+    };
+    let view_options = inventory_view_options(options, state);
+    let view = build_inventory_view(&character.backpack, session.item_db(), &view_options);
+    let selected = state.selected.min(view.entries.len().saturating_sub(1));
+    let scroll_top = state.scroll_top.min(
+        view.entries
+            .len()
+            .saturating_sub(INVENTORY_VISIBLE_ROWS.min(INVENTORY_VIEW_ROWS)),
+    );
+    let rows = view
+        .entries
+        .iter()
+        .enumerate()
+        .skip(scroll_top)
+        .take(INVENTORY_VISIBLE_ROWS)
+        .map(|(index, entry)| {
+            let value_suffix = entry
+                .value
+                .map(|value| format!(" ({value})"))
+                .unwrap_or_default();
+            InventoryRowView {
+                label: inventory_row_label(entry),
+                prefix: format!("#{:02}", entry.slot_index + 1),
+                display_name: entry.display_name.clone(),
+                suffix: format!("x{}{}", entry.item.stack_count, value_suffix),
+                selected: index == selected && !view.entries.is_empty(),
+                hovered: state.hovered == Some(index),
+            }
+        })
+        .collect();
+    let detail_index = if show_tooltips {
+        state
+            .hovered
+            .filter(|&index| index < view.entries.len())
+            .unwrap_or(selected)
+    } else {
+        selected
+    };
+    let detail_lines = match view.entries.get(detail_index) {
+        Some(entry) => item_tooltip_for_character(
+            &entry.item,
+            character,
+            &snapshot.inventory.item_pool,
+            session.item_db(),
+        )
+        .lines(),
+        None => vec!["(no item selected)".to_owned()],
+    };
+    let description = view
+        .entries
+        .get(detail_index)
+        .and_then(|entry| session.item_db().get(entry.item.def_ref))
+        .map(|def| def.identified_desc_key.trim().to_owned())
+        .unwrap_or_default();
+    let equipped_lines =
+        equipped_item_lines(character, &snapshot.inventory.item_pool, session.item_db());
+    let filter_label = if view_options.filter.enabled {
+        inventory_filter_label(view_options.filter.category)
+    } else {
+        "off"
+    };
+    let subtitle = format!(
+        "gold: {}  shown: {}/{}  sort: {}  filter: {}",
+        character.gold,
+        view.entries.len(),
+        character.backpack.capacity,
+        options.sort.as_str(),
+        filter_label
+    );
+    let footer = if show_tooltips {
+        "Up/Down: select  F: filter  I/Esc: close  (view only, item tooltips on)"
+    } else {
+        "Up/Down: select  F: filter  I/Esc: close  (view only, no item changes)"
+    };
+    InventoryScreenView {
+        title: format!("Inventory - {}", character.name),
+        subtitle,
+        rows,
+        detail_lines,
+        description,
+        equipped_lines,
+        footer: footer.to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Journal state and view
+// -------------------------------------------------------------------------
+
+/// Read-only journal/quest log state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalState {
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub scroll_top: usize,
+    pub entry_count: usize,
+}
+
+impl JournalState {
+    pub fn new(entry_count: usize) -> Self {
+        Self {
+            selected: 0,
+            hovered: None,
+            scroll_top: 0,
+            entry_count,
+        }
+    }
+
+    pub fn adjust_scroll(&mut self) {
+        if self.entry_count == 0 {
+            self.scroll_top = 0;
+            return;
+        }
+        if self.selected < self.scroll_top {
+            self.scroll_top = self.selected;
+        }
+        if self.selected >= self.scroll_top + JOURNAL_VISIBLE_ENTRIES {
+            self.scroll_top = self.selected + 1 - JOURNAL_VISIBLE_ENTRIES;
+        }
+        let max_scroll = self.entry_count.saturating_sub(JOURNAL_VISIBLE_ENTRIES);
+        self.scroll_top = self.scroll_top.min(max_scroll);
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.entry_count == 0 {
+            return;
+        }
+        let len = self.entry_count as isize;
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len + len) % len) as usize;
+        self.adjust_scroll();
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.entry_count {
+            self.selected = index;
+            self.adjust_scroll();
+        }
+    }
+
+    fn entry_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        for visible in 0..JOURNAL_VISIBLE_ENTRIES {
+            if journal_entry_rect(visible).contains(x, y) {
+                let index = self.scroll_top + visible;
+                return (index < self.entry_count).then_some(index);
+            }
+        }
+        None
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered = self.entry_at_point(x, y);
+    }
+
+    pub fn pointer_click(&mut self, x: f32, y: f32) {
+        if let Some(index) = self.entry_at_point(x, y) {
+            self.selected = index;
+            self.hovered = Some(index);
+            self.adjust_scroll();
+        }
+    }
+}
+
+/// Build the read-only journal view from the session's typed quest log.
+pub fn journal_view_from_session(session: &GameSession, state: &JournalState) -> JournalScreenView {
+    let entries = session.quest_log().entries();
+    let selected = state.selected.min(entries.len().saturating_sub(1));
+    let scroll_top = state
+        .scroll_top
+        .min(entries.len().saturating_sub(JOURNAL_VISIBLE_ENTRIES));
+    let rows = entries
+        .iter()
+        .enumerate()
+        .skip(scroll_top)
+        .take(JOURNAL_VISIBLE_ENTRIES)
+        .map(|(index, entry)| JournalEntryRowView {
+            title: if entry.title.trim().is_empty() {
+                entry.id.clone()
+            } else {
+                entry.title.clone()
+            },
+            selected: index == selected && !entries.is_empty(),
+            hovered: state.hovered == Some(index),
+        })
+        .collect();
+    let (body_title, body) = match entries.get(selected) {
+        Some(entry) => (
+            if entry.title.trim().is_empty() {
+                entry.id.clone()
+            } else {
+                entry.title.clone()
+            },
+            entry.body.clone(),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let area = session
+        .map()
+        .map(|world| world.entry().level.clone())
+        .unwrap_or_else(|| "-".to_owned());
+    JournalScreenView {
+        title: "Journal".to_owned(),
+        subtitle: format!("area: {area}  entries: {}", entries.len()),
+        entries: rows,
+        body_title,
+        body,
+        footer: "Up/Down: select entry  J/Esc: close  (read-only)".to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Pause, message, and screen stack
+// -------------------------------------------------------------------------
+
+/// Pause menu item labels in display order.
+pub const PAUSE_MENU_ITEMS: [&str; 6] = [
+    "Resume",
+    "Save Game",
+    "Load Game",
+    "Options",
+    "Credits",
+    "Quit Game",
+];
+
+/// Pause screen state, including the quit confirmation sub-prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseState {
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub confirm_quit: bool,
+    pub confirm_yes: bool,
+}
+
+impl PauseState {
+    pub fn new() -> Self {
+        Self {
+            selected: 0,
+            hovered: None,
+            confirm_quit: false,
+            confirm_yes: true,
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.confirm_quit {
+            if delta != 0 {
+                self.confirm_yes = !self.confirm_yes;
+            }
+            return;
+        }
+        let len = PAUSE_MENU_ITEMS.len() as isize;
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len + len) % len) as usize;
+    }
+
+    pub fn start_quit_confirm(&mut self) {
+        self.confirm_quit = true;
+        self.confirm_yes = true;
+    }
+
+    pub fn item_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..PAUSE_MENU_ITEMS.len()).find(|&index| pause_menu_item_rect(index).contains(x, y))
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        if self.confirm_quit {
+            self.hovered = None;
+        } else {
+            self.hovered = self.item_at_point(x, y);
+        }
+    }
+}
+
+pub fn pause_screen_view(state: &PauseState) -> PauseScreenView {
+    PauseScreenView {
+        title: "PAUSED".to_owned(),
+        items: PAUSE_MENU_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(index, label)| PauseMenuItemView {
+                label: (*label).to_owned(),
+                selected: index == state.selected,
+                hovered: state.hovered == Some(index),
+            })
+            .collect(),
+        footer: "Up/Down: select  Enter: activate  Esc: resume".to_owned(),
+        confirm_quit: state.confirm_quit.then(|| PauseConfirmView {
+            prompt: "Save and quit?".to_owned(),
+            yes_selected: state.confirm_yes,
+        }),
+    }
+}
+
+/// Message/error popup state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageState {
+    pub title: String,
+    pub body: String,
+    pub ok_hovered: bool,
+}
+
+impl MessageState {
+    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+            ok_hovered: false,
+        }
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.ok_hovered = MESSAGE_OK_RECT.contains(x, y);
+    }
+}
+
+pub fn message_popup_view(state: &MessageState) -> MessagePopupView {
+    MessagePopupView {
+        title: state.title.clone(),
+        body: state.body.clone(),
+        ok_label: "Ok".to_owned(),
+        ok_hovered: state.ok_hovered,
+    }
+}
+
+/// One screen in the modal screen stack.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Screen {
+    LoadGame(SlotListState),
+    SaveGame(SlotListState),
+    Options(OptionsState),
+    Inventory(InventoryState),
+    Journal(JournalState),
+    Pause(PauseState),
+    Credits(CreditsState),
+    Message(MessageState),
+}
+
+/// Logical input delivered to the top screen of the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenInput {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Back,
+    Digit(u8),
+    Yes,
+    No,
+    Toggle,
+}
+
+/// Map physical-action semantics to one logical screen input.
+///
+/// Escape is bound to both `Back` and `Pause`; `Back` wins while a screen is
+/// open. Arrow keys are bound to menu movement and `PauseToggle`; direction
+/// wins for menu navigation and Tab alone maps to `Toggle`.
+pub fn screen_input_for_actions(actions: &[InputAction]) -> Option<ScreenInput> {
+    if actions.is_empty() {
+        return None;
+    }
+    if actions.contains(&InputAction::PauseYes) {
+        return Some(ScreenInput::Yes);
+    }
+    if actions.contains(&InputAction::PauseNo) {
+        return Some(ScreenInput::No);
+    }
+    if actions.contains(&InputAction::Back) {
+        return Some(ScreenInput::Back);
+    }
+    if actions.contains(&InputAction::Confirm) {
+        return Some(ScreenInput::Confirm);
+    }
+    if let Some(InputAction::ChoiceRow(row)) = actions
+        .iter()
+        .find(|action| matches!(action, InputAction::ChoiceRow(_)))
+    {
+        return Some(ScreenInput::Digit(row + 1));
+    }
+    if actions.contains(&InputAction::MenuUp) || actions.contains(&InputAction::MoveUp) {
+        return Some(ScreenInput::Up);
+    }
+    if actions.contains(&InputAction::MenuDown) || actions.contains(&InputAction::MoveDown) {
+        return Some(ScreenInput::Down);
+    }
+    if actions.contains(&InputAction::MenuLeft) || actions.contains(&InputAction::MoveLeft) {
+        return Some(ScreenInput::Left);
+    }
+    if actions.contains(&InputAction::MenuRight) || actions.contains(&InputAction::MoveRight) {
+        return Some(ScreenInput::Right);
+    }
+    if actions.contains(&InputAction::PauseToggle) {
+        return Some(ScreenInput::Toggle);
+    }
+    None
+}
+
+/// Screens that the window loop can open in response to a screen command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenOpen {
+    LoadGame,
+    SaveGame,
+    Options,
+    Credits,
+}
+
+/// Semantic result of input on the screen stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenOutcome {
+    None,
+    Closed,
+    LoadSlot(i32),
+    SaveSlot(i32),
+    OpenScreen(ScreenOpen),
+    QuitConfirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopTag {
+    LoadGame,
+    SaveGame,
+    Options,
+    Inventory,
+    Journal,
+    Pause,
+    Credits,
+    Message,
+}
+
+/// Stack of modal screens. All transitions and hit tests are deterministic
+/// and independent of the renderer/session; the window loop converts
+/// [`ScreenOutcome`] values into load/save/open/quit side effects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScreenStack {
+    stack: Vec<Screen>,
+}
+
+impl ScreenStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    pub fn stack(&self) -> &[Screen] {
+        &self.stack
+    }
+
+    pub fn top(&self) -> Option<&Screen> {
+        self.stack.last()
+    }
+
+    pub fn top_mut(&mut self) -> Option<&mut Screen> {
+        self.stack.last_mut()
+    }
+
+    pub fn push(&mut self, screen: Screen) {
+        self.stack.push(screen);
+    }
+
+    pub fn pop(&mut self) -> Option<Screen> {
+        self.stack.pop()
+    }
+
+    pub fn clear(&mut self) {
+        self.stack.clear();
+    }
+
+    pub fn push_message(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.stack
+            .push(Screen::Message(MessageState::new(title, body)));
+    }
+
+    fn top_tag(&self) -> Option<TopTag> {
+        self.stack.last().map(|screen| match screen {
+            Screen::LoadGame(_) => TopTag::LoadGame,
+            Screen::SaveGame(_) => TopTag::SaveGame,
+            Screen::Options(_) => TopTag::Options,
+            Screen::Inventory(_) => TopTag::Inventory,
+            Screen::Journal(_) => TopTag::Journal,
+            Screen::Pause(_) => TopTag::Pause,
+            Screen::Credits(_) => TopTag::Credits,
+            Screen::Message(_) => TopTag::Message,
+        })
+    }
+
+    /// Deliver logical input to the top screen.
+    pub fn handle_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        let Some(tag) = self.top_tag() else {
+            return ScreenOutcome::None;
+        };
+        match tag {
+            TopTag::Message => {
+                if matches!(
+                    input,
+                    ScreenInput::Confirm | ScreenInput::Back | ScreenInput::Yes
+                ) {
+                    self.stack.pop();
+                    ScreenOutcome::Closed
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+            TopTag::Pause => self.handle_pause_input(input),
+            TopTag::LoadGame => self.handle_slot_input(input, true),
+            TopTag::SaveGame => self.handle_slot_input(input, false),
+            TopTag::Options => self.handle_options_input(input),
+            TopTag::Inventory => self.handle_inventory_input(input),
+            TopTag::Journal => self.handle_journal_input(input),
+            TopTag::Credits => match input {
+                ScreenInput::Confirm | ScreenInput::Back => {
+                    self.stack.pop();
+                    ScreenOutcome::Closed
+                }
+                _ => ScreenOutcome::None,
+            },
+        }
+    }
+
+    fn handle_pause_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        let Some(Screen::Pause(state)) = self.stack.last_mut() else {
+            return ScreenOutcome::None;
+        };
+        if state.confirm_quit {
+            return match input {
+                ScreenInput::Left
+                | ScreenInput::Right
+                | ScreenInput::Up
+                | ScreenInput::Down
+                | ScreenInput::Toggle => {
+                    state.confirm_yes = !state.confirm_yes;
+                    ScreenOutcome::None
+                }
+                ScreenInput::Yes => ScreenOutcome::QuitConfirmed,
+                ScreenInput::Confirm => {
+                    if state.confirm_yes {
+                        ScreenOutcome::QuitConfirmed
+                    } else {
+                        state.confirm_quit = false;
+                        ScreenOutcome::None
+                    }
+                }
+                ScreenInput::Back => {
+                    state.confirm_quit = false;
+                    ScreenOutcome::None
+                }
+                ScreenInput::No => {
+                    state.confirm_quit = false;
+                    self.stack.pop();
+                    ScreenOutcome::Closed
+                }
+                _ => ScreenOutcome::None,
+            };
+        }
+        match input {
+            ScreenInput::Up => {
+                state.move_selection(-1);
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                state.move_selection(1);
+                ScreenOutcome::None
+            }
+            ScreenInput::Confirm => {
+                let selected = state.selected;
+                self.activate_pause_item(selected)
+            }
+            ScreenInput::Digit(digit) if (1..=PAUSE_MENU_ITEMS.len() as u8).contains(&digit) => {
+                let index = usize::from(digit - 1);
+                if let Some(Screen::Pause(state)) = self.stack.last_mut() {
+                    state.selected = index;
+                }
+                self.activate_pause_item(index)
+            }
+            ScreenInput::Yes => ScreenOutcome::QuitConfirmed,
+            ScreenInput::No | ScreenInput::Back => {
+                self.stack.pop();
+                ScreenOutcome::Closed
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    fn activate_pause_item(&mut self, index: usize) -> ScreenOutcome {
+        match index {
+            0 => {
+                self.stack.pop();
+                ScreenOutcome::Closed
+            }
+            1 => ScreenOutcome::OpenScreen(ScreenOpen::SaveGame),
+            2 => ScreenOutcome::OpenScreen(ScreenOpen::LoadGame),
+            3 => ScreenOutcome::OpenScreen(ScreenOpen::Options),
+            4 => ScreenOutcome::OpenScreen(ScreenOpen::Credits),
+            _ => {
+                if let Some(Screen::Pause(state)) = self.stack.last_mut() {
+                    state.start_quit_confirm();
+                }
+                ScreenOutcome::None
+            }
+        }
+    }
+
+    fn handle_slot_input(&mut self, input: ScreenInput, is_load: bool) -> ScreenOutcome {
+        let mut pop = false;
+        let action = {
+            let Some(screen) = self.stack.last_mut() else {
+                return ScreenOutcome::None;
+            };
+            let state = match screen {
+                Screen::LoadGame(state) | Screen::SaveGame(state) => state,
+                _ => return ScreenOutcome::None,
+            };
+            if let Some(overwrite) = state.overwrite.as_mut() {
+                match input {
+                    ScreenInput::Left
+                    | ScreenInput::Right
+                    | ScreenInput::Up
+                    | ScreenInput::Down
+                    | ScreenInput::Toggle => {
+                        overwrite.yes_selected = !overwrite.yes_selected;
+                        SlotActionLocal::None
+                    }
+                    ScreenInput::Confirm => {
+                        let slot = overwrite.slot;
+                        let yes = overwrite.yes_selected;
+                        state.overwrite = None;
+                        if yes {
+                            SlotActionLocal::Save(slot)
+                        } else {
+                            SlotActionLocal::None
+                        }
+                    }
+                    ScreenInput::Back => {
+                        state.overwrite = None;
+                        SlotActionLocal::None
+                    }
+                    _ => SlotActionLocal::None,
+                }
+            } else {
+                match input {
+                    ScreenInput::Up => {
+                        state.move_selection(-1);
+                        SlotActionLocal::None
+                    }
+                    ScreenInput::Down => {
+                        state.move_selection(1);
+                        SlotActionLocal::None
+                    }
+                    ScreenInput::Confirm => activate_slot_state(state, is_load),
+                    ScreenInput::Digit(digit) if digit >= 1 => {
+                        let index = usize::from(digit - 1);
+                        if index < state.slots.len() {
+                            state.selected = index;
+                            activate_slot_state(state, is_load)
+                        } else {
+                            SlotActionLocal::None
+                        }
+                    }
+                    ScreenInput::Back => {
+                        pop = true;
+                        SlotActionLocal::None
+                    }
+                    _ => SlotActionLocal::None,
+                }
+            }
+        };
+        if pop {
+            self.stack.pop();
+            return ScreenOutcome::Closed;
+        }
+        match action {
+            SlotActionLocal::None => ScreenOutcome::None,
+            SlotActionLocal::Load(slot) => ScreenOutcome::LoadSlot(slot),
+            SlotActionLocal::Save(slot) => ScreenOutcome::SaveSlot(slot),
+            SlotActionLocal::Message(title, body) => {
+                self.push_message(title, body);
+                ScreenOutcome::None
+            }
+        }
+    }
+
+    fn handle_options_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        match input {
+            ScreenInput::Back => {
+                self.stack.pop();
+                ScreenOutcome::Closed
+            }
+            ScreenInput::Up => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.move_selection(-1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.move_selection(1);
+                }
+                ScreenOutcome::None
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    fn handle_inventory_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        match input {
+            ScreenInput::Back => {
+                self.stack.pop();
+                ScreenOutcome::Closed
+            }
+            ScreenInput::Up => {
+                if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
+                    state.move_selection(-1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
+                    state.move_selection(1);
+                }
+                ScreenOutcome::None
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    fn handle_journal_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        match input {
+            ScreenInput::Back => {
+                self.stack.pop();
+                ScreenOutcome::Closed
+            }
+            ScreenInput::Up => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.move_selection(-1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.move_selection(1);
+                }
+                ScreenOutcome::None
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    /// Update hover state of the top screen for a canvas pointer position.
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        let Some(tag) = self.top_tag() else {
+            return;
+        };
+        match tag {
+            TopTag::Message => {
+                if let Some(Screen::Message(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Pause => {
+                if let Some(Screen::Pause(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::LoadGame | TopTag::SaveGame => {
+                if let Some(screen) = self.stack.last_mut() {
+                    match screen {
+                        Screen::LoadGame(state) | Screen::SaveGame(state) => {
+                            state.pointer_move(x, y);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            TopTag::Options => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Inventory => {
+                if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Journal => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Credits => {}
+        }
+    }
+
+    /// Handle a left click at a canvas pointer position.
+    pub fn pointer_click(&mut self, x: f32, y: f32) -> ScreenOutcome {
+        let Some(tag) = self.top_tag() else {
+            return ScreenOutcome::None;
+        };
+        match tag {
+            TopTag::Message => {
+                if MESSAGE_OK_RECT.contains(x, y) {
+                    self.stack.pop();
+                    ScreenOutcome::Closed
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+            TopTag::Pause => self.pointer_click_pause(x, y),
+            TopTag::LoadGame => self.pointer_click_slot(x, y, true),
+            TopTag::SaveGame => self.pointer_click_slot(x, y, false),
+            TopTag::Options => {
+                if BACK_BUTTON_RECT.contains(x, y) {
+                    self.stack.pop();
+                    return ScreenOutcome::Closed;
+                }
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.pointer_click(x, y);
+                }
+                ScreenOutcome::None
+            }
+            TopTag::Inventory => {
+                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                    self.stack.pop();
+                    return ScreenOutcome::Closed;
+                }
+                if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
+                    state.pointer_click(x, y);
+                }
+                ScreenOutcome::None
+            }
+            TopTag::Journal => {
+                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                    self.stack.pop();
+                    return ScreenOutcome::Closed;
+                }
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.pointer_click(x, y);
+                }
+                ScreenOutcome::None
+            }
+            TopTag::Credits => {
+                if BACK_BUTTON_RECT.contains(x, y) {
+                    self.stack.pop();
+                    ScreenOutcome::Closed
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+        }
+    }
+
+    fn pointer_click_pause(&mut self, x: f32, y: f32) -> ScreenOutcome {
+        enum PauseClick {
+            None,
+            Quit,
+            Activate(usize),
+            CancelConfirm,
+        }
+        let click = {
+            let Some(Screen::Pause(state)) = self.stack.last_mut() else {
+                return ScreenOutcome::None;
+            };
+            if state.confirm_quit {
+                if PAUSE_QUIT_YES_RECT.contains(x, y) {
+                    PauseClick::Quit
+                } else if PAUSE_QUIT_NO_RECT.contains(x, y) {
+                    PauseClick::CancelConfirm
+                } else {
+                    PauseClick::None
+                }
+            } else if let Some(index) = state.item_at_point(x, y) {
+                state.selected = index;
+                state.hovered = Some(index);
+                PauseClick::Activate(index)
+            } else {
+                PauseClick::None
+            }
+        };
+        match click {
+            PauseClick::None => ScreenOutcome::None,
+            PauseClick::Quit => ScreenOutcome::QuitConfirmed,
+            PauseClick::Activate(index) => self.activate_pause_item(index),
+            PauseClick::CancelConfirm => {
+                if let Some(Screen::Pause(state)) = self.stack.last_mut() {
+                    state.confirm_quit = false;
+                }
+                ScreenOutcome::None
+            }
+        }
+    }
+
+    fn pointer_click_slot(&mut self, x: f32, y: f32, is_load: bool) -> ScreenOutcome {
+        let mut close = false;
+        let action = {
+            let Some(screen) = self.stack.last_mut() else {
+                return ScreenOutcome::None;
+            };
+            let state = match screen {
+                Screen::LoadGame(state) | Screen::SaveGame(state) => state,
+                _ => return ScreenOutcome::None,
+            };
+            if let Some(overwrite) = state.overwrite.as_mut() {
+                if OVERWRITE_YES_RECT.contains(x, y) {
+                    let slot = overwrite.slot;
+                    state.overwrite = None;
+                    SlotActionLocal::Save(slot)
+                } else if OVERWRITE_NO_RECT.contains(x, y) {
+                    state.overwrite = None;
+                    SlotActionLocal::None
+                } else {
+                    SlotActionLocal::None
+                }
+            } else if BACK_BUTTON_RECT.contains(x, y) {
+                close = true;
+                SlotActionLocal::None
+            } else if let Some(index) = state.row_at_point(x, y) {
+                state.selected = index;
+                state.hovered = Some(index);
+                activate_slot_state(state, is_load)
+            } else {
+                SlotActionLocal::None
+            }
+        };
+        if close {
+            self.stack.pop();
+            return ScreenOutcome::Closed;
+        }
+        match action {
+            SlotActionLocal::None => ScreenOutcome::None,
+            SlotActionLocal::Load(slot) => ScreenOutcome::LoadSlot(slot),
+            SlotActionLocal::Save(slot) => ScreenOutcome::SaveSlot(slot),
+            SlotActionLocal::Message(title, body) => {
+                self.push_message(title, body);
+                ScreenOutcome::None
+            }
+        }
+    }
+}
+
+enum SlotActionLocal {
+    None,
+    Load(i32),
+    Save(i32),
+    Message(String, String),
+}
+
+fn activate_slot_state(state: &mut SlotListState, is_load: bool) -> SlotActionLocal {
+    let Some(slot_info) = state.selected_slot().cloned() else {
+        return SlotActionLocal::None;
+    };
+    if is_load {
+        if slot_info.is_valid() {
+            SlotActionLocal::Load(slot_info.slot)
+        } else {
+            SlotActionLocal::Message(
+                "Error loading game!".to_owned(),
+                format!("{}: {}", slot_info.slot_label(), slot_info.error_text()),
+            )
+        }
+    } else if slot_info.occupied || !matches!(slot_info.status, SlotStatus::Empty) {
+        state.overwrite = Some(OverwriteState {
+            slot: slot_info.slot,
+            yes_selected: true,
+        });
+        SlotActionLocal::None
+    } else {
+        SlotActionLocal::Save(slot_info.slot)
+    }
+}

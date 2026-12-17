@@ -15,6 +15,8 @@
 //! - [`ui`]: [`UiLayout`] rectangles and [`MainMenuState`].
 //! - [`render`]: [`TextUiAssets`] loader and headless drawing of the main menu,
 //!   HUD, and dialogue mock frames.
+//! - [`screens`]: Phase 6 P6.1 load/save, options, inventory, journal, pause,
+//!   credits, and message popup rendering helpers.
 //!
 //! # Quick example
 //!
@@ -51,6 +53,7 @@ pub mod layout;
 pub mod localize;
 pub mod page;
 pub mod render;
+pub mod screens;
 pub mod ui;
 
 mod error;
@@ -79,6 +82,23 @@ pub use render::{
     draw_dialogue_screen, draw_dialogue_screen_with_options, draw_hud_screen,
     draw_main_menu_screen, draw_role_text, render_dialogue_frame, render_hud_frame,
     render_main_menu_frame,
+};
+pub use screens::{
+    BACK_BUTTON_RECT, CREDITS_FOOTER_RECT, CREDITS_LINES_RECT, CreditsScreenView,
+    INVENTORY_DETAIL_RECT, INVENTORY_EQUIPPED_RECT, INVENTORY_FOOTER_RECT, INVENTORY_PANEL_RECT,
+    INVENTORY_VISIBLE_ROWS, InventoryRowView, InventoryScreenView, JOURNAL_BODY_RECT,
+    JOURNAL_FOOTER_RECT, JOURNAL_PANEL_RECT, JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView,
+    JournalScreenView, MESSAGE_OK_RECT, MESSAGE_PANEL_RECT, MessagePopupView, OPTIONS_FOOTER_RECT,
+    OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT, OVERWRITE_PANEL_RECT,
+    OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, OverwriteConfirmView,
+    PAUSE_CONFIRM_PANEL_RECT, PAUSE_FOOTER_RECT, PAUSE_PANEL_RECT, PAUSE_QUIT_NO_RECT,
+    PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SCREEN_BG,
+    SCREEN_DIM, SCREEN_PANEL_FILL, SCREEN_RECT, SCREEN_TEXT_ERROR, SCREEN_TEXT_MUTED,
+    SCREEN_TEXT_VALID, SLOT_LIST_FOOTER_RECT, SLOT_ROW_MAX, SlotListRowView, SlotListScreenView,
+    SlotStatusKind, draw_credits_screen, draw_inventory_screen, draw_journal_screen,
+    draw_message_popup, draw_options_screen, draw_pause_screen, draw_screen_background,
+    draw_slot_list_screen, inventory_row_rect, journal_entry_rect, options_line_rect,
+    pause_menu_item_rect, slot_row_rect,
 };
 pub use ui::{
     DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,

@@ -53,6 +53,8 @@ pub enum InputAction {
     MoveDown,
     /// Toggle the windowed inventory overlay.
     ToggleInventory,
+    /// Toggle the read-only journal/quest log overlay.
+    ToggleJournal,
     /// Cycle the view-only inventory category filter.
     InventoryFilterCycle,
     /// Save to the current slot (or auto slot).
@@ -87,6 +89,7 @@ impl InputAction {
             Self::MoveUp,
             Self::MoveDown,
             Self::ToggleInventory,
+            Self::ToggleJournal,
             Self::InventoryFilterCycle,
             Self::Save,
             Self::Quicksave,
@@ -116,6 +119,7 @@ impl InputAction {
             Self::MoveUp => "move_up".to_owned(),
             Self::MoveDown => "move_down".to_owned(),
             Self::ToggleInventory => "toggle_inventory".to_owned(),
+            Self::ToggleJournal => "toggle_journal".to_owned(),
             Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
             Self::Save => "save".to_owned(),
             Self::Quicksave => "quicksave".to_owned(),
@@ -145,6 +149,7 @@ impl InputAction {
             "move_up" | "up_move" => Self::MoveUp,
             "move_down" | "down_move" => Self::MoveDown,
             "toggle_inventory" | "inventory" => Self::ToggleInventory,
+            "toggle_journal" | "journal" | "quest_log" => Self::ToggleJournal,
             "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
             "save" => Self::Save,
             "quicksave" | "quick_save" => Self::Quicksave,
@@ -216,6 +221,7 @@ impl BindingMap {
         map.bind(InputAction::MoveDown, KeyCode::ArrowDown);
         map.add_binding(InputAction::MoveDown, KeyCode::KeyS);
         map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
+        map.bind(InputAction::ToggleJournal, KeyCode::KeyJ);
         map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);
         map.bind(InputAction::Save, KeyCode::F6);
         map.bind(InputAction::Quicksave, KeyCode::F5);
