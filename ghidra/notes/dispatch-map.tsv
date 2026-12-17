@@ -1,0 +1,422 @@
+command	compare_va	string_va	handler_va	notes
+abort	0x5c9cad	0x3695420	0x5c9e8b	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+activatehexstone	0x5eb562	0x3697620	0x5edab8	group G4 @0x5eb490; raw compare string "ActivateHexStone"; handler = je target
+add	0x5e95d2	0x3696d50	0x5e96bb	group G1 @0x5e9540; raw compare string "Add"; handler = je target; compare 1/2 for this command in G1
+add	0x5e95f2	0x3696d4c	0x5e9685	group G1 @0x5e9540; raw compare string "Add"; handler = je target; compare 2/2 for this command in G1
+addbigfire	0x5c09f5	0x36938e4	0x5c09fe	group G6 @0x5beb90; raw compare string "AddBigFire"; handler = matched-path entry after jne; inline token-count check=3
+addcharacter	0x5e9d5f	0x36971c0	0x5eb451	group G3 @0x5e9d30; raw compare string "AddCharacter"; handler = je target
+addchoice	0x5ebf02	0x369729c	0x5ec480	group G4 @0x5eb490; raw compare string "addchoice"; handler = je target
+addcontrol	0x5c7bc2	0x3694574	0x5c7bd2	group G7 @0x5c4130; raw compare string "addcontrol"; handler = matched-path entry after jne
+adddoorkey	0x5ebe42	0x36972dc	0x5ec8c3	group G4 @0x5eb490; raw compare string "AddDoorKey"; handler = je target
+addfilter	0x5c6acb	0x3694918	0x5c6adb	group G7 @0x5c4130; raw compare string "addfilter"; handler = matched-path entry after jne
+addfiltercompleteonsightofplayer	0x5eb842	0x3697514	0x5ed628	group G4 @0x5eb490; raw compare string "AddFilterCompleteOnSightOfPlayer"; handler = je target; not in corpus catalogue
+addhexstone	0x5eb542	0x3697634	0x5edadd	group G4 @0x5eb490; raw compare string "AddHexStone"; handler = je target
+addmacroentry	0x5e9dc5	0x3697198	0x5eb3a1	group G3 @0x5e9d30; raw compare string "AddMacroEntry"; handler = je target; compare 1/2 for this command in G3
+addmacroentry	0x5e9e05	0x3697174	0x5eb33e	group G3 @0x5e9d30; raw compare string "AddMacroEntry"; handler = je target; compare 2/2 for this command in G3
+addmacroentryloop	0x5e9de5	0x3697184	0x5eb36f	group G3 @0x5e9d30; raw compare string "AddMacroEntryLoop"; handler = je target; compare 1/2 for this command in G3
+addmacroentryloop	0x5e9e25	0x3697160	0x5eb30d	group G3 @0x5e9d30; raw compare string "AddMacroEntryLoop"; handler = je target; compare 2/2 for this command in G3
+addto	0x5e95b2	0x3696d54	0x5e96ef	group G1 @0x5e9540; raw compare string "AddTo"; handler = je target
+aggressivespider	0x5e99c2	0x3696d8c	0x5e9a53	group G2 @0x5e9790; raw compare string "AggressiveSpider"; handler = je target
+airdamage	0x5c0717	0x3693978	0x5c0720	group G6 @0x5beb90; raw compare string "AirDamage"; handler = matched-path entry after jne; inline token-count check=3
+airdamagena	0x5c08eb	0x369391c	0x5c08f4	group G6 @0x5beb90; raw compare string "AirDamageNA"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+attachloopsfx	0x5bfc4e	0x3693b98	0x5bfc57	group G6 @0x5beb90; raw compare string "AttachLoopSFX"; handler = matched-path entry after jne; inline token-count check=3; compare 1/3 for this command in G6; not in corpus catalogue
+attachloopsfx	0x5bff80	0x3693aec	0x5bff89	group G6 @0x5beb90; raw compare string "AttachLoopSFX"; handler = matched-path entry after jne; inline token-count check=2; compare 2/3 for this command in G6; not in corpus catalogue
+attachloopsfx	0x5c02b2	0x3693a40	0x5c02bb	group G6 @0x5beb90; raw compare string "AttachLoopSFX"; handler = matched-path entry after jne; inline token-count check=3; compare 3/3 for this command in G6; not in corpus catalogue
+attachloopsfxarea	0x5bfd78	0x3693b5c	0x5bfd81	group G6 @0x5beb90; raw compare string "AttachLoopSFXArea"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6
+attachloopsfxarea	0x5c0053	0x3693ab0	0x5c005c	group G6 @0x5beb90; raw compare string "AttachLoopSFXArea"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6
+attachloopsfxarea	0x5c03dc	0x3693a04	0x5c03e5	group G6 @0x5beb90; raw compare string "AttachLoopSFXArea"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6
+attachloopsfxobject	0x5bfdd5	0x3693b48	0x5bfdde	group G6 @0x5beb90; raw compare string "AttachLoopSFXObject"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachloopsfxobject	0x5c008d	0x3693a9c	0x5c0096	group G6 @0x5beb90; raw compare string "AttachLoopSFXObject"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachloopsfxobject	0x5c043e	0x36939f0	0x5c0447	group G6 @0x5beb90; raw compare string "AttachLoopSFXObject"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachloopsfxperson	0x5bfcb4	0x3693b84	0x5bfcbd	group G6 @0x5beb90; raw compare string "AttachLoopSFXPerson"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachloopsfxperson	0x5bffc9	0x3693ad8	0x5bffd2	group G6 @0x5beb90; raw compare string "AttachLoopSFXPerson"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachloopsfxperson	0x5c0318	0x3693a2c	0x5c0321	group G6 @0x5beb90; raw compare string "AttachLoopSFXPerson"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachloopsfxposid	0x5bfd16	0x3693b70	0x5bfd1f	group G6 @0x5beb90; raw compare string "AttachLoopSFXPosid"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachloopsfxposid	0x5c000e	0x3693ac4	0x5c0017	group G6 @0x5beb90; raw compare string "AttachLoopSFXPosid"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachloopsfxposid	0x5c037a	0x3693a18	0x5c0383	group G6 @0x5beb90; raw compare string "AttachLoopSFXPosid"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachsfx	0x5bfa6e	0x3693be8	0x5bfa77	group G6 @0x5beb90; raw compare string "AttachSFX"; handler = matched-path entry after jne; inline token-count check=3; compare 1/3 for this command in G6; not in corpus catalogue
+attachsfx	0x5bfe37	0x3693b3c	0x5bfe40	group G6 @0x5beb90; raw compare string "AttachSFX"; handler = matched-path entry after jne; inline token-count check=2; compare 2/3 for this command in G6; not in corpus catalogue
+attachsfx	0x5c00d2	0x3693a90	0x5c00db	group G6 @0x5beb90; raw compare string "AttachSFX"; handler = matched-path entry after jne; inline token-count check=3; compare 3/3 for this command in G6; not in corpus catalogue
+attachsfxarea	0x5bfb92	0x3693bb8	0x5bfb9b	group G6 @0x5beb90; raw compare string "AttachSFXArea"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachsfxarea	0x5bff04	0x3693b0c	0x5bff0d	group G6 @0x5beb90; raw compare string "AttachSFXArea"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachsfxarea	0x5c01f6	0x3693a60	0x5c01ff	group G6 @0x5beb90; raw compare string "AttachSFXArea"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachsfxobject	0x5bfbef	0x3693ba8	0x5bfbf8	group G6 @0x5beb90; raw compare string "AttachSFXObject"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachsfxobject	0x5bff3e	0x3693afc	0x5bff47	group G6 @0x5beb90; raw compare string "AttachSFXObject"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachsfxobject	0x5c0253	0x3693a50	0x5c025c	group G6 @0x5beb90; raw compare string "AttachSFXObject"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachsfxperson	0x5bfad4	0x3693bd8	0x5bfadd	group G6 @0x5beb90; raw compare string "AttachSFXPerson"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachsfxperson	0x5bfe80	0x3693b2c	0x5bfe89	group G6 @0x5beb90; raw compare string "AttachSFXPerson"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachsfxperson	0x5c0138	0x3693a80	0x5c0141	group G6 @0x5beb90; raw compare string "AttachSFXPerson"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attachsfxposid	0x5bfb33	0x3693bc8	0x5bfb3c	group G6 @0x5beb90; raw compare string "AttachSFXPosid"; handler = matched-path entry after jne; inline token-count check=4; compare 1/3 for this command in G6; not in corpus catalogue
+attachsfxposid	0x5bfec2	0x3693b1c	0x5bfecb	group G6 @0x5beb90; raw compare string "AttachSFXPosid"; handler = matched-path entry after jne; inline token-count check=3; compare 2/3 for this command in G6; not in corpus catalogue
+attachsfxposid	0x5c0197	0x3693a70	0x5c01a0	group G6 @0x5beb90; raw compare string "AttachSFXPosid"; handler = matched-path entry after jne; inline token-count check=4; compare 3/3 for this command in G6; not in corpus catalogue
+attackdemo	0x5c4569	0x36952b4	0x5c4575	group G7 @0x5c4130; raw compare string "AttackDemo"; handler = matched-path entry after jne; compare 1/2 for this command in G7
+attackdemo	0x5c45c9	0x36952a8	0x5c45d5	group G7 @0x5c4130; raw compare string "AttackDemo"; handler = matched-path entry after jne; compare 2/2 for this command in G7
+attackdemo2	0x5c4629	0x369529c	0x5c4635	group G7 @0x5c4130; raw compare string "AttackDemo2"; handler = matched-path entry after jne
+attackdemoifprovoked	0x5c44a9	0x36952d0	0x5c44b5	group G7 @0x5c4130; raw compare string "AttackDemoIfProvoked"; handler = matched-path entry after jne; not in corpus catalogue
+awardep	0x5e9e65	0x369714c	0x5eb2c5	group G3 @0x5e9d30; raw compare string "AwardEP"; handler = je target
+awardob	0x5bede3	0x3693e20	0x5bedf0	group G6 @0x5beb90; raw compare string "AwardOb"; handler = matched-path entry after jne; inline token-count check=5
+awardob	0x5ebc82	0x3697384	0x5eccb0	group G4 @0x5eb490; raw compare string "AwardOb"; handler = je target
+awardobjtocontainerinbackpack	0x5bf582	0x3693cd8	0x5bf58b	group G6 @0x5beb90; raw compare string "AwardObjToContainerInBackpack"; handler = matched-path entry after jne; inline token-count check=7; compare 1/2 for this command in G6
+awardobjtocontainerinbackpack	0x5bf5ee	0x3693cb8	0x5bf5f7	group G6 @0x5beb90; raw compare string "AwardObjToContainerInBackpack"; handler = matched-path entry after jne; inline token-count check=6; compare 2/2 for this command in G6
+awardobjtocontainerinworld	0x5bf43e	0x3693d30	0x5bf447	group G6 @0x5beb90; raw compare string "AwardObjToContainerInWorld"; handler = matched-path entry after jne; inline token-count check=6; compare 1/3 for this command in G6; not in corpus catalogue
+awardobjtocontainerinworld	0x5bf4ab	0x3693d14	0x5bf4b4	group G6 @0x5beb90; raw compare string "AwardObjToContainerInWorld"; handler = matched-path entry after jne; inline token-count check=5; compare 2/3 for this command in G6; not in corpus catalogue
+awardobjtocontainerinworld	0x5bf504	0x3693cf8	0x5bf50d	group G6 @0x5beb90; raw compare string "AwardObjToContainerInWorld"; handler = matched-path entry after jne; inline token-count check=7; compare 3/3 for this command in G6; not in corpus catalogue
+brigandcontrol6	0x5c4509	0x36952c0	0x5c4515	group G7 @0x5c4130; raw compare string "BrigandControl6"; handler = matched-path entry after jne; not in corpus catalogue
+cacheportrait	0x5c2762	0x3693414	0x5c276b	group G6 @0x5beb90; raw compare string "CachePortrait"; handler = matched-path entry after jne; inline token-count check=2
+camcentre	0x5f0aec	0x36977c4	0x5f0b09	group G5 @0x5f0990; raw compare string "CamCentre"; handler = je target
+camcut	0x5f09c1	0x3697840	0x5f0cdc	group G5 @0x5f0990; raw compare string "CamCut"; handler = je target; compare 1/3 for this command in G5
+camcut	0x5f09fd	0x3697830	0x5f0ca3	group G5 @0x5f0990; raw compare string "CamCut"; handler = je target; compare 2/3 for this command in G5
+camcut	0x5f0a33	0x3697820	0x5f0c4e	group G5 @0x5f0990; raw compare string "CamCut"; handler = je target; compare 3/3 for this command in G5
+camnlock	0x5f0a69	0x369780c	0x5f0bc4	group G5 @0x5f0990; raw compare string "CamNLock"; handler = je target
+campan	0x5f09e2	0x3697838	0x5f0cc1	group G5 @0x5f0990; raw compare string "CamPan"; handler = je target; compare 1/3 for this command in G5
+campan	0x5f0a18	0x3697828	0x5f0c85	group G5 @0x5f0990; raw compare string "CamPan"; handler = je target; compare 2/3 for this command in G5
+campan	0x5f0a4e	0x3697818	0x5f0c17	group G5 @0x5f0990; raw compare string "CamPan"; handler = je target; compare 3/3 for this command in G5
+canbehit	0x5eb7c2	0x3697554	0x5ed6c1	group G4 @0x5eb490; raw compare string "CanBeHit"; handler = je target
+cancelabort	0x5c9ccd	0x3695414	0x5c9e63	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+cannotbehit	0x5eb7e2	0x3697548	0x5ed69b	group G4 @0x5eb490; raw compare string "CannotBeHit"; handler = je target
+capture	0x5c58d2	0x3694f74	0x5c58e2	group G7 @0x5c4130; raw compare string "capture"; handler = matched-path entry after jne
+capture	0x5eba82	0x3697440	0x5ed2b7	group G4 @0x5eb490; raw compare string "Capture"; handler = je target
+captureinscriptstance	0x5c56a2	0x3695090	0x5c56b2	group G7 @0x5c4130; raw compare string "captureinscriptstance"; handler = matched-path entry after jne; not in corpus catalogue
+case	0x61945c	0x369ea70	0x61948e	control keyword in ProcessCmd 0x619200; handler = je target
+changeprofile	0x5e9d85	0x36971b0	0x5eb417	group G3 @0x5e9d30; raw compare string "ChangeProfile"; handler = je target; not in corpus catalogue
+changeprofileportrait	0x5e9fa5	0x3697090	0x5eb01e	group G3 @0x5e9d30; raw compare string "ChangeProfilePortrait"; handler = je target
+changeprofiletodestiny	0x5e9fc5	0x3697078	0x5eafec	group G3 @0x5e9d30; raw compare string "ChangeProfileToDestiny"; handler = je target; not in corpus catalogue
+changeprofiletoidentified	0x5ea005	0x3697040	0x5eaf88	group G3 @0x5e9d30; raw compare string "ChangeProfileToIdentified"; handler = je target
+changeprofiletonotdestiny	0x5e9fe5	0x369705c	0x5eafba	group G3 @0x5e9d30; raw compare string "ChangeProfileToNotDestiny"; handler = je target
+changeprofiletonotidentified	0x5ea025	0x3697020	0x5eaf56	group G3 @0x5e9d30; raw compare string "ChangeProfileToNotIdentified"; handler = je target; not in corpus catalogue
+changeradiusnotlighting	0x5bed1d	0x3693ec4	0x5bed26	group G6 @0x5beb90; raw compare string "ChangeRadiusNotLighting"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+changexp	0x5ea065	0x3697008	0x5eaf08	group G3 @0x5e9d30; raw compare string "ChangeXP"; handler = je target
+circledove	0x5ebbe2	0x36973c0	0x5ecd70	group G4 @0x5eb490; raw compare string "CircleDove"; handler = je target
+clearcharlist	0x5eb502	0x369764c	0x5edb68	group G4 @0x5eb490; raw compare string "ClearCharList"; handler = je target
+clearchoices	0x5ebf22	0x369728c	0x5ec460	group G4 @0x5eb490; raw compare string "ClearChoices"; handler = je target
+cleardamaged	0x5c0a59	0x36938d4	0x5c0a62	group G6 @0x5beb90; raw compare string "ClearDamaged"; handler = matched-path entry after jne; inline token-count check=2
+clearflags	0x5e9592	0x3696d5c	0x5e972c	group G1 @0x5e9540; raw compare string "ClearFlags"; handler = je target
+clearmessage	0x5e9842	0x3696e5c	0x5e9c42	group G2 @0x5e9790; raw compare string "ClearMessage"; handler = je target; not in corpus catalogue
+clearmessagequeue	0x5ebfc2	0x369724c	0x5ec2f0	group G4 @0x5eb490; raw compare string "ClearMessageQueue"; handler = je target; not in corpus catalogue
+clearpcmodel	0x5eb4bc	0x3697668	0x5edbad	group G4 @0x5eb490; raw compare string "ClearPCModel"; handler = je target; not in corpus catalogue
+creditspause	0x5ea285	0x3696f14	0x5eac07	group G3 @0x5e9d30; raw compare string "CreditsPause"; handler = je target; not in corpus catalogue
+creditsreset	0x5ea2c5	0x3696ef4	0x5eabb0	group G3 @0x5e9d30; raw compare string "CreditsReset"; handler = je target
+creditsspeed	0x5ea2e5	0x3696ee4	0x5eab84	group G3 @0x5e9d30; raw compare string "CreditsSpeed"; handler = je target; not in corpus catalogue
+creditsunpause	0x5ea2a5	0x3696f04	0x5eabcb	group G3 @0x5e9d30; raw compare string "CreditsUnpause"; handler = je target
+cuehail	0x5bec2a	0x3693f1c	0x5bec33	group G6 @0x5beb90; raw compare string "CueHail"; handler = matched-path entry after jne; inline token-count check=3
+cuemist	0x5bec68	0x3693f0c	0x5bec71	group G6 @0x5beb90; raw compare string "CueMist"; handler = matched-path entry after jne; inline token-count check=3
+cuerain	0x5bec0b	0x3693f24	0x5bec14	group G6 @0x5beb90; raw compare string "CueRain"; handler = matched-path entry after jne; inline token-count check=3
+cuesand	0x5bec87	0x3693f04	0x5bec90	group G6 @0x5beb90; raw compare string "CueSand"; handler = matched-path entry after jne; inline token-count check=3
+cuesnow	0x5bebec	0x3693f2c	0x5bebf5	group G6 @0x5beb90; raw compare string "CueSnow"; handler = matched-path entry after jne; inline token-count check=3
+cuewind	0x5bec49	0x3693f14	0x5bec52	group G6 @0x5beb90; raw compare string "CueWind"; handler = matched-path entry after jne; inline token-count check=4
+damageiteminbackpackwithid	0x5c21a3	0x3693574	0x5c21ac	group G6 @0x5beb90; raw compare string "DamageItemInBackpackWithID"; handler = matched-path entry after jne; inline token-count check=4; not in corpus catalogue
+default	0x61947e	0x369ea44	0x61948e	control keyword in ProcessCmd 0x619200; handler = matched-path entry after jne (same block as CASE scan)
+delaycontrol	0x5c4913	0x3695220	0x5c4923	group G7 @0x5c4130; raw compare string "delaycontrol"; handler = matched-path entry after jne
+deleteobjectinbackpackwithidanddebstr	0x5bf401	0x3693d4c	0x5bf40a	group G6 @0x5beb90; raw compare string "DeleteObjectInBackpackWithIDAndDebstr"; handler = matched-path entry after jne; inline token-count check=4; not in corpus catalogue
+deleteobjectinworldwithidanddebstr	0x5bf3c7	0x3693d74	0x5bf3d0	group G6 @0x5beb90; raw compare string "DeleteObjectInWorldWithIDAndDebstr"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+deleteobjectsinbackpackwithid	0x5bf36e	0x3693db8	0x5bf377	group G6 @0x5beb90; raw compare string "DeleteObjectsInBackpackWithID"; handler = matched-path entry after jne; inline token-count check=3; compare 1/2 for this command in G6
+deleteobjectsinbackpackwithid	0x5bf3a8	0x3693d98	0x5bf3b1	group G6 @0x5beb90; raw compare string "DeleteObjectsInBackpackWithID"; handler = matched-path entry after jne; inline token-count check=4; compare 2/2 for this command in G6
+deleteobjectsinworldwithid	0x5bf337	0x3693dd8	0x5bf340	group G6 @0x5beb90; raw compare string "DeleteObjectsInWorldWithID"; handler = matched-path entry after jne; inline token-count check=2
+delstock	0x5c0d59	0x3693850	0x5c0d62	group G6 @0x5beb90; raw compare string "DelStock"; handler = matched-path entry after jne; inline token-count check=3
+destroyhexcompass	0x5e99fe	0x3696d6c	0x5e9a21	group G2 @0x5e9790; raw compare string "DestroyHexCompass"; handler = je target
+disableteleport	0x5eb6a2	0x36975b0	0x5ed824	group G4 @0x5eb490; raw compare string "DisableTeleport"; handler = je target
+doaction	0x5c204b	0x36935a8	0x5c2058	group G6 @0x5beb90; raw compare string "DoAction"; handler = matched-path entry after jne; inline token-count check=4
+docarteffects	0x5c1dde	0x369361c	0x5c1deb	group G6 @0x5beb90; raw compare string "DoCartEffects"; handler = matched-path entry after jne; inline token-count check=1
+dohexstone	0x5eb582	0x3697614	0x5eda80	group G4 @0x5eb490; raw compare string "DoHexStone"; handler = je target
+drawsword	0x5c0aea	0x36938b8	0x5c0af3	group G6 @0x5beb90; raw compare string "DrawSword"; handler = matched-path entry after jne; inline token-count check=2
+drawsword	0x5ebb22	0x369740c	0x5ece6c	group G4 @0x5eb490; raw compare string "DrawSword"; handler = je target
+drawswordremember	0x5c0b58	0x3693898	0x5c0b61	group G6 @0x5beb90; raw compare string "DrawSwordRemember"; handler = matched-path entry after jne; inline token-count check=1
+earthdamage	0x5c067b	0x3693990	0x5c0684	group G6 @0x5beb90; raw compare string "EarthDamage"; handler = matched-path entry after jne; inline token-count check=3
+earthdamagena	0x5c084f	0x3693938	0x5c0858	group G6 @0x5beb90; raw compare string "EarthDamageNA"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+else	0x619397	0x369ea94	0x6193a7	control keyword in ProcessCmd 0x619200; handler = matched-path entry after jne
+enablemover	0x5eb6e2	0x3697594	0x5ed7dc	group G4 @0x5eb490; raw compare string "EnableMover"; handler = je target
+enableteleport	0x5eb6c2	0x36975a0	0x5ed800	group G4 @0x5eb490; raw compare string "EnableTeleport"; handler = je target
+endif	0x61928f	0x369eac8	0x61929f	control keyword in ProcessCmd 0x619200; handler = matched-path entry after jne
+endswitch	0x61951e	0x369ea38	0x61952a	control keyword in ProcessCmd 0x619200; handler = matched-path entry after jne
+endwhile	0x61932e	0x369ea9c	0x61933a	control keyword in ProcessCmd 0x619200; handler = matched-path entry after jne
+engage	0x5eb982	0x3697498	0x5ed410	group G4 @0x5eb490; raw compare string "Engage"; handler = je target; compare 1/2 for this command in G4
+engage	0x5eb9a2	0x3697490	0x5ed3d9	group G4 @0x5eb490; raw compare string "Engage"; handler = je target; compare 2/2 for this command in G4
+engageandface	0x5eb942	0x36974b0	0x5ed473	group G4 @0x5eb490; raw compare string "EngageAndFace"; handler = je target; compare 1/2 for this command in G4
+engageandface	0x5eb962	0x36974a0	0x5ed43c	group G4 @0x5eb490; raw compare string "EngageAndFace"; handler = je target; compare 2/2 for this command in G4
+engagepoint	0x5eb862	0x3697508	0x5ed5f1	group G4 @0x5eb490; raw compare string "EngagePoint"; handler = je target
+epialigncentre	0x5ea185	0x3696f84	0x5ead89	group G3 @0x5e9d30; raw compare string "EpiAlignCentre"; handler = je target; not in corpus catalogue
+epialignleft	0x5ea145	0x3696fa4	0x5eae03	group G3 @0x5e9d30; raw compare string "EpiAlignLeft"; handler = je target
+epialignright	0x5ea165	0x3696f94	0x5eadc6	group G3 @0x5e9d30; raw compare string "EpiAlignRight"; handler = je target
+epihideleft	0x5ea0e5	0x3696fd4	0x5eae80	group G3 @0x5e9d30; raw compare string "EpiHideLeft"; handler = je target
+epihideright	0x5ea125	0x3696fb4	0x5eae40	group G3 @0x5e9d30; raw compare string "EpiHideRight"; handler = je target
+epiloadleft	0x5ea085	0x3696ffc	0x5eaee4	group G3 @0x5e9d30; raw compare string "EpiLoadLeft"; handler = je target
+epiloadright	0x5ea0a5	0x3696fec	0x5eaec0	group G3 @0x5e9d30; raw compare string "EpiLoadRight"; handler = je target
+epinextportleft	0x5ea205	0x3696f58	0x5eaca1	group G3 @0x5e9d30; raw compare string "EpiNextPortLeft"; handler = je target
+epinextportright	0x5ea225	0x3696f44	0x5eac7e	group G3 @0x5e9d30; raw compare string "EpiNextPortRight"; handler = je target
+epiresetmouseclick	0x5ea245	0x3696f30	0x5eac5e	group G3 @0x5e9d30; raw compare string "EpiResetMouseClick"; handler = je target
+epishowleft	0x5ea0c5	0x3696fe0	0x5eaea0	group G3 @0x5e9d30; raw compare string "EpiShowLeft"; handler = je target
+epishowright	0x5ea105	0x3696fc4	0x5eae60	group G3 @0x5e9d30; raw compare string "EpiShowRight"; handler = je target
+epitext	0x5ea1a5	0x3696f7c	0x5ead65	group G3 @0x5e9d30; raw compare string "EpiText"; handler = je target
+epitexthide	0x5ea1c5	0x3696f70	0x5ead40	group G3 @0x5e9d30; raw compare string "EpiTextHide"; handler = je target
+face	0x5eb9c2	0x3697488	0x5ed3b2	group G4 @0x5eb490; raw compare string "Face"; handler = je target
+fade	0x5c2346	0x3693518	0x5c234f	group G6 @0x5beb90; raw compare string "Fade"; handler = matched-path entry after jne; inline token-count check=3
+fadesfx	0x5c04d3	0x36939e0	0x5c04dc	group G6 @0x5beb90; raw compare string "FadeSFX"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+filter	0x5c77e0	0x36948ec	0x5c77f0	group G7 @0x5c4130; raw compare string "filter"; handler = matched-path entry after jne
+firedamage	0x5c062d	0x369399c	0x5c0636	group G6 @0x5beb90; raw compare string "FireDamage"; handler = matched-path entry after jne; inline token-count check=3
+firedamagena	0x5c0801	0x3693948	0x5c080a	group G6 @0x5beb90; raw compare string "FireDamageNA"; handler = matched-path entry after jne; inline token-count check=3
+follow	0x5ebae2	0x3697420	0x5eceb7	group G4 @0x5eb490; raw compare string "Follow"; handler = je target; compare 1/2 for this command in G4
+follow	0x5ebb02	0x3697418	0x5ece90	group G4 @0x5eb490; raw compare string "Follow"; handler = je target; compare 2/2 for this command in G4
+freecam	0x5f0a84	0x3697804	0x5f0ba7	group G5 @0x5f0990; raw compare string "FreeCam"; handler = je target
+freeminereffect	0x5c1f10	0x36935ec	0x5c1f19	group G6 @0x5beb90; raw compare string "FreeMinerEffect"; handler = matched-path entry after jne; inline token-count check=2
+freezec	0x5eb782	0x369756c	0x5ed710	group G4 @0x5eb490; raw compare string "FreezeC"; handler = je target
+fx_barrow	0x5c1be1	0x36936b8	0x5c1bea	group G6 @0x5beb90; raw compare string "FX_Barrow"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+fx_blueburn	0x5c2254	0x3693548	0x5c225d	group G6 @0x5beb90; raw compare string "FX_BlueBurn"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+fx_bluefire	0x5c1330	0x3693778	0x5c1339	group G6 @0x5beb90; raw compare string "FX_BlueFire"; handler = matched-path entry after jne; inline token-count check=3; compare 1/2 for this command in G6
+fx_bluefire	0x5c141c	0x369375c	0x5c1429	group G6 @0x5beb90; raw compare string "FX_BlueFire"; handler = matched-path entry after jne; inline token-count check=2; compare 2/2 for this command in G6
+fx_bluefireglow	0x5c184a	0x369372c	0x5c1853	group G6 @0x5beb90; raw compare string "FX_BlueFireGlow"; handler = matched-path entry after jne; inline token-count check=2
+fx_bombexplodes	0x5c1932	0x36936ec	0x5c193b	group G6 @0x5beb90; raw compare string "FX_BombExplodes"; handler = matched-path entry after jne; inline token-count check=2
+fx_burnperson	0x5c12a9	0x3693794	0x5c12b2	group G6 @0x5beb90; raw compare string "FX_BurnPerson"; handler = matched-path entry after jne; inline token-count check=2
+fx_carran_head_appears	0x5c1d19	0x3693654	0x5c1d22	group G6 @0x5beb90; raw compare string "FX_CARRAN_head_appears"; handler = matched-path entry after jne; inline token-count check=2
+fx_carran_head_explodes	0x5c1d50	0x369363c	0x5c1d59	group G6 @0x5beb90; raw compare string "FX_CARRAN_head_explodes"; handler = matched-path entry after jne; inline token-count check=2
+fx_circeffect	0x5c17eb	0x369373c	0x5c17f4	group G6 @0x5beb90; raw compare string "FX_CircEffect"; handler = matched-path entry after jne; inline token-count check=4
+fx_dustsnow	0x5c124c	0x36937a4	0x5c1255	group G6 @0x5beb90; raw compare string "FX_DustSnow"; handler = matched-path entry after jne; inline token-count check=2
+fx_greenburn	0x5c228b	0x3693538	0x5c2294	group G6 @0x5beb90; raw compare string "FX_GreenBurn"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+fx_greenfire	0x5c12e0	0x3693784	0x5c12e9	group G6 @0x5beb90; raw compare string "FX_GreenFire"; handler = matched-path entry after jne; inline token-count check=3; compare 1/2 for this command in G6
+fx_greenfire	0x5c1380	0x3693768	0x5c138d	group G6 @0x5beb90; raw compare string "FX_GreenFire"; handler = matched-path entry after jne; inline token-count check=2; compare 2/2 for this command in G6
+fx_hexstake	0x5c26b9	0x369343c	0x5c26c2	group G6 @0x5beb90; raw compare string "FX_Hexstake"; handler = matched-path entry after jne; inline token-count check=2
+fx_hexstone	0x5c1969	0x36936e0	0x5c1976	group G6 @0x5beb90; raw compare string "FX_HexStone"; handler = matched-path entry after jne; inline token-count check=2
+fx_invisible	0x5c1b73	0x36936d0	0x5c1b7c	group G6 @0x5beb90; raw compare string "FX_Invisible"; handler = matched-path entry after jne; inline token-count check=2
+fx_lava	0x5c266b	0x3693448	0x5c2674	group G6 @0x5beb90; raw compare string "FX_Lava"; handler = matched-path entry after jne; inline token-count check=3
+fx_lockdoor	0x5c18fb	0x36936fc	0x5c1904	group G6 @0x5beb90; raw compare string "FX_LockDoor"; handler = matched-path entry after jne; inline token-count check=2
+fx_obelisk	0x5c1c18	0x36936ac	0x5c1c21	group G6 @0x5beb90; raw compare string "FX_Obelisk"; handler = matched-path entry after jne; inline token-count check=2
+fx_prettyorb	0x5c2225	0x3693554	0x5c222e	group G6 @0x5beb90; raw compare string "FX_PrettyOrb"; handler = matched-path entry after jne
+fx_puzzleburn	0x5e9942	0x3696dd0	0x5e9ad5	group G2 @0x5e9790; raw compare string "FX_PuzzleBurn"; handler = je target
+fx_puzzlefreeze	0x5e9962	0x3696dc0	0x5e9ab1	group G2 @0x5e9790; raw compare string "FX_PuzzleFreeze"; handler = je target
+fx_puzzlemanifest	0x5e9982	0x3696dac	0x5e9a8d	group G2 @0x5e9790; raw compare string "FX_PuzzleManifest"; handler = je target
+fx_rainbeetles	0x5c1c4f	0x369369c	0x5c1c58	group G6 @0x5beb90; raw compare string "FX_RainBeetles"; handler = matched-path entry after jne; inline token-count check=1
+fx_redfireglow	0x5c1883	0x369371c	0x5c188c	group G6 @0x5beb90; raw compare string "FX_RedFireGlow"; handler = matched-path entry after jne; inline token-count check=2
+fx_revspirittoperson	0x5c24a6	0x36934dc	0x5c24af	group G6 @0x5beb90; raw compare string "FX_RevSpiritToPerson"; handler = matched-path entry after jne; inline token-count check=4
+fx_revspirittoposid	0x5c24f7	0x36934c8	0x5c2500	group G6 @0x5beb90; raw compare string "FX_RevSpiritToPosid"; handler = matched-path entry after jne; inline token-count check=4
+fx_skorndiesinashowerofgoreandmulitcolouredspiritsandhissoulissuckedintotheheartforever	0x5c2548	0x3693470	0x5c2551	group G6 @0x5beb90; raw compare string "FX_SkornDiesInAShowerOfGoreAndMulitcolouredSpiritsAndHisSoulIsSuckedInToTheHeartForever"; handler = matched-path entry after jne; inline token-count check=2
+fx_smellyorb	0x5c21f6	0x3693564	0x5c21ff	group G6 @0x5beb90; raw compare string "FX_SmellyOrb"; handler = matched-path entry after jne
+fx_sprinkle	0x5c11ae	0x36937bc	0x5c11b7	group G6 @0x5beb90; raw compare string "FX_Sprinkle"; handler = matched-path entry after jne; inline token-count check=2
+fx_stopbeetles	0x5c1c83	0x369368c	0x5c1c8c	group G6 @0x5beb90; raw compare string "FX_StopBeetles"; handler = matched-path entry after jne; inline token-count check=1; not in corpus catalogue
+fx_teleport	0x5c1205	0x36937b0	0x5c120e	group G6 @0x5beb90; raw compare string "FX_Teleport"; handler = matched-path entry after jne; inline token-count check=2
+fx_torch	0x5c25ce	0x3693464	0x5c25db	group G6 @0x5beb90; raw compare string "FX_Torch"; handler = matched-path entry after jne; inline token-count check=4
+fx_upgradesword	0x5c1cae	0x369367c	0x5c1cb7	group G6 @0x5beb90; raw compare string "FX_UpgradeSword"; handler = matched-path entry after jne; inline token-count check=1; compare 1/2 for this command in G6
+fx_upgradesword	0x5c1ce2	0x369366c	0x5c1ceb	group G6 @0x5beb90; raw compare string "FX_UpgradeSword"; handler = matched-path entry after jne; inline token-count check=2; compare 2/2 for this command in G6
+fx_visible	0x5c1baa	0x36936c4	0x5c1bb3	group G6 @0x5beb90; raw compare string "FX_Visible"; handler = matched-path entry after jne; inline token-count check=2
+fx_waterfountain	0x5c1f47	0x36935d8	0x5c1f50	group G6 @0x5beb90; raw compare string "FX_WaterFountain"; handler = matched-path entry after jne; inline token-count check=4
+fx_wellofsouls	0x5c1da7	0x369362c	0x5c1db0	group G6 @0x5beb90; raw compare string "FX_WellOfSouls"; handler = matched-path entry after jne; inline token-count check=2
+fx_whitefireglow	0x5c18bf	0x3693708	0x5c18c8	group G6 @0x5beb90; raw compare string "FX_WhiteFireGlow"; handler = matched-path entry after jne; inline token-count check=2
+fx_yellowburn	0x5c22c2	0x3693528	0x5c22cb	group G6 @0x5beb90; raw compare string "FX_YellowBurn"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+fx_yellowfire	0x5c15f9	0x369374c	0x5c1606	group G6 @0x5beb90; raw compare string "FX_YellowFire"; handler = matched-path entry after jne; inline token-count check=2
+fx_yellowfire	0x5e9922	0x3696de0	0x5e9af9	group G2 @0x5e9790; raw compare string "FX_YellowFire"; handler = je target
+gainmp	0x5c0543	0x36939c4	0x5c054c	group G6 @0x5beb90; raw compare string "GainMP"; handler = matched-path entry after jne; inline token-count check=3
+gameover	0x5ea265	0x3696f24	0x5eac3e	group G3 @0x5e9d30; raw compare string "GameOver"; handler = je target
+getchoice	0x5ebec2	0x36972b4	0x5ec689	group G4 @0x5eb490; raw compare string "getchoice"; handler = je target; compare 1/2 for this command in G4
+getchoice	0x5ebee2	0x36972a8	0x5ec4af	group G4 @0x5eb490; raw compare string "getchoice"; handler = je target; compare 2/2 for this command in G4
+getoutheldob	0x5ebc62	0x369738c	0x5eccda	group G4 @0x5eb490; raw compare string "GetOutHeldOb"; handler = je target; not in corpus catalogue
+givesightofplayerto	0x5c4297	0x3695364	0x5c42a3	group G7 @0x5c4130; raw compare string "GiveSightOfPlayerTo"; handler = matched-path entry after jne
+gold+	0x5ebe82	0x36972c8	0x5ec86e	group G4 @0x5eb490; raw compare string "Gold+"; handler = je target
+gold-	0x5ebea2	0x36972c0	0x5ec83d	group G4 @0x5eb490; raw compare string "Gold-"; handler = je target
+healcharacter	0x5e9ea5	0x3697134	0x5eb270	group G3 @0x5e9d30; raw compare string "HealCharacter"; handler = je target
+hexcompass	0x5e99e2	0x3696d80	0x5e9a3a	group G2 @0x5e9790; raw compare string "HexCompass"; handler = je target
+hidemouse	0x5c2799	0x3693408	0x5c27a2	group G6 @0x5beb90; raw compare string "HideMouse"; handler = matched-path entry after jne
+hideteleportnames	0x5e9ee5	0x3697114	0x5eb235	group G3 @0x5e9d30; raw compare string "HideTeleportNames"; handler = je target
+hideworld	0x5ec002	0x3697234	0x5ec1f9	group G4 @0x5eb490; raw compare string "hideworld"; handler = je target; not in corpus catalogue
+identify	0x5c109d	0x36937f0	0x5c10a6	group G6 @0x5beb90; raw compare string "Identify"; handler = matched-path entry after jne; inline token-count check=2
+identifyobject	0x5bef1e	0x3693e00	0x5bef2b	group G6 @0x5beb90; raw compare string "IdentifyObject"; handler = matched-path entry after jne; inline token-count check=2
+idoorclosed	0x5ebd42	0x3697344	0x5ecba1	group G4 @0x5eb490; raw compare string "IDoorClosed"; handler = je target
+idoorlocked	0x5ebd62	0x3697338	0x5ecb7b	group G4 @0x5eb490; raw compare string "IDoorLocked"; handler = je target
+idooropen	0x5ebd22	0x3697350	0x5ecbc7	group G4 @0x5eb490; raw compare string "IDoorOpen"; handler = je target
+if	0x619243	0x369eafc	0x619ba4	control keyword in ProcessCmd 0x619200; handler = je target
+killc	0x5eb762	0x3697574	0x5ed739	group G4 @0x5eb490; raw compare string "KillC"; handler = je target
+loadscript	0x5c9b87	0x3695478	0x5ca170	script-level builtin in executor 0x5c9b24; handler = je target
+lock	0x5eb802	0x3697540	0x5ed672	group G4 @0x5eb490; raw compare string "Lock"; handler = je target
+logoff	0x5c9c2d	0x3695440	0x5c9f22	script-level builtin in executor 0x5c9b24; handler = je target
+logon	0x5c9c4d	0x3695438	0x5c9efd	script-level builtin in executor 0x5c9b24; handler = je target
+lookat	0x5eb9e2	0x3697480	0x5ed389	group G4 @0x5eb490; raw compare string "LookAt"; handler = je target
+lookatfollow	0x5eba02	0x3697470	0x5ed35d	group G4 @0x5eb490; raw compare string "LookAtFollow"; handler = je target
+lookatturn	0x5eba42	0x3697450	0x5ed305	group G4 @0x5eb490; raw compare string "LookAtTurn"; handler = je target
+lookatturnfollow	0x5eba22	0x369745c	0x5ed331	group G4 @0x5eb490; raw compare string "LookAtTurnFollow"; handler = je target
+looseob	0x5ebca2	0x369737c	0x5ecc89	group G4 @0x5eb490; raw compare string "LooseOb"; handler = je target
+makecorpse	0x5c4cfd	0x36951f0	0x5c4d0d	group G7 @0x5c4130; raw compare string "makecorpse"; handler = matched-path entry after jne; not in corpus catalogue
+makeheld	0x5ebc42	0x369739c	0x5eccfe	group G4 @0x5eb490; raw compare string "makeheld"; handler = je target
+makeinvisible	0x5c0987	0x36938fc	0x5c0990	group G6 @0x5beb90; raw compare string "MakeInvisible"; handler = matched-path entry after jne; inline token-count check=2
+makevisible	0x5c09be	0x36938f0	0x5c09c7	group G6 @0x5beb90; raw compare string "MakeVisible"; handler = matched-path entry after jne; inline token-count check=2
+meleeattack	0x5c46e9	0x3695280	0x5c46f5	group G7 @0x5c4130; raw compare string "MeleeAttack"; handler = matched-path entry after jne
+meleeattackblands	0x5c47a9	0x3695258	0x5c47b5	group G7 @0x5c4130; raw compare string "MeleeAttackBlands"; handler = matched-path entry after jne
+memory	0x5e9862	0x3696e54	0x5e9c27	group G2 @0x5e9790; raw compare string "Memory"; handler = je target; not in corpus catalogue
+message	0x5e97bc	0x3696e8c	0x5e9d03	group G2 @0x5e9790; raw compare string "Message"; handler = je target; compare 1/2 for this command in G2
+message	0x5e9802	0x3696e78	0x5e9ca6	group G2 @0x5e9790; raw compare string "Message"; handler = je target; compare 2/2 for this command in G2
+messageid	0x5e97e2	0x3696e80	0x5e9cdd	group G2 @0x5e9790; raw compare string "MessageID"; handler = je target; compare 1/2 for this command in G2; not in corpus catalogue
+messageid	0x5e9822	0x3696e6c	0x5e9c6f	group G2 @0x5e9790; raw compare string "MessageID"; handler = je target; compare 2/2 for this command in G2; not in corpus catalogue
+messagepumplonggreen	0x5e98e2	0x3696e08	0x5e9b67	group G2 @0x5e9790; raw compare string "MessagePumpLongGreen"; handler = je target
+messagepumplongred	0x5e98a2	0x3696e34	0x5e9bc6	group G2 @0x5e9790; raw compare string "MessagePumpLongRed"; handler = je target; not in corpus catalogue
+messagepumpshorgreen	0x5e9902	0x3696df0	0x5e9b36	group G2 @0x5e9790; raw compare string "MessagePumpShorGreen"; handler = je target; not in corpus catalogue
+messagepumpshortred	0x5e98c2	0x3696e20	0x5e9b98	group G2 @0x5e9790; raw compare string "MessagePumpShortRed"; handler = je target; not in corpus catalogue
+messagesoff	0x5c216a	0x3693590	0x5c2173	group G6 @0x5beb90; raw compare string "MessagesOff"; handler = matched-path entry after jne; inline token-count check=1
+messageson	0x5c2131	0x369359c	0x5c213a	group G6 @0x5beb90; raw compare string "MessagesOn"; handler = matched-path entry after jne; inline token-count check=1
+minereffect	0x5c1ed9	0x36935fc	0x5c1ee2	group G6 @0x5beb90; raw compare string "MinerEffect"; handler = matched-path entry after jne; inline token-count check=2
+movec	0x5c41d8	0x3695398	0x5c90e5	group G7 @0x5c4130; raw compare string "MoveC"; handler = je target; compare 1/2 for this command in G7
+movec	0x5c41fb	0x3695390	0x5c9099	group G7 @0x5c4130; raw compare string "MoveC"; handler = je target; compare 2/2 for this command in G7
+movec_1tel	0x5c4192	0x36953ac	0x5c9177	group G7 @0x5c4130; raw compare string "MoveC_1tel"; handler = je target; compare 1/2 for this command in G7
+movec_1tel	0x5c41b5	0x36953a0	0x5c9124	group G7 @0x5c4130; raw compare string "MoveC_1tel"; handler = je target; compare 2/2 for this command in G7
+movecart	0x5ebb62	0x36973f4	0x5ece16	group G4 @0x5eb490; raw compare string "MoveCart"; handler = je target
+movecdir	0x5c421e	0x3695384	0x5c905a	group G7 @0x5c4130; raw compare string "MoveCDir"; handler = je target; compare 1/2 for this command in G7
+movecdir	0x5c4241	0x3695378	0x5c900e	group G7 @0x5c4130; raw compare string "MoveCDir"; handler = je target; compare 2/2 for this command in G7
+movedove	0x5ebc02	0x36973b4	0x5ecd49	group G4 @0x5eb490; raw compare string "MoveDove"; handler = je target
+nextareasfxrandom	0x5c050a	0x36939cc	0x5c0513	group G6 @0x5beb90; raw compare string "NextAreaSFXRandom"; handler = matched-path entry after jne; inline token-count check=1; not in corpus catalogue
+normalcam	0x5f0a9f	0x36977f8	0x5f0b87	group G5 @0x5f0990; raw compare string "NormalCam"; handler = je target
+normaldamage	0x5c05df	0x36939a8	0x5c05e8	group G6 @0x5beb90; raw compare string "NormalDamage"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+normaldamagena	0x5c07b3	0x3693958	0x5c07bc	group G6 @0x5beb90; raw compare string "NormalDamageNA"; handler = matched-path entry after jne; inline token-count check=3
+notadoor	0x5ebe62	0x36972d0	0x5ec89f	group G4 @0x5eb490; raw compare string "NotADoor"; handler = je target; not in corpus catalogue
+notificationcontrol	0x5c4f05	0x36951b8	0x5c4f15	group G7 @0x5c4130; raw compare string "notificationcontrol"; handler = matched-path entry after jne; not in corpus catalogue
+palfade	0x5ec042	0x3697204	0x5ec0eb	group G4 @0x5eb490; raw compare string "palfade"; handler = je target
+palset	0x5ec022	0x369721c	0x5ec172	group G4 @0x5eb490; raw compare string "palset"; handler = je target; not in corpus catalogue
+pause	0x5c9c6d	0x3695430	0x5c9ed8	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+photooff	0x5c1175	0x36937c8	0x5c117e	group G6 @0x5beb90; raw compare string "PhotoOff"; handler = matched-path entry after jne; inline token-count check=1
+photoon	0x5c113c	0x36937d4	0x5c1145	group G6 @0x5beb90; raw compare string "PhotoOn"; handler = matched-path entry after jne; inline token-count check=1
+placebeehive	0x5c0d93	0x3693840	0x5c0da0	group G6 @0x5beb90; raw compare string "PlaceBeehive"; handler = matched-path entry after jne; inline token-count check=4; compare 1/2 for this command in G6
+placebeehive	0x5c2421	0x3693500	0x5c242a	group G6 @0x5beb90; raw compare string "PlaceBeehive"; handler = matched-path entry after jne; inline token-count check=3; compare 2/2 for this command in G6
+placebflys	0x5c0f64	0x3693834	0x5c0f6d	group G6 @0x5beb90; raw compare string "PlaceBFlys"; handler = matched-path entry after jne; inline token-count check=3
+placec	0x5eb722	0x3697584	0x5ed78f	group G4 @0x5eb490; raw compare string "PlaceC"; handler = je target; compare 1/2 for this command in G4
+placec	0x5eb742	0x369757c	0x5ed765	group G4 @0x5eb490; raw compare string "PlaceC"; handler = je target; compare 2/2 for this command in G4
+placedove	0x5ebbc2	0x36973cc	0x5ecda7	group G4 @0x5eb490; raw compare string "PlaceDove"; handler = je target
+placefflys	0x5c0fc8	0x3693828	0x5c0fd1	group G6 @0x5beb90; raw compare string "PlaceFFlys"; handler = matched-path entry after jne; inline token-count check=3
+placefrog	0x5c246f	0x36934f4	0x5c2478	group G6 @0x5beb90; raw compare string "PlaceFrog"; handler = matched-path entry after jne; inline token-count check=2
+placekraken	0x5c4aa5	0x36951fc	0x5c4ab5	group G7 @0x5c4130; raw compare string "placekraken"; handler = matched-path entry after jne
+playchopcapture	0x5c4869	0x3695230	0x5c4879	group G7 @0x5c4130; raw compare string "playchopcapture"; handler = matched-path entry after jne
+playercontrol	0x5ec062	0x36971e8	0x5ec085	group G4 @0x5eb490; raw compare string "PlayerControl"; handler = je target
+playloopedmusic	0x5c0a90	0x36938c4	0x5c0a99	group G6 @0x5beb90; raw compare string "PlayLoopedMusic"; handler = matched-path entry after jne; inline token-count check=2
+playloopsfx	0x5bf918	0x3693c40	0x5bf921	group G6 @0x5beb90; raw compare string "PlayLoopSFX"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+playloopsfxarea	0x5bf9e4	0x3693c08	0x5bf9ed	group G6 @0x5beb90; raw compare string "PlayLoopSFXArea"; handler = matched-path entry after jne; inline token-count check=3
+playloopsfxobject	0x5bfa29	0x3693bf4	0x5bfa32	group G6 @0x5beb90; raw compare string "PlayLoopSFXObject"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+playloopsfxperson	0x5bf95a	0x3693c2c	0x5bf963	group G6 @0x5beb90; raw compare string "PlayLoopSFXPerson"; handler = matched-path entry after jne; inline token-count check=3
+playloopsfxposid	0x5bf99f	0x3693c18	0x5bf9a8	group G6 @0x5beb90; raw compare string "PlayLoopSFXPosid"; handler = matched-path entry after jne; inline token-count check=3
+playmusic	0x5eb682	0x36975c0	0x5ed848	group G4 @0x5eb490; raw compare string "playmusic"; handler = je target
+playsfx	0x5bf7d1	0x3693c88	0x5bf7da	group G6 @0x5beb90; raw compare string "PlaySFX"; handler = matched-path entry after jne; inline token-count check=2
+playsfxarea	0x5bf894	0x3693c5c	0x5bf89d	group G6 @0x5beb90; raw compare string "PlaySFXArea"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+playsfxobject	0x5bf8d6	0x3693c4c	0x5bf8df	group G6 @0x5beb90; raw compare string "PlaySFXObject"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+playsfxperson	0x5bf810	0x3693c78	0x5bf819	group G6 @0x5beb90; raw compare string "PlaySFXPerson"; handler = matched-path entry after jne; inline token-count check=3
+playsfxposid	0x5bf852	0x3693c68	0x5bf85b	group G6 @0x5beb90; raw compare string "PlaySFXPosid"; handler = matched-path entry after jne; inline token-count check=3
+pleasestevedontmesswiththelightingafterthisvignette	0x5bedb8	0x3693e28	0x5bedc1	group G6 @0x5beb90; raw compare string "PleaseSteveDontMessWithTheLightingAfterThisVignette"; handler = matched-path entry after jne; inline token-count check=1
+popcontrol	0x5c7dcd	0x3694400	0x5c7ddd	group G7 @0x5c4130; raw compare string "popcontrol"; handler = matched-path entry after jne; not in corpus catalogue
+postmsg	0x5ebfa2	0x3697260	0x5ec350	group G4 @0x5eb490; raw compare string "PostMsg"; handler = je target
+postplayersetup	0x5beecd	0x3693e10	0x5beed6	group G6 @0x5beb90; raw compare string "PostPlayerSetup"; handler = matched-path entry after jne; not in corpus catalogue
+pushcontrol	0x5c7cff	0x369443c	0x5c7d0f	group G7 @0x5c4130; raw compare string "pushcontrol"; handler = matched-path entry after jne
+qladd	0x5e9f25	0x36970f8	0x5eb1b0	group G3 @0x5e9d30; raw compare string "QLAdd"; handler = je target
+qladdscroll	0x5e9f45	0x36970ec	0x5eb189	group G3 @0x5e9d30; raw compare string "QLAddScroll"; handler = je target; not in corpus catalogue
+qldelete	0x5e9f85	0x36970d4	0x5eb04f	group G3 @0x5e9d30; raw compare string "QLDelete"; handler = je target
+qlremove	0x5e9f65	0x36970e0	0x5eb0d6	group G3 @0x5e9d30; raw compare string "QLRemove"; handler = je target
+quicksay	0x5eb5e2	0x3697600	0x5ed96d	group G4 @0x5eb490; raw compare string "QuickSay"; handler = je target; compare 1/2 for this command in G4
+quicksay	0x5eb602	0x36975f4	0x5ed941	group G4 @0x5eb490; raw compare string "QuickSay"; handler = je target; compare 2/2 for this command in G4
+rdoorclosed	0x5ebda2	0x3697320	0x5ecb29	group G4 @0x5eb490; raw compare string "RDoorClosed"; handler = je target
+rdoorlocked	0x5ebdc2	0x3697314	0x5ecb00	group G4 @0x5eb490; raw compare string "RDoorLocked"; handler = je target
+rdooropen	0x5ebd82	0x369732c	0x5ecb52	group G4 @0x5eb490; raw compare string "RDoorOpen"; handler = je target
+rem	0x5c9d0d	0x3695404	0x5c9d99	script-level builtin in executor 0x5c9b24; handler = je target; REM comment-like directive
+rememberep	0x5e9ec5	0x3697128	0x5eb255	group G3 @0x5e9d30; raw compare string "RememberEP"; handler = je target
+remove	0x5e9612	0x3696d44	0x5e9669	group G1 @0x5e9540; raw compare string "Remove"; handler = je target
+removec	0x5eb702	0x369758c	0x5ed7b8	group G4 @0x5eb490; raw compare string "removec"; handler = je target
+removedove	0x5ebc22	0x36973a8	0x5ecd25	group G4 @0x5eb490; raw compare string "RemoveDove"; handler = je target
+removemany	0x5e962e	0x3696d38	0x5e964d	group G1 @0x5e9540; raw compare string "RemoveMany"; handler = je target; not in corpus catalogue
+resetchoice	0x5ebf42	0x3697280	0x5ec440	group G4 @0x5eb490; raw compare string "resetChoice"; handler = je target
+resetstats	0x5e9e45	0x3697154	0x5eb2e9	group G3 @0x5e9d30; raw compare string "ResetStats"; handler = je target
+restock	0x5c0d08	0x369385c	0x5c0d11	group G6 @0x5beb90; raw compare string "Restock"; handler = matched-path entry after jne; inline token-count check=4
+restoreinsidelightradius	0x5bed7a	0x3693e78	0x5bed83	group G6 @0x5beb90; raw compare string "RestoreInsideLightRadius"; handler = matched-path entry after jne; inline token-count check=2
+restoreoutsidelightradius	0x5bed99	0x3693e5c	0x5beda2	group G6 @0x5beb90; raw compare string "RestoreOutsideLightRadius"; handler = matched-path entry after jne; inline token-count check=2
+restoreradius	0x5bece4	0x3693edc	0x5beced	group G6 @0x5beb90; raw compare string "RestoreRadius"; handler = matched-path entry after jne; inline token-count check=1; not in corpus catalogue
+restrictedwanderbutattackifprovoked	0x5c4449	0x36952e8	0x5c4455	group G7 @0x5c4130; raw compare string "RestrictedWanderButAttackIfProvoked"; handler = matched-path entry after jne; not in corpus catalogue
+restrictedwanderbutattackonsight	0x5c4389	0x3695328	0x5c4395	group G7 @0x5c4130; raw compare string "RestrictedWanderButAttackOnSight"; handler = matched-path entry after jne
+reveal	0x5ebcc2	0x3697374	0x5ecc3b	group G4 @0x5eb490; raw compare string "Reveal"; handler = je target
+runawayfrom	0x5c4fd1	0x36951ac	0x5c4fe1	group G7 @0x5c4130; raw compare string "runawayfrom"; handler = matched-path entry after jne; not in corpus catalogue
+runs	0x5c9bcd	0x3695460	0x5ca05b	script-level builtin in executor 0x5c9b24; handler = je target
+runsetup	0x5c9c0d	0x3695448	0x5c9f47	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+samplesoff	0x5c26f0	0x3693430	0x5c26f9	group G6 @0x5beb90; raw compare string "SamplesOff"; handler = matched-path entry after jne; inline token-count check=1
+sampleson	0x5c2729	0x3693424	0x5c2732	group G6 @0x5beb90; raw compare string "SamplesOn"; handler = matched-path entry after jne; inline token-count check=1
+say	0x5eb5a2	0x3697610	0x5eda10	group G4 @0x5eb490; raw compare string "Say"; handler = je target; compare 1/2 for this command in G4
+say	0x5eb5c2	0x369760c	0x5ed998	group G4 @0x5eb490; raw compare string "Say"; handler = je target; compare 2/2 for this command in G4
+sequenceloops	0x5c690d	0x3694bb8	0x5c691d	group G7 @0x5c4130; raw compare string "sequenceloops"; handler = matched-path entry after jne
+sequencerandomlyselects	0x5c69ec	0x3694948	0x5c69fc	group G7 @0x5c4130; raw compare string "sequencerandomlyselects"; handler = matched-path entry after jne
+set	0x5e9569	0x3696d68	0x5e974a	group G1 @0x5e9540; raw compare string "Set"; handler = je target
+setcammoveconstant	0x5f0ad5	0x36977d0	0x5f0b1c	group G5 @0x5f0990; raw compare string "SetCamMoveConstant"; handler = je target
+setcammovenormal	0x5f0aba	0x36977e4	0x5f0b54	group G5 @0x5f0990; raw compare string "SetCamMoveNormal"; handler = je target
+setcharset	0x5ebd02	0x369735c	0x5ecbed	group G4 @0x5eb490; raw compare string "SetCharSet"; handler = je target
+setchoicetoexit	0x5ebf62	0x3697270	0x5ec420	group G4 @0x5eb490; raw compare string "SetChoiceToExit"; handler = je target
+setdoorspeed	0x5ebe02	0x36972f8	0x5ec9a3	group G4 @0x5eb490; raw compare string "SetDoorSpeed"; handler = je target
+setdoorspeedall	0x5ebe22	0x36972e8	0x5ec8f4	group G4 @0x5eb490; raw compare string "SetDoorSpeedAll"; handler = je target
+setfade	0x5c22f9	0x3693520	0x5c2302	group G6 @0x5beb90; raw compare string "SetFade"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+setgoodbad	0x5ea045	0x3697014	0x5eaf2f	group G3 @0x5e9d30; raw compare string "SetGoodBad"; handler = je target
+sethp	0x5e9e85	0x3697144	0x5eb294	group G3 @0x5e9d30; raw compare string "SetHP"; handler = je target
+setinsidelightradius	0x5bed3c	0x3693eac	0x5bed45	group G6 @0x5beb90; raw compare string "SetInsideLightRadius"; handler = matched-path entry after jne; inline token-count check=3
+setlevelset	0x5ebce2	0x3697368	0x5ecc14	group G4 @0x5eb490; raw compare string "SetLevelSet"; handler = je target; not in corpus catalogue
+setliquid	0x5bf054	0x3693df4	0x5bf061	group G6 @0x5beb90; raw compare string "SetLiquid"; handler = matched-path entry after jne; inline token-count check=5
+setmcap	0x5e9da5	0x36971a8	0x5eb3d3	group G3 @0x5e9d30; raw compare string "SetMCap"; handler = je target
+setnoobjinlefthand	0x5bf758	0x3693c90	0x5bf765	group G6 @0x5beb90; raw compare string "SetNoObjInLeftHand"; handler = matched-path entry after jne; inline token-count check=2
+setobjinlefthand	0x5bf646	0x3693ca4	0x5bf653	group G6 @0x5beb90; raw compare string "SetObjInLeftHand"; handler = matched-path entry after jne; inline token-count check=3
+setoutsidelightradius	0x5bed5b	0x3693e94	0x5bed64	group G6 @0x5beb90; raw compare string "SetOutsideLightRadius"; handler = matched-path entry after jne; inline token-count check=3
+setpcmodel	0x5eb4e2	0x369765c	0x5edb89	group G4 @0x5eb490; raw compare string "SetPCModel"; handler = je target
+setradius	0x5becc5	0x3693eec	0x5becce	group G6 @0x5beb90; raw compare string "SetRadius"; handler = matched-path entry after jne; inline token-count check=2; not in corpus catalogue
+setscriptflagcontrol	0x5c49f9	0x3695208	0x5c4a09	group G7 @0x5c4130; raw compare string "setscriptflagcontrol"; handler = matched-path entry after jne; not in corpus catalogue
+setwalktype	0x5eb902	0x36974cc	0x5ed4cd	group G4 @0x5eb490; raw compare string "SetWalkType"; handler = je target; compare 1/2 for this command in G4
+setwalktype	0x5eb922	0x36974c0	0x5ed49f	group G4 @0x5eb490; raw compare string "SetWalkType"; handler = je target; compare 2/2 for this command in G4
+setwateranimspeed	0x5c1ffd	0x36935b4	0x5c2006	group G6 @0x5beb90; raw compare string "SetWaterAnimSpeed"; handler = matched-path entry after jne; inline token-count check=2
+setwatertype	0x5c1fbe	0x36935c8	0x5c1fc7	group G6 @0x5beb90; raw compare string "SetWaterType"; handler = matched-path entry after jne; inline token-count check=2
+setweather	0x5beca6	0x3693ef8	0x5becaf	group G6 @0x5beb90; raw compare string "SetWeather"; handler = matched-path entry after jne; inline token-count check=9
+sglcredit	0x5ea325	0x3696ec8	0x5ea348	group G3 @0x5e9d30; raw compare string "SglCredit"; handler = je target
+sglcreditclear	0x5ea305	0x3696ed4	0x5eab63	group G3 @0x5e9d30; raw compare string "SglCreditClear"; handler = je target
+shoppanel	0x5c0c13	0x369386c	0x5c0c20	group G6 @0x5beb90; raw compare string "ShopPanel"; handler = matched-path entry after jne; inline token-count check=6
+showmouse	0x5c27ca	0x36933fc	0x5c332c	group G6 @0x5beb90; raw compare string "ShowMouse"; handler = je target
+showteleportnames	0x5e9f05	0x3697100	0x5eb215	group G3 @0x5e9d30; raw compare string "ShowTeleportNames"; handler = je target
+slaverstoneeffect	0x5c1e7c	0x3693608	0x5c1e85	group G6 @0x5beb90; raw compare string "SlaverStoneEffect"; handler = matched-path entry after jne; inline token-count check=1
+spellpanel	0x5c0bdc	0x3693878	0x5c0be5	group G6 @0x5beb90; raw compare string "SpellPanel"; handler = matched-path entry after jne; inline token-count check=2
+spiderattack	0x5ebba2	0x36973d8	0x5ecdce	group G4 @0x5eb490; raw compare string "spiderattack"; handler = je target; not in corpus catalogue
+spiderbite	0x5e99a2	0x3696da0	0x5e9a70	group G2 @0x5e9790; raw compare string "SpiderBite"; handler = je target; not in corpus catalogue
+spideron	0x5ebb82	0x36973e8	0x5ecdf2	group G4 @0x5eb490; raw compare string "spideron"; handler = je target; not in corpus catalogue
+spiritdamage	0x5c0765	0x3693968	0x5c076e	group G6 @0x5beb90; raw compare string "SpiritDamage"; handler = matched-path entry after jne; inline token-count check=3
+spiritdamagena	0x5c0939	0x369390c	0x5c0942	group G6 @0x5beb90; raw compare string "SpiritDamageNA"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+startrecord				unmapped: no command string or compare site found in SoulbringeVCnoeax.exe (corpus command likely unimplemented)
+staticattack	0x5c4689	0x369528c	0x5c4695	group G7 @0x5c4130; raw compare string "StaticAttack"; handler = matched-path entry after jne; not in corpus catalogue
+staticmeleeattack	0x5c4749	0x369526c	0x5c4755	group G7 @0x5c4130; raw compare string "StaticMeleeAttack"; handler = matched-path entry after jne; not in corpus catalogue
+staticmeleeattackblands	0x5c4809	0x3695240	0x5c4815	group G7 @0x5c4130; raw compare string "StaticMeleeAttackBlands"; handler = matched-path entry after jne
+stealallplayersequipmentandplaceat	0x5c1066	0x36937fc	0x5c106f	group G6 @0x5beb90; raw compare string "StealAllPlayersEquipmentAndPlaceAt"; handler = matched-path entry after jne; inline token-count check=2
+stepmode	0x5c9ced	0x3695408	0x5c9de2	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+stock	0x5c0cb7	0x3693864	0x5c0cc0	group G6 @0x5beb90; raw compare string "Stock"; handler = matched-path entry after jne; inline token-count check=4
+stopc	0x5eba62	0x3697448	0x5ed2de	group G4 @0x5eb490; raw compare string "StopC"; handler = je target
+stoprecord				unmapped: no command string or compare site found in SoulbringeVCnoeax.exe (corpus command likely unimplemented)
+stopsfx	0x5c04a0	0x36939e8	0x5c04a9	group G6 @0x5beb90; raw compare string "StopSFX"; handler = matched-path entry after jne; inline token-count check=2
+subtracthp	0x5c0591	0x36939b8	0x5c059a	group G6 @0x5beb90; raw compare string "SubtractHP"; handler = matched-path entry after jne; inline token-count check=3; not in corpus catalogue
+swapmodel	0x5eb522	0x3697640	0x5edb41	group G4 @0x5eb490; raw compare string "SwapModel"; handler = je target
+swapobj	0x5c102c	0x3693820	0x5c1035	group G6 @0x5beb90; raw compare string "SwapObj"; handler = matched-path entry after jne; inline token-count check=3
+swbp	0x5c9d4b	0x36953f0	0x5c9dc4	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue; arg compared with "//" (0x36953f8) via 0x6a9660 at 0x5c9d2d
+switch	0x619436	0x369ea8c	0x619750	control keyword in ProcessCmd 0x619200; handler = je target
+switchonscriptflag	0x5c7fc8	0x3694380	0x5c8ea5	group G7 @0x5c4130; raw compare string "switchonscriptflag"; handler = je target; not in corpus catalogue
+switchonsightofplayer	0x5c7e9b	0x36943b0	0x5c7eab	group G7 @0x5c4130; raw compare string "switchonsightofplayer"; handler = matched-path entry after jne
+synchronizewith	0x5c4e65	0x36951cc	0x5c4e75	group G7 @0x5c4130; raw compare string "synchronizewith"; handler = matched-path entry after jne; not in corpus catalogue
+tcapture	0x5c5e28	0x3694de0	0x5c5e57	group G7 @0x5c4130; raw compare string "tcapture"; handler = je target; not in corpus catalogue; shared handler block 0x5c5e57 with tdcapture; block re-compares command word at 0x5c5e99
+tdcapture	0x5c5e47	0x3694bc8	0x5c5e57	group G7 @0x5c4130; raw compare string "tdcapture"; handler = matched-path entry after jne; shared handler block 0x5c5e57 with tcapture; block re-compares command word at 0x5c5e99
+toscriptstancecontrol	0x5c54e7	0x36950f4	0x5c54f7	group G7 @0x5c4130; raw compare string "toscriptstancecontrol"; handler = matched-path entry after jne; not in corpus catalogue
+tostancecontrol	0x5c53bf	0x3695188	0x5c53cf	group G7 @0x5c4130; raw compare string "tostancecontrol"; handler = matched-path entry after jne; not in corpus catalogue
+trytoruns	0x5c9bed	0x3695454	0x5c9fae	script-level builtin in executor 0x5c9b24; handler = je target
+undrawsword	0x5c0b21	0x36938ac	0x5c0b2a	group G6 @0x5beb90; raw compare string "UnDrawSword"; handler = matched-path entry after jne; inline token-count check=2
+undrawsword	0x5ebb42	0x3697400	0x5ece48	group G4 @0x5eb490; raw compare string "UnDrawSword"; handler = je target
+undrawswordremember	0x5c0b8c	0x3693884	0x5c0b95	group G6 @0x5beb90; raw compare string "UnDrawSwordRemember"; handler = matched-path entry after jne; inline token-count check=1
+unfreezec	0x5eb7a2	0x3697560	0x5ed6ea	group G4 @0x5eb490; raw compare string "UnFreezeC"; handler = je target
+unimportantsay	0x5eb622	0x36975e4	0x5ed919	group G4 @0x5eb490; raw compare string "UnimportantSay"; handler = je target; compare 1/2 for this command in G4
+unimportantsay	0x5eb642	0x36975d4	0x5ed8f0	group G4 @0x5eb490; raw compare string "UnimportantSay"; handler = je target; compare 2/2 for this command in G4
+unloadscript	0x5c9bad	0x3695468	0x5ca0de	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+unlock	0x5eb822	0x3697538	0x5ed64c	group G4 @0x5eb490; raw compare string "UnLock"; handler = je target
+unpause	0x5c9c8d	0x3695428	0x5c9eb3	script-level builtin in executor 0x5c9b24; handler = je target; not in corpus catalogue
+updategame	0x5e9882	0x3696e48	0x5e9bf4	group G2 @0x5e9790; raw compare string "UpdateGame"; handler = je target; not in corpus catalogue
+updateweather	0x5bebab	0x3693f34	0x5bebc2	group G6 @0x5beb90; raw compare string "UpdateWeather"; handler = matched-path entry after jne; inline token-count check=1
+uucameracomplete	0x5c10d4	0x36937dc	0x5c10dd	group G6 @0x5beb90; raw compare string "UUCameraComplete"; handler = matched-path entry after jne; inline token-count check=1
+uucomplete	0x5ebaa2	0x3697434	0x5ed0d7	group G4 @0x5eb490; raw compare string "UUComplete"; handler = je target; compare 1/2 for this command in G4
+uucomplete	0x5ebac2	0x3697428	0x5ecee0	group G4 @0x5eb490; raw compare string "UUComplete"; handler = je target; compare 2/2 for this command in G4
+uudoorstill	0x5ebde2	0x3697308	0x5ec9d4	group G4 @0x5eb490; raw compare string "UUDoorStill"; handler = je target
+uuepi	0x5ea1e5	0x3696f68	0x5eacc7	group G3 @0x5e9d30; raw compare string "UUEpi"; handler = je target
+uufade	0x5c23b5	0x3693510	0x5c23be	group G6 @0x5beb90; raw compare string "UUFade"; handler = matched-path entry after jne; inline token-count check=1
+uusay	0x5eb662	0x36975cc	0x5ed893	group G4 @0x5eb490; raw compare string "UUSay"; handler = je target
+wait	0x5ebf82	0x3697268	0x5ec389	group G4 @0x5eb490; raw compare string "Wait"; handler = je target
+waituntildamaged	0x5c4dd3	0x36951dc	0x5c4ddf	group G7 @0x5c4130; raw compare string "waituntildamaged"; handler = matched-path entry after jne
+wander	0x5eb882	0x3697500	0x5ed5be	group G4 @0x5eb490; raw compare string "Wander"; handler = je target; compare 1/2 for this command in G4
+wander	0x5eb8c2	0x36974e8	0x5ed53f	group G4 @0x5eb490; raw compare string "Wander"; handler = je target; compare 2/2 for this command in G4
+wanderbutattackifprovoked	0x5c43e9	0x369530c	0x5c43f5	group G7 @0x5c4130; raw compare string "WanderButAttackIfProvoked"; handler = matched-path entry after jne; not in corpus catalogue
+wanderbutattackonsight	0x5c4329	0x369534c	0x5c4335	group G7 @0x5c4130; raw compare string "WanderButAttackOnSight"; handler = matched-path entry after jne; not in corpus catalogue
+wanderinrectangle	0x5c512b	0x3695198	0x5c513b	group G7 @0x5c4130; raw compare string "wanderinrectangle"; handler = matched-path entry after jne
+wandernotfar	0x5eb8a2	0x36974f0	0x5ed588	group G4 @0x5eb490; raw compare string "WanderNotFar"; handler = je target; compare 1/2 for this command in G4
+wandernotfar	0x5eb8e2	0x36974d8	0x5ed4f3	group G4 @0x5eb490; raw compare string "WanderNotFar"; handler = je target; compare 2/2 for this command in G4
+waterdamage	0x5c06c9	0x3693984	0x5c06d2	group G6 @0x5beb90; raw compare string "WaterDamage"; handler = matched-path entry after jne; inline token-count check=3
+waterdamagena	0x5c089d	0x3693928	0x5c08a6	group G6 @0x5beb90; raw compare string "WaterDamageNA"; handler = matched-path entry after jne; inline token-count check=3
+while	0x619269	0x369eaf4	0x619a90	control keyword in ProcessCmd 0x619200; handler = je target
+widescreen	0x5ebfe2	0x3697240	0x5ec271	group G4 @0x5eb490; raw compare string "Widescreen"; handler = je target
