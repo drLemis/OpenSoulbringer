@@ -50,6 +50,11 @@ Every bug entry uses these fields. Do not omit a field; write `n/a` or `none` wh
 | P6-BUG-010 | `eriv` HUD gold borders and fills still differ due to unresolved RGB565/filter path | P6.1 / UI HUD (with P6.3 renderer) | blocker (gate failure) | open | P6.1, P6.3 |
 | P6-BUG-011 | `eriv` `.ob` object pass residual shading, order-table ties, and wall UV/brightness | P6.3 / renderer (objects) | major (visible parity above gate) | open | P6.3 |
 | P6-BUG-012 | `eriv` snow overlay RNG and app alpha differ from reference/wave-3 composition | P6.3 / renderer (effects/app integration) | minor (142 snow pixels vs wave-3 sample; part of gate residual) | open | P6.3 |
+| P7-BUG-001 | Generated-save reload loses live NPC positions, player facing, and character profiles | P7.4 / gameplay and save (with P7.3) | blocker (save data loss) | open | P7.4, P7.3 |
+| P7-BUG-002 | Door key lists are lost across generated-save reload | P7.3 / gameplay and save | major (state mismatch, save data loss) | open | P7.3, P7.4 |
+| P7-BUG-003 | AI actor/controller state, `next_actor_id`, and character numeric IDs reset on generated-save reload | P7.4 / AI and save | major (state mismatch) | open | P7.4 |
+| P7-BUG-004 | `current_script` and `player_model` presentation state reset on generated-save reload | P7.4 / script and presentation save | major (state mismatch) | open | P7.4 |
+| P7-BUG-005 | Original install has documented missing optional assets (wavs, music, portraits, unused model) | P7.3 / content audit | quirk (original data gaps; loaders tolerate) | open | P7.3 |
 
 ## P6-BUG-001 — `eriv` arrival frame differs 67.7702% from original (world/camera residual)
 
@@ -254,6 +259,91 @@ Every bug entry uses these fields. Do not omit a field; write `n/a` or `none` wh
 | Fix | Partial: wave-3 snow tuning (`9a86353`) reduced sky diff 14.8% -> 13.2% with 110 particles. Open: align app/composer snow alpha (210 vs 225) and determine original `CueSnow` RNG/state. |
 | Status | `open` |
 | Owner and dates | Owner P6.3. Opened 2026-12-17. Last update 2026-12-17. |
+
+## P7-BUG-001 - Generated-save reload loses live NPC positions, player facing, and character profiles
+
+| Field | Content |
+|---|---|
+| ID | `P7-BUG-001` |
+| Title | Generated-save reload loses live NPC positions, player facing, and character profiles |
+| Part and area | `P7.4` - gameplay and save (with `P7.3` content audit) |
+| Checkpoint and scenario | `original_generated_save_reload_gap_diagnostic` in `tests/content_playthrough_real_data.rs`: `eriv` arrival, gift flow, save to temp dir, reload in fresh session, seed 11 (original session) / 111 (reload). No parity checkpoint ID yet. |
+| Severity | `blocker` (save data loss; non-blocking for the preview build but blocks P7.3/P7.4 save parity) |
+| Expected vs actual | Expected: live character positions, facing, and profiles round-trip through a generated save. Actual: `P` facing `-1.5887156` becomes `0.785315` (map start angle); `ALLIS` position `(1155, 3196, 576)` becomes `(20097, 4185, 240)` (named start point); `ALLIS` profile `Mcitizen_AllisHam` becomes `ALLIS`. |
+| Frame diff | `n/a` (state mismatch). |
+| Reproduction | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'; cargo test --test content_playthrough_real_data original_generated_save_reload_gap_diagnostic -- --ignored --nocapture --test-threads=1` |
+| Evidence and cause | `docs/notes/content-audit.md` section 4. `s_ai.sav` remains an opaque passthrough (`GameSession::build_save_data` reuses `AiSave::minimal` for fresh saves), `MainSave` character records lack positions/profile names, and reload recomputes positions from map starts/named points. |
+| Fix | Not fixed yet. Tracked with typed `s_ai.sav` generation/restore and save-field mapping under P7.4 (#51). |
+| Status | `open` |
+| Owner and dates | Owner P7.4, with P7.3. Opened 2026-12-17. Last update 2026-12-17. |
+
+## P7-BUG-002 - Door key lists are lost across generated-save reload
+
+| Field | Content |
+|---|---|
+| ID | `P7-BUG-002` |
+| Title | Door key lists are lost across generated-save reload |
+| Part and area | `P7.3` - gameplay and save |
+| Checkpoint and scenario | `original_generated_save_reload_gap_diagnostic`, `eriv` gift flow save/reload: door `dallis` keys. |
+| Severity | `major` (state mismatch, save data loss) |
+| Expected vs actual | Expected: `dallis` keys `["allis_key"]` after reload. Actual: `[]`. |
+| Frame diff | `n/a` (state mismatch). |
+| Reproduction | Same test command as `P7-BUG-001`. |
+| Evidence and cause | `docs/notes/content-audit.md` section 4. `DoorRecord` has no key list field in the current save adapter, so `Door.keys` is lost on save. |
+| Fix | Not fixed yet. Add door key persistence and round-trip test under P7.3/P7.4. |
+| Status | `open` |
+| Owner and dates | Owner P7.3, with P7.4. Opened 2026-12-17. Last update 2026-12-17. |
+
+## P7-BUG-003 - AI actor/controller state, `next_actor_id`, and character numeric IDs reset on generated-save reload
+
+| Field | Content |
+|---|---|
+| ID | `P7-BUG-003` |
+| Title | AI actor/controller state, `next_actor_id`, and character numeric IDs reset on generated-save reload |
+| Part and area | `P7.4` - AI and save |
+| Checkpoint and scenario | `original_generated_save_reload_gap_diagnostic`, `eriv` gift flow save/reload. |
+| Severity | `major` (state mismatch) |
+| Expected vs actual | Expected: live AI targets/controllers/animation state, `next_actor_id = 5`, and `ER_SPIDER_2 = CharacterId(4)` survive reload. Actual: actors reload idle, `next_actor_id = 4`, `ER_SPIDER_2 = CharacterId(3)`. |
+| Frame diff | `n/a` (state mismatch). |
+| Reproduction | Same test command as `P7-BUG-001`. |
+| Evidence and cause | `docs/notes/content-audit.md` section 4. Opaque `s_ai.sav` body and character IDs reassigned from spawn order after dead characters are omitted/collapsed. |
+| Fix | Not fixed yet. Typed `s_ai.sav` generation/restore and stable character ID restore under P7.4 (#51). |
+| Status | `open` |
+| Owner and dates | Owner P7.4. Opened 2026-12-17. Last update 2026-12-17. |
+
+## P7-BUG-004 - `current_script` and `player_model` presentation state reset on generated-save reload
+
+| Field | Content |
+|---|---|
+| ID | `P7-BUG-004` |
+| Title | `current_script` and `player_model` presentation state reset on generated-save reload |
+| Part and area | `P7.4` - script and presentation save |
+| Checkpoint and scenario | `original_generated_save_reload_gap_diagnostic`, `eriv` gift flow save/reload. |
+| Severity | `major` (state mismatch) |
+| Expected vs actual | Expected: `current_script = hcompass.s` and `player_model = PCstage1` after reload. Actual: `current_script = eriv.s` and `player_model = None`. |
+| Frame diff | `n/a` (state mismatch). |
+| Reproduction | Same test command as `P7-BUG-001`. |
+| Evidence and cause | `docs/notes/content-audit.md` section 4. `build_script_save` overwrites `current_script` with the active level script and presentation state is reset on load. |
+| Fix | Not fixed yet. Persist/restore script and presentation fields under P7.4 (#51). |
+| Status | `open` |
+| Owner and dates | Owner P7.4. Opened 2026-12-17. Last update 2026-12-17. |
+
+## P7-BUG-005 - Original install has documented missing optional assets (wavs, music, portraits, unused model)
+
+| Field | Content |
+|---|---|
+| ID | `P7-BUG-005` |
+| Title | Original install has documented missing optional assets (wavs, music, portraits, unused model) |
+| Part and area | `P7.3` - content audit |
+| Checkpoint and scenario | `original_asset_reference_audit` / `original_missing_asset_gap_diagnostic` across all 58 maps and 69 scripts. |
+| Severity | `quirk` (gaps exist in the original installation; loaders tolerate them) |
+| Expected vs actual | Expected: all referenced assets resolve. Actual: `wavs.dat` rows 2/718/766 (`ig_106.wav`, `m-f-ex1.wav`, `scaree.wav`); script music `rpg13.wav`, `rpg25.wav`, `rpg29.wav`, `rpg32.wav`; cinfo portraits `dwarevl.bin`, `gargosdmn.bin`, `gargoshmn.bin`, `vampire.bin`; script `blood.s` line 103 typo `lghtstrl.bin` (install has `LGHTSTLR.bin`); unused `dhex1: Bpoly.ob`. Required loader paths (terrain pages, 65 `.b16` containers/968 pages, 1,001 `.ob` placement refs, 328 `.ty7` profiles/3,796 parts, fonts, glyph pages, 378 `wsfx.dat` records, `intro.bik`) have zero missing/errors. |
+| Frame diff | `n/a` (asset audit). |
+| Reproduction | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'; cargo test --test content_playthrough_real_data original_asset_reference_audit original_missing_asset_gap_diagnostic -- --ignored --nocapture --test-threads=1` |
+| Evidence and cause | `docs/notes/content-audit.md` sections 2-4. Missing files are absent from the shipped install itself; typo in `blood.s`; unused model-list entry. |
+| Fix | n/a - documented original-data gaps. Keep loaders tolerant with clear warnings; no action for release gate. |
+| Status | `open` (documented quirk) |
+| Owner and dates | Owner P7.3. Opened 2026-12-17. Last update 2026-12-17. |
 
 ## Adding a bug
 
