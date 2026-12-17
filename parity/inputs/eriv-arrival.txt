@@ -15,6 +15,12 @@
 # --checkpoint-ticks 100. Advance the ferryman arrival dialogue with repeated
 # skip_speech inputs (about 20 advances, matching the original windowed run),
 # then let the session settle to tick 100 and capture the normal gameplay view.
+# Tick alignment note (2026-12-17 baseline): the original capture
+# (captures/original/map-eriv.png) is a static post-dialogue screen capture
+# with no simulation tick clock. Tick 100 is the aligned checkpoint
+# approximation. At tick 100 the replay reports dialogue closed
+# (speaking=false, menu_active=false, menu_exit=true). Repeated replay runs
+# wrote byte-identical frame_100.png and checkpoint_100.json.
 tick 1 skip_speech
 tick 2 skip_speech
 tick 3 skip_speech

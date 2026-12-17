@@ -54,6 +54,19 @@ Copy captures/text/main_menu.png (640x480 RGBA) to
 full parity result; use headless replay/menu capture once the P6.1 menu
 replay path lands.
 
+BASELINE 2026-12-17 (staged locally under captures/parity/main-menu):
+Original frame_0.png is the 640x480 client crop of
+captures/original/main-menu-windowed.png. Reimpl frame_0.png is the
+examples/text_demo.rs main_menu.png (640x480 RGBA). Gate result: FAIL,
+128,181 / 307,200 differing pixels = 41.7256% at tolerance 2, threshold 2%.
+Region breakdown: buttons column 47.6094%, left background 38.2839%, right
+background 41.2530%, copyright band 47.8802%, left medallion 52.1927%, right
+medallion 51.4635%. Text clusters: label glyphs differ in slant/stroke and
+color; copyright starts 16 px too far left. Open bugs P6-BUG-004 (menu
+text) and P6-BUG-005 (background/button art). P6-BUG-003 launcher/engine CLI
+acceptance was verified separately and is closed. Diff image:
+captures/parity/main-menu/diff/frame_0.png.
+
 META: meta.json must record 640x480 dimensions, profile "default", and
 parity_affecting []. Link P6-BUG-003 for the launcher/engine CLI gap.
 '''
@@ -76,7 +89,7 @@ seed = 0
 capture_tick = 100
 expected_frames = ["frame_100.png"]
 state_comparator = "none"
-capture_mode = "example"
+capture_mode = "replay"
 reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
 notes = '''
 ORIGINAL RECIPE (available locally, not tracked):
@@ -85,14 +98,27 @@ ferryman dialogue ended (docs/setup/windowed-soundless.md sections 8.4-8.5).
 Copy it to <parity-dir>/eriv-arrival/original/frame_100.png. It shows the
 gameplay HUD, active eriv world, player character, and right action panel.
 
-REIMPL INTERIM RECIPE:
-cargo run --example render_world -- 'E:\SteamLibrary\steamapps\common\Soulbringer' eriv captures/world/eriv.png
-Copy captures/world/eriv.png to <parity-dir>/eriv-arrival/reimpl/frame_100.png
-only for a diagnostic baseline. The preview is orthographic/top-down and is
-known to fail the gate at 97% (P6-BUG-001). The real replay capture uses the
-reimpl_command template (opensoulbringer replay --inputs ... --load save-1 ...)
-and is tracked by P6-BUG-002 until original captures and deterministic replay
-outputs are staged and verified.
+TICK ALIGNMENT: the original capture is a static post-dialogue screen
+capture with no simulation tick clock. Tick 100 is the aligned checkpoint
+approximation. At tick 100 the replay reports dialogue closed
+(speaking=false, menu_active=false, menu_exit=true).
+
+REIMPL RECIPE (staged 2026-12-17 under captures/parity/eriv-arrival):
+set SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer and run
+target\debug\opensoulbringer.exe replay --inputs parity/inputs/eriv-arrival.txt --load save-1 --checkpoint-dir <staging-dir> --frames-dir <staging-dir> --checkpoint-ticks 100 --parity --seed 0 --ticks 100
+Two independent runs wrote byte-identical frame_100.png and
+checkpoint_100.json. meta.json differs between staging dirs only in
+commands/replay.frames_dir path echoes (P6-BUG-007). Copy frame_100.png and
+checkpoint_100.json to reimpl/ and meta.json to the checkpoint root.
+
+BASELINE 2026-12-17: replay frame vs original frame: FAIL, 273,002 / 307,200
+differing pixels = 88.8678% at tolerance 2, threshold 2%. Region breakdown:
+world viewport 96.9510%, world center 98.7960%, HUD right panel 59.0705%,
+HUD bottom bar 75.3750%. The replay frame uses the same top-down world
+renderer as captures/world/eriv.png but adds HUD overlays. Open bugs:
+P6-BUG-001 (world/camera/sprites), P6-BUG-006 (HUD overlay). P6-BUG-002
+replay-capture gap is fixed (not yet verified: dialogue-ferryman original
+still pending). Diff image: captures/parity/eriv-arrival/diff/frame_100.png.
 '''
 replay_ticks = 100
 
@@ -112,7 +138,7 @@ seed = 0
 capture_tick = 0
 expected_frames = ["frame_0.png"]
 state_comparator = "none"
-capture_mode = "example"
+capture_mode = "replay"
 reimpl_command = "opensoulbringer replay --inputs {input_script} --map tpalace --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
 notes = '''
 ORIGINAL RECIPE (pending):
@@ -122,10 +148,14 @@ section 8) while in tpalace with the normal HUD, and save it as
 <parity-dir>/tpalace-preview/original/frame_0.png. Record the route, save slot,
 and install flavor in meta.json.
 
-REIMPL INTERIM RECIPE:
-cargo run --example render_world -- 'E:\SteamLibrary\steamapps\common\Soulbringer' tpalace captures/world/tpalace.png
-captures/world/tpalace.png exists as a Phase 4.1 diagnostic preview. It is not
-pixel parity and must not be treated as passing.
+REIMPL RECIPE (staged 2026-12-17 under captures/parity/tpalace-preview):
+set SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer and run
+target\debug\opensoulbringer.exe replay --inputs parity/inputs/tpalace-preview.txt --map tpalace --checkpoint-dir <staging-dir> --frames-dir <staging-dir> --checkpoint-ticks 0 --parity --seed 0 --ticks 0
+Copied frame_0.png and checkpoint_0.json to reimpl/ and meta.json to the
+checkpoint root. original/frame_0.png is intentionally missing (pending), so
+the checkpoint fails on the missing original capture until a real original
+frame exists. Do not fabricate an original. Diagnostic preview
+captures/world/tpalace.png remains a Phase 4.1 preview and is not used here.
 '''
 replay_ticks = 0
 
