@@ -45,6 +45,32 @@ install through the launcher or `--data-root`, and use to:
 | Controls guide | `docs/PLAY_GUIDE.md` | Launch, controls, screens, saves, cutscene, and known limitations are documented for a player. |
 | Preview build + smoke | `dist/`, `scripts/build_dist.ps1`, `docs/notes/playable-preview.md` | Clean-commit static-CRT zip built and smoke-tested with real data on a temp save dir; screenshots/evidence recorded; original install hashes unchanged. |
 
+## Investigated blockers (2026-12-18)
+
+Reproduced with the windowed build and replay diagnostics:
+
+- **Intro skip / PAUSED**: a single Escape/Space key skips `intro.bik`; an
+  extra Escape press after the skip opens the PAUSED screen and stops world
+  ticks (screenshot confirmed). Fix: input grace/debounce after `finish_intro`
+  so the skipping press cannot trigger Pause.
+- **Start on the boat, not the pier**: `spos.dat` `pP_START` is `(20102,4464)`
+  on the boat. `eriv.s` ends the ferry sequence at `pP_TALK` `(19025,4471)` on
+  the pier; the preview plays only `intro.bik` and skips that sequence.
+  Windowed play should start at `pP_TALK`; replay/headless stays at
+  `pP_START` for byte parity.
+- **Movement stuck on the boat**: `WorldMap::walkable` only accepts
+  `hcoll == 0`. On `eriv` the pier cells `(72..=78, 16..=17)` are special
+  cells (`has_spt=255`) with `spt.shape_type == 9` and `hcoll == 1`. Blocked
+  special cells on `eriv` are only shape 0 (3 cells, heights 361..576) and
+  shape 9 (12 cells, heights 0..256 = the pier ramp). `world-load.md` section
+  3.1 confirms special cells with `hcoll != 0` get AI surface category 9
+  (floor). Treating shape-9 special cells as walkable opens the continuous
+  path boat -> pier -> shore.
+- **Loaded original save position**: `character_position_and_facing` falls back
+  to `pP_START` for `P` when no live-state sidecar exists, so original
+  `save-1` also starts on the boat. Full typed save position decoding remains
+  P7.4 work (`P7-BUG-001/003/004`); the preview uses the pier start.
+
 ## Implement-first breadth (2026-12-18 direction)
 
 The owner clarified: implement missing playable functionality first, polish/parity
