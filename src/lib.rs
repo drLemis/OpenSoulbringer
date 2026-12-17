@@ -14,6 +14,7 @@ pub mod renderer;
 pub mod save;
 pub mod script;
 pub mod session;
+pub mod text;
 pub mod world;
 
 /// Package version reported by `--version`.
