@@ -184,6 +184,20 @@ impl CutscenePlayer {
         self.current_frame.as_ref()
     }
 
+    /// Return the current frame's tightly packed RGBA8 pixels for presentation.
+    pub fn current_frame_rgba(&self) -> Option<&[u8]> {
+        self.current_frame
+            .as_ref()
+            .map(|frame| frame.rgba8.as_slice())
+    }
+
+    /// Return the current frame index and RGBA8 pixels together.
+    pub fn current_frame_rgba_indexed(&self) -> Option<(u32, &[u8])> {
+        self.current_frame
+            .as_ref()
+            .map(|frame| (frame.index, frame.rgba8.as_slice()))
+    }
+
     /// Return all events recorded since construction.
     pub fn events(&self) -> &[CutsceneEvent] {
         &self.events
@@ -351,6 +365,64 @@ fn frame_rgba_len(metadata: &BinkMetadata) -> usize {
         .saturating_mul(4)
 }
 
+/// Convert one raw RGBA8 frame buffer into a [`VideoFrame`] and validate its
+/// length against the movie metadata.
+///
+/// This is exposed for tests and custom decoders; [`FfmpegVideoSource`] uses it
+/// for every frame read from FFmpeg stdout.
+pub fn rgba_frame_from_raw(
+    metadata: &BinkMetadata,
+    index: u32,
+    rgba8: Vec<u8>,
+) -> DataResult<VideoFrame> {
+    let expected = frame_rgba_len(metadata);
+    if rgba8.len() != expected {
+        return Err(DataError::new(
+            Path::new("<raw-rgba-frame>"),
+            format!(
+                "frame {index} has {} RGBA bytes, expected {expected}",
+                rgba8.len()
+            ),
+        ));
+    }
+    Ok(VideoFrame {
+        index,
+        timestamp_ms: timestamp_for(metadata, index),
+        rgba8,
+    })
+}
+
+/// Read one tightly packed raw RGBA frame from a stream.
+///
+/// Returns `Ok(None)` on clean EOF before any byte, and an `UnexpectedEof`
+/// error when a frame is truncated. Short reads are accumulated across multiple
+/// `Read::read` calls.
+pub fn read_rgba_frame<R: Read>(
+    reader: &mut R,
+    frame_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut rgba = vec![0u8; frame_bytes];
+    let mut filled = 0usize;
+    while filled < frame_bytes {
+        match reader.read(&mut rgba[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    if filled == 0 {
+        return Ok(None);
+    }
+    if filled < frame_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("got {filled} of {frame_bytes} RGBA bytes"),
+        ));
+    }
+    Ok(Some(rgba))
+}
+
 fn timestamp_for(metadata: &BinkMetadata, index: u32) -> u64 {
     if metadata.fps_num == 0 {
         return 0;
@@ -436,12 +508,23 @@ impl FfmpegVideoSource {
         if self.stdout.is_some() {
             return Ok(());
         }
+        if self.child.is_some() {
+            let (status, stderr) = self.finish_process();
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "ffmpeg video decoder is no longer available (status {}, stderr: {})",
+                    status_text(status),
+                    stderr_text_or_none(&stderr)
+                ),
+            ));
+        }
         let mut command = Command::new(&self.program);
         command
             .args(ffmpeg_video_args(&self.path))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|err| {
             DataError::new(
                 &self.path,
@@ -468,6 +551,56 @@ impl FfmpegVideoSource {
             let _ = child.wait();
         }
     }
+
+    fn kill_process_with_stderr(&mut self) -> String {
+        self.stdout = None;
+        let Some(mut child) = self.child.take() else {
+            return String::new();
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        }
+        text
+    }
+
+    /// Wait for the decoder process to exit and collect its status/stderr.
+    fn finish_process(&mut self) -> (Option<i32>, String) {
+        self.stdout = None;
+        let Some(mut child) = self.child.take() else {
+            return (None, String::new());
+        };
+        let status = child.wait().ok().and_then(|status| status.code());
+        let mut text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        }
+        (status, text)
+    }
+
+    /// Decode a specific frame by seeking (killing and restarting FFmpeg if
+    /// needed) and skipping earlier frames, then return that frame.
+    pub fn frame_at(&mut self, frame_index: u32) -> DataResult<VideoFrame> {
+        self.seek(frame_index)?;
+        match self.next_frame()? {
+            Some(frame) => Ok(frame),
+            None => Err(DataError::new(
+                &self.path,
+                format!("ffmpeg video ended before frame {frame_index}"),
+            )),
+        }
+    }
+
+    /// Return the number of frames expected from Bink metadata.
+    pub fn frame_count(&self) -> u32 {
+        self.metadata.frame_count
+    }
 }
 
 impl VideoSource for FfmpegVideoSource {
@@ -482,44 +615,64 @@ impl VideoSource for FfmpegVideoSource {
         self.ensure_started()?;
         let frame_bytes = frame_rgba_len(&self.metadata);
         let mut rgba = vec![0u8; frame_bytes];
-        let stdout = self
-            .stdout
-            .as_mut()
-            .ok_or_else(|| DataError::new(&self.path, "ffmpeg video stdout is not available"))?;
-        let mut filled = 0usize;
-        while filled < frame_bytes {
-            match stdout.read(&mut rgba[filled..]) {
-                Ok(0) => break,
-                Ok(count) => filled += count,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => {
-                    return Err(DataError::new(
-                        &self.path,
-                        format!("failed to read ffmpeg video frame: {err}"),
-                    ));
+        let (filled, read_error) = {
+            let stdout = self.stdout.as_mut().ok_or_else(|| {
+                DataError::new(&self.path, "ffmpeg video stdout is not available")
+            })?;
+            let mut filled = 0usize;
+            let mut read_error = None;
+            while filled < frame_bytes {
+                match stdout.read(&mut rgba[filled..]) {
+                    Ok(0) => break,
+                    Ok(count) => filled += count,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        read_error = Some(err);
+                        break;
+                    }
                 }
             }
-        }
-        if filled == 0 {
-            self.stop_process();
-            return Ok(None);
-        }
-        if filled < frame_bytes {
+            (filled, read_error)
+        };
+        if let Some(err) = read_error {
+            let stderr = self.kill_process_with_stderr();
             return Err(DataError::new(
                 &self.path,
                 format!(
-                    "truncated ffmpeg video frame {}: got {filled} of {frame_bytes} RGBA bytes",
-                    self.next_index
+                    "failed to read ffmpeg video frame {}: {err}{}",
+                    self.next_index,
+                    stderr_suffix(&stderr)
+                ),
+            ));
+        }
+        if filled == 0 {
+            let (status, stderr) = self.finish_process();
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "ffmpeg video decoder ended unexpectedly at frame {} of {} (status {}){}",
+                    self.next_index,
+                    self.metadata.frame_count,
+                    status_text(status),
+                    stderr_suffix(&stderr)
+                ),
+            ));
+        }
+        if filled < frame_bytes {
+            let stderr = self.kill_process_with_stderr();
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "truncated ffmpeg video frame {}: got {filled} of {frame_bytes} RGBA bytes{}",
+                    self.next_index,
+                    stderr_suffix(&stderr)
                 ),
             ));
         }
         let index = self.next_index;
+        let frame = rgba_frame_from_raw(&self.metadata, index, rgba)?;
         self.next_index = self.next_index.saturating_add(1);
-        Ok(Some(VideoFrame {
-            index,
-            timestamp_ms: timestamp_for(&self.metadata, index),
-            rgba8: rgba,
-        }))
+        Ok(Some(frame))
     }
 
     fn seek(&mut self, frame_index: u32) -> DataResult<()> {
@@ -555,6 +708,25 @@ impl Drop for FfmpegVideoSource {
     }
 }
 
+fn status_text(status: Option<i32>) -> String {
+    match status {
+        Some(code) => format!("exit code {code}"),
+        None => "unknown status".to_owned(),
+    }
+}
+
+fn stderr_text_or_none(stderr: &str) -> &str {
+    if stderr.is_empty() { "none" } else { stderr }
+}
+
+fn stderr_suffix(stderr: &str) -> String {
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    }
+}
+
 /// Optional FFmpeg subprocess audio source for a Bink movie audio track.
 pub struct FfmpegAudioSource {
     path: std::path::PathBuf,
@@ -586,7 +758,7 @@ impl FfmpegAudioSource {
             .args(ffmpeg_audio_args(path))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|err| {
             DataError::new(
                 path,
@@ -621,7 +793,8 @@ impl FfmpegAudioSource {
     }
 
     /// Read up to `max_frames` stereo frames as interleaved signed 16-bit
-    /// samples. Returns an empty vector at EOF.
+    /// samples. Returns an empty vector at EOF. A decoder exit error or a
+    /// failed read returns a clear `DataError` with FFmpeg stderr.
     pub fn read_samples(&mut self, max_frames: usize) -> DataResult<Vec<i16>> {
         let max_bytes = max_frames
             .saturating_mul(usize::from(self.channels))
@@ -629,29 +802,62 @@ impl FfmpegAudioSource {
         if max_bytes == 0 {
             return Ok(Vec::new());
         }
+        if self.child.is_none() {
+            return Ok(Vec::new());
+        }
         let mut bytes = vec![0u8; max_bytes];
-        let stdout = self
-            .stdout
-            .as_mut()
-            .ok_or_else(|| DataError::new(&self.path, "ffmpeg audio stdout is not available"))?;
-        let mut filled = 0usize;
-        while filled < max_bytes {
-            match stdout.read(&mut bytes[filled..]) {
-                Ok(0) => break,
-                Ok(count) => filled += count,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => {
+        let (filled, read_error) = {
+            let stdout = self.stdout.as_mut().ok_or_else(|| {
+                DataError::new(&self.path, "ffmpeg audio stdout is not available")
+            })?;
+            let mut filled = 0usize;
+            let mut read_error = None;
+            while filled < max_bytes {
+                match stdout.read(&mut bytes[filled..]) {
+                    Ok(0) => break,
+                    Ok(count) => filled += count,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        read_error = Some(err);
+                        break;
+                    }
+                }
+            }
+            (filled, read_error)
+        };
+        if let Some(err) = read_error {
+            let stderr = self.kill_process_with_stderr();
+            return Err(DataError::new(
+                &self.path,
+                format!(
+                    "failed to read ffmpeg audio PCM: {err}{}",
+                    stderr_suffix(&stderr)
+                ),
+            ));
+        }
+        if filled == 0 {
+            let (status, stderr) = self.finish_process();
+            if let Some(code) = status {
+                if code != 0 {
                     return Err(DataError::new(
                         &self.path,
-                        format!("failed to read ffmpeg audio PCM: {err}"),
+                        format!(
+                            "ffmpeg audio decoder exited with status {code}{}",
+                            stderr_suffix(&stderr)
+                        ),
                     ));
                 }
             }
+            return Ok(Vec::new());
         }
         if filled % 2 != 0 {
+            let stderr = self.kill_process_with_stderr();
             return Err(DataError::new(
                 &self.path,
-                format!("ffmpeg audio PCM returned an odd byte count ({filled})"),
+                format!(
+                    "ffmpeg audio PCM returned an odd byte count ({filled}){}",
+                    stderr_suffix(&stderr)
+                ),
             ));
         }
         let mut samples = Vec::with_capacity(filled / 2);
@@ -659,6 +865,37 @@ impl FfmpegAudioSource {
             samples.push(i16::from_le_bytes([pair[0], pair[1]]));
         }
         Ok(samples)
+    }
+
+    fn kill_process_with_stderr(&mut self) -> String {
+        self.stdout = None;
+        let Some(mut child) = self.child.take() else {
+            return String::new();
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        }
+        text
+    }
+
+    fn finish_process(&mut self) -> (Option<i32>, String) {
+        self.stdout = None;
+        let Some(mut child) = self.child.take() else {
+            return (None, String::new());
+        };
+        let status = child.wait().ok().and_then(|status| status.code());
+        let mut text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        }
+        (status, text)
     }
 }
 

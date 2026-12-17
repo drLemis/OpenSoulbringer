@@ -438,3 +438,90 @@ after session startup.
   integration above is the contract for that work.
 - World SFX ambient/emitter/random timers need a session-level area tracker.
 - Exact 3D pan/attenuation and EAX reverb need a future real backend.
+
+---
+
+## Phase 6 P6.5 Update — Real Backend and FFmpeg Decode
+
+Status: P6.5 audio backend and FFmpeg decode work complete in `src/audio/**`. The default engine, tests, and replay still use `NullSoundBackend`. Real audio is opt-in. The original game was not launched. See `docs/notes/audio-backend.md` for the full design, integration contract, and test recipe.
+
+### New and updated files
+
+| Path | Change |
+| --- | --- |
+| `src/audio/mixer.rs` | New pure 32 kHz stereo PCM16 mixer: linear resampling, `PcmClip`, 64 SFX slots, music stream, voice stream, loop wrap, linear fades, bus gains, pause, soft clip, `mix_into`. |
+| `src/audio/winmm.rs` | New real Windows `waveOut` backend with raw `#[link(name = "winmm")]` FFI, 4 x 20 ms buffer queue on a background thread, clean join on drop, clear device errors, asset clip loading, `SelectedSoundBackend` fallback wrapper. Non-Windows stub returns an unsupported error. |
+| `src/audio/events.rs` | `SoundBackend` gained default `reset`, `set_assets`, and `set_voice_language` methods. `NullSoundBackend` behavior is unchanged. |
+| `src/audio/engine.rs` | Added `AudioEngine::with_real_backend(config) -> AudioResult<AudioEngine<WinmmSoundBackend>>` and `AudioEngine::with_real_or_null_backend(config) -> AudioEngine<SelectedSoundBackend>`. Assets and voice language forward to the backend. Added `current_cutscene_rgba()`. |
+| `src/audio/cutscene.rs` | Completed FFmpeg video/audio decode error handling. Stderr capture, unexpected-exit errors, truncated-frame errors, `frame_at`, `rgba_frame_from_raw`, `read_rgba_frame`, `current_frame_rgba`, `current_frame_rgba_indexed`, `frame_count`. |
+| `tests/audio_backend.rs` | New synthetic mixer, fallback, trait lifecycle, and ignored manual device smoke tests. |
+| `tests/audio_ffmpeg.rs` | New raw-stream frame conversion, present-ready cutscene API, missing program, non-zero exit, and tiny synthetic Bink decode tests. |
+| `tests/audio_real_data.rs` | Added ignored real-data test for `intro.bik` frames, PNG samples, and audio decode. |
+
+### Opt-in API summary
+
+- Default: `AudioEngine::new(config)` returns `AudioEngine<NullSoundBackend>`.
+- Real only: `AudioEngine::with_real_backend(config)` returns `AudioResult<AudioEngine<WinmmSoundBackend>>`. Device open failure returns `AudioError` with the `MMRESULT` code and name.
+- Real with fallback: `AudioEngine::with_real_or_null_backend(config)` returns `AudioEngine<SelectedSoundBackend>`. Check `engine.backend().is_real()`, `engine.backend().fallback_error()`, and `engine.backend().null_events()`.
+- `SelectedSoundBackend::from_backend_result(result)` and `SelectedSoundBackend::fallback(error)` let tests build fallback state without touching a device.
+- `WinmmSoundBackend::{open, is_device_open, buffers_written, set_paused, close}` expose device state and diagnostics.
+- `Mixer`, `PcmClip`, `soft_clip_sample`, `normalize_to_i16`, `resample_to_output`, `OUTPUT_SAMPLE_RATE`, `OUTPUT_CHANNELS` are public and device-free.
+
+### Completed FFmpeg behavior
+
+- Video uses one long-lived child process: `ffmpeg -v error -nostdin -i <path> -map 0:v:0 -an -f rawvideo -pix_fmt rgba pipe:1`. Each frame is exactly `width * height * 4` bytes of RGBA8 (307,200 bytes for `intro.bik`). `next_frame` reads frames on demand. `seek` restarts and skips. `frame_at` returns one frame.
+- Missing executables report the program name and spawn error on first frame request. Non-zero decoder exits and truncated frames report exit code, frame index/count, and captured stderr instead of clean EOF.
+- Audio uses `ffmpeg -v error -nostdin -i <path> -map 0:a:0 -vn -f s16le -acodec pcm_s16le -ac 2 -ar 44100 pipe:1`. `read_samples` returns interleaved stereo `i16` PCM and reports non-zero exits with stderr.
+- `CutscenePlayer::current_frame_rgba` and `AudioEngine::current_cutscene_rgba` expose tightly packed RGBA8 pixels for window presentation.
+- FFmpeg child processes are killed and waited on drop or error.
+
+### P6.5 test results
+
+Commands and results:
+
+```text
+cargo test audio
+```
+
+Result: 9 mixer unit tests plus existing audio tests passed. Integration results: 36 in `tests/audio.rs`, 8 in `tests/audio_cutscene.rs`, 6 in `tests/audio_backend.rs` (1 ignored manual smoke), 5 in `tests/audio_ffmpeg.rs`, and 4 ignored in `tests/audio_real_data.rs`.
+
+```text
+$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
+cargo test --test audio_real_data -- --ignored --nocapture
+```
+
+Result: 4 passed, 0 failed. New test decoded frame 0, frame 1, frame 600, frame 601, and the full audio track. PNG samples saved and verified:
+
+- `captures/audio/intro_frame_0000.png` (320x240 RGBA, 23,024 bytes)
+- `captures/audio/intro_frame_0600.png` (320x240 RGBA, 57,550 bytes)
+
+Real audio decoded 4,343,040 frames at 44.1 kHz stereo (about 98.48 s). `captures/` is gitignored.
+
+```text
+cargo test --test audio_backend audio_winmm_real_device_manual_smoke -- --ignored --nocapture
+```
+
+Result: passed. The real `waveOut` device opened, the background thread queued 10 buffers, pause/resume and reset worked, and drop joined the thread and closed the device.
+
+```text
+cargo test --lib --tests
+```
+
+Result: all test targets passed with 0 failures. Lib unit tests: 174 passed, 2 ignored (includes 9 new mixer tests). Integration tests: `tests/audio.rs` 36 passed, `tests/audio_cutscene.rs` 8 passed, `tests/audio_backend.rs` 6 passed and 1 ignored manual smoke, `tests/audio_ffmpeg.rs` 5 passed, and `tests/audio_real_data.rs` 4 ignored by default. All other existing library and integration tests passed.
+
+### P6.5 remaining integration steps
+
+1. Wire `AudioRuntime` in `src/app/common.rs` to `AudioEngine<SelectedSoundBackend>` or `AudioEngine<WinmmSoundBackend>` with fallback logging. App edits were outside the P6.5 file scope.
+2. Present cutscene frames in the window layer with `current_cutscene_rgba`, handle any-input skip, and set `intro_played` on finish, skip, or error.
+3. Feed `FfmpegAudioSource` PCM into a cutscene audio path and sync it with the video timeline.
+4. Wire ambient and random `wsfx.dat` scheduling to session area and cell transitions.
+5. Add 3D pan/attenuation and EAX reverb if parity requires them.
+6. Run an app-level focus-loss mute smoke check with the real backend.
+
+### P6.5 verification summary
+
+- Default headless behavior stays on `NullSoundBackend`. No default test opens a `waveOut` device.
+- Device open failure is a typed error, not a panic. `SelectedSoundBackend` falls back to `NullSoundBackend` and keeps the error.
+- Mixing math is pure and covered without a device.
+- FFmpeg decodes real `intro.bik` frames and audio with clear errors for missing or failing FFmpeg.
+- Cutscene presentation API is present-ready. Window and app wiring remain for P6.1/P6.7 integration.

@@ -23,6 +23,7 @@ use super::events::{
 use super::flags::FlagsFile;
 use super::tables::WavTable;
 use super::wav::read_wav_header;
+use super::winmm::{SelectedSoundBackend, WinmmSoundBackend};
 
 /// Number of cached game SFX slots in the original engine.
 pub const SFX_SLOT_COUNT: usize = 64;
@@ -364,6 +365,29 @@ impl AudioEngine<NullSoundBackend> {
     pub fn new(config: AudioEngineConfig) -> Self {
         Self::with_backend(config, NullSoundBackend::new())
     }
+
+    /// Opt in to the real Windows `winmm` backend. Returns a clear error when
+    /// no output device or format is available; callers can fall back with
+    /// [`AudioEngine::with_real_or_null_backend`] or [`SelectedSoundBackend`].
+    pub fn with_real_backend(
+        config: AudioEngineConfig,
+    ) -> super::error::AudioResult<AudioEngine<WinmmSoundBackend>> {
+        let mut backend = WinmmSoundBackend::open()?;
+        backend.set_volumes(&config.volumes.sanitized());
+        Ok(AudioEngine::with_backend(config, backend))
+    }
+
+    /// Opt in to real audio with a clean [`NullSoundBackend`] fallback when
+    /// the device cannot be opened. The engine type is always
+    /// `AudioEngine<SelectedSoundBackend>`; inspect
+    /// `engine.backend().is_real()` and `engine.backend().fallback_error()`.
+    pub fn with_real_or_null_backend(
+        config: AudioEngineConfig,
+    ) -> AudioEngine<SelectedSoundBackend> {
+        let mut backend = SelectedSoundBackend::open();
+        backend.set_volumes(&config.volumes.sanitized());
+        AudioEngine::with_backend(config, backend)
+    }
 }
 
 impl<B: SoundBackend> AudioEngine<B> {
@@ -488,6 +512,7 @@ impl<B: SoundBackend> AudioEngine<B> {
     /// Configure the asset resolver used to check file presence and probe WAV
     /// durations.
     pub fn set_assets(&mut self, assets: AudioAssets) {
+        self.backend.set_assets(&assets);
         self.assets = Some(assets);
     }
 
@@ -498,7 +523,9 @@ impl<B: SoundBackend> AudioEngine<B> {
 
     /// Set the voice language directory name.
     pub fn set_voice_language(&mut self, language: impl Into<String>) {
-        self.voice_language = Some(language.into());
+        let language = language.into();
+        self.backend.set_voice_language(&language);
+        self.voice_language = Some(language);
     }
 
     /// Load `lang.dat` from the configured assets and select its language
@@ -508,6 +535,7 @@ impl<B: SoundBackend> AudioEngine<B> {
             return Ok(self.voice_language.clone());
         };
         let selector = assets.load_language()?;
+        self.backend.set_voice_language(&selector.language);
         self.voice_language = Some(selector.language.clone());
         Ok(Some(selector.language))
     }
@@ -1219,6 +1247,13 @@ impl<B: SoundBackend> AudioEngine<B> {
         self.cutscene
             .as_ref()
             .and_then(|player| player.current_frame())
+    }
+
+    /// Return the current cutscene frame's RGBA8 pixels for presentation, if a
+    /// frame is loaded.
+    pub fn current_cutscene_rgba(&self) -> Option<&[u8]> {
+        self.current_cutscene_frame()
+            .map(|frame| frame.rgba8.as_slice())
     }
 
     /// Return a read-only snapshot of all audio and cutscene state.

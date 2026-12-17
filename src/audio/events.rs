@@ -289,6 +289,18 @@ pub trait SoundBackend {
     fn voice_stop(&mut self, line_id: &str, reason: VoiceStopReason);
     /// Update global gain settings.
     fn set_volumes(&mut self, volumes: &AudioVolumes);
+    /// Stop all voices and reset playback state. Default is a no-op.
+    fn reset(&mut self) {}
+    /// Provide the asset resolver used to locate WAV files for real output.
+    /// Default is a no-op for recording/headless backends.
+    fn set_assets(&mut self, assets: &super::assets::AudioAssets) {
+        let _ = assets;
+    }
+    /// Select the voice language directory used to locate voice WAV files.
+    /// Default is a no-op.
+    fn set_voice_language(&mut self, language: &str) {
+        let _ = language;
+    }
 }
 
 /// Headless backend that records calls and produces no sound.
