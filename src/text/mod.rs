@@ -1,5 +1,83 @@
 //! Text and UI module.
 //!
 //! Phase 5.1 owns `.fnt` font parsing, glyph page decoding, text layout, the
-//! 640x480 UI layout rectangles, and rendering of menu/HUD/dialogue text
-//! through the Phase 3 renderer.
+//! 640 x 480 UI layout rectangles, the main-menu selection model, and
+//! rendering of menu/HUD/dialogue text and panels through the Phase 3 renderer.
+//!
+//! # Submodules
+//!
+//! - [`fnt`]: `.fnt` parser, kerning table, font lookup, [`FontSet`], [`FontRole`].
+//! - [`page`]: palette decoding, [`GlyphPages`], [`FontAtlas`], UV bias helpers.
+//! - [`layout`]: [`TextStyle`], wrapping/alignment, [`TextLayout`], [`GlyphQuad`],
+//!   and [`draw_layout`] / [`draw_text`] into a [`crate::renderer::Renderer`].
+//! - [`localize`]: [`Localizer`] and literal-fallback key resolution over
+//!   [`crate::data::lang`].
+//! - [`ui`]: [`UiLayout`] rectangles and [`MainMenuState`].
+//! - [`render`]: [`TextUiAssets`] loader and headless drawing of the main menu,
+//!   HUD, and dialogue mock frames.
+//!
+//! # Quick example
+//!
+//! ```no_run
+//! use opensoulbringer::renderer::{Color, Rect, RenderConfig, Renderer};
+//! use opensoulbringer::text::{
+//!     FontRole, FontSet, GlyphPages, FontAtlas, TextStyle, layout_text, draw_layout,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let data = std::path::Path::new("game/data");
+//! let fonts = FontSet::load_dir(data)?;
+//! let pages = GlyphPages::load(data)?;
+//! let mut renderer = Renderer::new(&RenderConfig::headless(640, 480))?;
+//! let atlas = FontAtlas::upload(&mut renderer, &pages)?;
+//! renderer.begin_frame()?;
+//! renderer.clear(Color::BLACK)?;
+//! let font = fonts.role(FontRole::MainMenu, 640).expect("magc loaded");
+//! let layout = layout_text(
+//!     font,
+//!     "New Game",
+//!     Rect::new(240.83, 75.94, 157.5, 45.94),
+//!     &TextStyle::centered(),
+//! );
+//! draw_layout(&mut renderer, &atlas, &layout)?;
+//! let frame = renderer.end_frame()?;
+//! # let _ = frame;
+//! # Ok(())
+//! # }
+//! ```
+
+pub mod fnt;
+pub mod layout;
+pub mod localize;
+pub mod page;
+pub mod render;
+pub mod ui;
+
+mod error;
+
+pub use error::TextError;
+
+pub use fnt::{
+    FNT_RECORD_BYTES, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FONT_MATERIAL_FIRST, FONT_MATERIAL_LAST,
+    Font, FontRecord, FontRole, FontSet, load_fnt, parse_fnt,
+};
+pub use layout::{
+    DEFAULT_FALLBACK_CODE, GlyphQuad, TextAlign, TextLayout, TextLine, TextMetrics, TextStyle,
+    draw_layout, draw_text, layout_text, measure_line, measure_text, measure_word,
+};
+pub use localize::{Localizer, localize, resolve_text};
+pub use page::{
+    FontAtlas, GlyphPage, GlyphPages, PAGE_FILE_BYTES, PAGE_HEIGHT, PAGE_PIXEL_COUNT, PAGE_WIDTH,
+    PALETTE_BYTES, Palette, QUAD_PIXEL_BIAS, UV_TEXEL_BIAS, material_page_file,
+    page_number_material, page_uv_biased, page_uv_unbiased, uv_from_inclusive_pixels,
+};
+pub use render::{
+    DialogueView, HUD_PAGES, HudView, MENU_TILE_CELLS, MENU_TILE_PAGES, TextUiAssets, UI_BOX_FILL,
+    UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED,
+    draw_dialogue_screen, draw_hud_screen, draw_main_menu_screen, draw_role_text,
+    render_dialogue_frame, render_hud_frame, render_main_menu_frame,
+};
+pub use ui::{
+    DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,
+    MainMenuState, UI_HEIGHT, UI_LAYOUT, UI_WIDTH, UiLayout,
+};
