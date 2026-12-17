@@ -11,6 +11,9 @@
 //!   pointer-capture state for QoL input options.
 //! - [`inventory_view`]: view-only inventory sorting/filtering and verified
 //!   item comparison tooltip data over snapshots.
+//! - [`terrain`]: Phase 6 P6.3 camera selection and `render3d` terrain view
+//!   resources for the windowed loop and replay frames, with fallback to the
+//!   orthographic world preview when terrain resources are unavailable.
 //!
 //! See `docs/notes/game-loop-implementation.md` and
 //! `docs/notes/qol-implementation.md`.
@@ -21,6 +24,7 @@ pub mod input;
 pub mod inventory_view;
 pub mod replay;
 pub mod replay_input;
+pub mod terrain;
 pub mod window;
 pub mod window_state;
 

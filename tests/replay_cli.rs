@@ -18,9 +18,20 @@ fn utf16le_bom(text: &str) -> Vec<u8> {
     bytes
 }
 
+fn write_synthetic_terrain_assets(fixture: &Fixture) {
+    let mut palette = vec![0u8; 768];
+    // Palette index 1 red, index 2 blue (6-bit components scaled by 4).
+    palette[3..6].copy_from_slice(&[63, 0, 0]);
+    palette[6..9].copy_from_slice(&[0, 0, 63]);
+    fixture.write("data/RPG.PAL", &palette);
+    fixture.write("data/tpage0.bin", &vec![1u8; 65_536]);
+    fixture.write("data/tpage1.bin", &vec![2u8; 65_536]);
+}
+
 fn synthetic_fixture() -> Fixture {
     let fixture = Fixture::new();
     fixture.write_text("config.toml", "schema_version = 1\n");
+    write_synthetic_terrain_assets(&fixture);
     fixture.write_text(
         "data/script/demo.s",
         r#"

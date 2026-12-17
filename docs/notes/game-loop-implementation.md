@@ -672,3 +672,168 @@ modified and the original game was not launched.
 Remaining gaps: ambient `wsfx.dat` scheduling, cutscene audio/video sync (Bink
 audio is not mixed), 3D pan/attenuation and EAX reverb, attached SFX forwarding,
 and synchronous FFmpeg decode on the UI thread.
+
+## P6.3 wave 1 app integration: render3d camera and terrain view
+
+Status: implemented, 2026-12-17. The in-game world view in both windowed play
+and headless replay/frame capture now uses the `src/render3d` oblique camera and
+terrain renderer instead of the orthographic top-down world preview. Main menu,
+intro cutscene, HUD/dialogue overlays, and the replay/save schemas are
+unchanged. No file under `src/render3d/**`, `src/text/**`, `src/renderer/**`,
+`src/config/**`, or `Cargo.toml` was modified, and no original game file was
+written or launched.
+
+### Files touched
+
+| Path | Change |
+|---|---|
+| `src/app/terrain.rs` | New `CameraPreference`/`CameraSource`/`CameraDecision`, pure `select_camera`/`camera_from_save_section`, and `TerrainView` (per-map mesh + `TextureCache`, upload via the app `Renderer`, draw, release) |
+| `src/app/cli.rs` | `--camera <save|default>` on `play` and `replay` (`PlayArgs.camera`, `ReplayArgs.camera`), help text, parse errors |
+| `src/app/common.rs` | `render_session_frame` accepts `Option<&TerrainView>`; draws terrain on black clear when present, else legacy world preview; overlays unchanged |
+| `src/app/replay.rs` | Builds terrain on map load, logs fallback, uploads old b16 pages only on fallback, releases terrain at exit |
+| `src/app/window.rs` | Holds `terrain: Option<TerrainView>`, refreshes/releases it on map/save/quickload/exit, draws terrain and keeps overlays/pause/menu unchanged; old preview marker only on fallback |
+| `src/app/mod.rs` | Exports `terrain` module |
+| `src/session/mod.rs` | Additive accessor `GameSession::loaded_camera_section()` for the baseline save `CAM` when its area matches the active map |
+| `tests/app_terrain.rs` | New default tests for camera selection, session CAM lookup, renderer-reuse pixel equality with `render_terrain`, palette/page failure, CLI flags, terrain/fallback frames |
+| `tests/replay_cli.rs` | Synthetic fixture now supplies `data/RPG.PAL`, `tpage0.bin`, and `tpage1.bin` so existing synthetic replay determinism tests exercise the terrain path |
+| `tests/replay_real_data.rs` | New ignored `save-1` terrain determinism and camera-difference test |
+
+### Integration design
+
+- `TerrainView::prepare` runs when a map loads (replay startup, New Game, Load
+  Game, quickload). It selects the camera, calls `build_terrain` at the
+  renderer output size (default 640x480; `--width`/`--height` honored), loads
+  `data/RPG.PAL` with `TextureCache`, and pre-uploads every referenced
+  `tpageNN.bin` page into the existing app `Renderer`. The mesh and uploaded
+  page handles live for the loaded map and are reused each present/tick; map
+  changes, quickloads, and exit call `release`.
+- Rendering order in one frame: `begin_frame` -> clear (black for terrain) ->
+  terrain world triangles -> existing HUD/dialogue/inventory/pause overlays ->
+  `end_frame`. The replay path uses the same `TerrainView::draw` through
+  `render_session_frame`. Menu and intro paths are untouched.
+- Fallback: if palette/page load or renderer upload fails, partial uploads are
+  released, a clear warning is logged
+  (`warning: render3d terrain unavailable for map '<map>': <reason>; falling
+  back to orthographic world preview`), and the old `WorldTilePages` /
+  `draw_world_snapshot` preview (with player marker in the window) is used.
+  Existing synthetic fixtures without `RPG.PAL` therefore keep working.
+- The terrain path intentionally omits the old gold/blue player marker; the
+  original player sprite/objects arrive with render3d wave 2.
+
+### Camera behavior
+
+- `--camera save|default` is optional on `play` and `replay`; invalid values
+  are CLI errors (exit 2). Absence means `Auto`: use a usable save `CAM` when a
+  save is loaded, otherwise the verified `default_camera(&world)` new-level
+  camera.
+- `loaded_camera_section()` returns the loaded/saved baseline `CAM` only when
+  the baseline save area matches the active map, so a `--load` followed by a
+  different `--map` does not reuse another area's camera. P6.1 treats `CAM` as
+  usable only when eye/target are finite and distinct; all-zero synthetic
+  saves fall back to default.
+- `--camera default` always uses `default_camera(&world)`. Explicit
+  `--camera save` with no usable `CAM` loads falls back to default and logs
+  `warning: --camera save requested but no usable save CAM section is loaded;
+  using default camera` (suppressed by `--quiet` in replay).
+- Roll comes from the save `CAM` tail through `Camera::from_camera_section`.
+  The selected camera is fixed for P6.1: script camera cut/pan/centre commands,
+  `cam.dat` presets, and player-follow movement are not wired yet. Player
+  movement changes simulation position but not the terrain camera; this is
+  documented P6.1 behavior, not an accidental omission.
+
+### Replay and test changes
+
+- Synthetic replay frames now render terrain using the synthetic palette/pages
+  and remain byte-identical across repeated runs. No exact pixel fixture is
+  asserted for those frames; `tests/app_terrain.rs` proves the app draw path is
+  pixel-identical to `render3d::render_terrain` for the same synthetic map and
+  camera, proves the terrain frame differs from the legacy fallback frame, and
+  checks fallback warning text, `--camera` parsing/warnings, and save/default
+  selection.
+- Windowed real-data smoke (`play --load save-1 --auto-quit-after-ticks 2
+  --save-dir <temp>`) exited 0 with no terrain fallback warning; the existing
+  ignored synthetic window smoke still passes through the fallback path.
+
+### Samples, commands, and measured diffs
+
+Sample commands (original data root, outputs under `captures/game_loop/`):
+
+```powershell
+$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
+
+cargo run --quiet --bin opensoulbringer -- replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --load save-1 --seed 0 --ticks 1 --checkpoint-ticks 1 `
+  --frames-dir captures\game_loop\eriv_terrain_save1 --quiet
+
+cargo run --quiet --bin opensoulbringer -- replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --load save-1 --seed 0 --ticks 1 --checkpoint-ticks 1 --camera default `
+  --frames-dir captures\game_loop\eriv_terrain_save1_default_camera --quiet
+
+cargo run --quiet --bin opensoulbringer -- replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --map eriv --seed 7 --ticks 1 --checkpoint-ticks 1 `
+  --frames-dir captures\game_loop\eriv_terrain_map_default --quiet
+```
+
+Produced samples (640x480 RGBA PNGs with HUD/dialogue overlay assets loaded):
+
+- `captures/game_loop/eriv_terrain_save1/frame_1.png` (save-1 `CAM` default
+  selection), plus `checkpoint_1.json` and `meta.json`.
+- `captures/game_loop/eriv_terrain_save1_default_camera/frame_1.png`
+  (`--load save-1 --camera default`), plus checkpoint/meta.
+- `captures/game_loop/eriv_terrain_map_default/frame_1.png` (`--map eriv`
+  default camera), plus checkpoint/meta.
+
+Honest `tools/frame_diff.py --tolerance 2` measurements against
+`captures/original/map-eriv.png` (307,200 pixels):
+
+| Frame | Differing pixels | Diff |
+|---|---:|---:|
+| Previous orthographic preview `captures/game_loop/eriv_replay/frame_1.png` | 273,002 | 88.8678% |
+| New terrain, `--load save-1`, save-1 `CAM` | 226,649 | 73.7790% |
+| New terrain, `--load save-1 --camera default` | 248,434 | 80.8704% |
+| New terrain, `--map eriv` default camera | 248,434 | 80.8704% |
+
+Cross-checks confirm the rendered scene visibly changed: old preview vs new
+`--map eriv` default terrain differs by 220,249 pixels (71.6956%), and old
+preview vs new save-1 terrain differs by 214,865 pixels (69.9430%). The save-1
+terrain frame has 196,444 non-black pixels; the default-camera frame has
+237,892. The remaining large diff is expected because wave 1 is terrain-only;
+the comparison frame includes `.ob` objects, `.ty7` sprites, snow, cursor, and
+HUD, and the save-1 camera looks at the jetty while the reference capture is the
+Allis-hut scene (see `docs/notes/render3d-implementation.md`). No 2% parity gate
+is passed.
+
+### Tests and results
+
+| Command | Result |
+|---|---|
+| `rustfmt --edition 2024` on touched Rust files | clean |
+| `cargo test --test app_terrain -- --test-threads=1` | 7 passed, 0 failed |
+| `cargo test --test app_cli --test app_settings --test app_audio_cutscene --test replay_cli -- --test-threads=1` | 2 + 8 + 7 (+1 ignored real-data) + 5 passed, 0 failed |
+| `SOULBRINGER_GAME_DIR=... cargo test --test replay_real_data -- --ignored --nocapture --test-threads=1` | 3 passed, 0 failed (60-tick `eriv` determinism, `save-1` load, new terrain `save-1` camera determinism) |
+| `cargo test --lib --tests -- --test-threads=1` | all enabled tests passed, 0 failed (original-data tests remain ignored) |
+| `cargo test --test app_window windowed_play_synthetic_map_auto_quits_and_saves_on_exit -- --ignored --test-threads=1` | 1 passed |
+| Manual real-data windowed smoke `play --load save-1 --width 320 --height 240 --auto-quit-after-ticks 2 --save-dir <temp>` | exit 0; `window: loaded save ...save-1`, saved on exit, no terrain fallback warning |
+
+### Remaining gaps
+
+- **Wave 2 rendering:** objects (`.ob`), character sprites (`.ty7`), wave-2
+  draw order/buckets, snow/effects, and original HUD/cursor composition are not
+  yet drawn over terrain, so the full-frame diff remains large.
+- **Camera controls:** script camera commands, `cam.dat` presets, smooth
+  camera transitions, and player-follow are not wired; P6.1 uses a fixed save
+  or default new-level pose per loaded map. The old right-drag pan only affects
+  the fallback preview.
+- **Save CAM on write:** save-on-exit preserves the loaded baseline `CAM` (or
+  the zero default for new games); live camera state is not written back yet.
+- **Map/resource lifecycle:** terrain resources are rebuilt on map load rather
+  than incrementally cached across reloads, and the renderer output size remains
+  the configured scene size; window surface resizes still affect presentation
+  only.
+- **UI parity and adapter gaps:** menu/HUD/dialogue pixel parity remains P6.1/
+  P6.3 wave 2, and the render3d adapter/terrain gaps listed in
+  `docs/notes/render3d-implementation.md` (special types 1..8, texture wrap,
+  exact lighting/shade) remain open.

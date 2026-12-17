@@ -18,6 +18,7 @@ use super::common::{
     AppContext, AppError, AppResult, load_ui_assets_for_language, render_session_frame,
 };
 use super::replay_input::{ReplayEvent, ReplayScript};
+use super::terrain::{CameraPreference, CameraSource, TerrainView};
 
 /// Canonical replay frame dimensions when `--width`/`--height` are absent.
 pub const DEFAULT_REPLAY_WIDTH: u32 = 640;
@@ -153,7 +154,18 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
     let mut renderer = Renderer::new(&render_config)
         .map_err(|error| AppError::runtime(format!("renderer initialization failed: {error}")))?;
 
-    let mut world_resources = upload_world_resources(&mut renderer, &session, args.quiet)?;
+    let mut terrain = prepare_terrain_view(
+        &mut renderer,
+        &ctx.game_root,
+        &session,
+        args.camera,
+        args.quiet,
+    );
+    let mut world_resources = if terrain.is_none() {
+        upload_world_resources(&mut renderer, &session, args.quiet)?
+    } else {
+        None
+    };
     let mut ui = match load_ui_assets_for_language(
         &mut renderer,
         &ctx.data_dir,
@@ -199,6 +211,7 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
                 let frame = render_session_frame(
                     &mut renderer,
                     &session,
+                    terrain.as_ref(),
                     world_resources.as_ref(),
                     ui.as_ref(),
                     None,
@@ -256,6 +269,9 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
     if let Some(assets) = ui.take() {
         assets.release(&mut renderer);
     }
+    if let Some(mut view) = terrain.take() {
+        view.release(&mut renderer);
+    }
     if let Some(mut resources) = world_resources.take() {
         resources.release(&mut renderer);
     }
@@ -274,6 +290,41 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// Build render3d terrain resources for the loaded map. Returns `None` with a
+/// clear warning when terrain resources cannot be prepared so the caller can
+/// fall back to the orthographic world preview.
+fn prepare_terrain_view(
+    renderer: &mut Renderer,
+    data_root: &Path,
+    session: &GameSession,
+    preference: CameraPreference,
+    quiet: bool,
+) -> Option<TerrainView> {
+    let world = session.map()?;
+    let save_camera = session.loaded_camera_section();
+    match TerrainView::prepare(renderer, data_root, world, save_camera.as_ref(), preference) {
+        Ok(view) => {
+            if preference == CameraPreference::Save && view.camera_source() != CameraSource::Save {
+                if !quiet {
+                    eprintln!(
+                        "warning: --camera save requested but no usable save CAM section is loaded; using default camera"
+                    );
+                }
+            }
+            Some(view)
+        }
+        Err(error) => {
+            if !quiet {
+                eprintln!(
+                    "warning: render3d terrain unavailable for map '{}': {error}; falling back to orthographic world preview",
+                    world.entry().level
+                );
+            }
+            None
+        }
+    }
 }
 
 fn upload_world_resources(

@@ -32,6 +32,8 @@ use crate::text::{
 };
 use crate::world::{WorldRenderResources, draw_world_snapshot};
 
+use super::terrain::TerrainView;
+
 /// Application error with the process exit code that should be reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppError {
@@ -692,26 +694,37 @@ pub fn draw_session_overlays_with_options(
     Ok(())
 }
 
-/// Render one headless frame of the current session (world + overlays).
+/// Render one headless frame of the current session (terrain or fallback world
+/// preview + overlays). When `terrain` is present the oblique `render3d`
+/// terrain view is drawn over a black clear; otherwise the legacy
+/// orthographic world preview is drawn.
 pub fn render_session_frame(
     renderer: &mut Renderer,
     session: &GameSession,
+    terrain: Option<&TerrainView>,
     world_resources: Option<&WorldRenderResources>,
     ui: Option<&TextUiAssets>,
     hovered_row: Option<usize>,
     number_choices: bool,
 ) -> AppResult<RgbaFrame> {
-    let snapshot = session
-        .map_snapshot()
-        .map_err(|error| AppError::runtime(format!("cannot snapshot active map: {error}")))?;
     renderer
         .begin_frame()
         .map_err(|error| AppError::runtime(format!("renderer begin_frame failed: {error}")))?;
-    renderer
-        .clear(Color::rgb(12, 14, 20))
-        .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
-    draw_world_snapshot(renderer, &snapshot, world_resources)
-        .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
+    if let Some(terrain) = terrain {
+        renderer
+            .clear(Color::BLACK)
+            .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+        terrain.draw(renderer).map_err(AppError::runtime)?;
+    } else {
+        let snapshot = session
+            .map_snapshot()
+            .map_err(|error| AppError::runtime(format!("cannot snapshot active map: {error}")))?;
+        renderer
+            .clear(Color::rgb(12, 14, 20))
+            .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+        draw_world_snapshot(renderer, &snapshot, world_resources)
+            .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
+    }
     draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
         .map_err(AppError::runtime)?;
     renderer

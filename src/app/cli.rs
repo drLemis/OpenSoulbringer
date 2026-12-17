@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::config::{BackendSetting, LanguageSetting, parse_set_argument};
 
 use super::replay;
+use super::terrain::CameraPreference;
 use super::window;
 
 /// Arguments for normal windowed play (`opensoulbringer [play] ...`).
@@ -28,6 +29,7 @@ pub struct PlayArgs {
     pub seed: Option<u64>,
     pub auto_quit_after_ticks: Option<u64>,
     pub skip_intro: bool,
+    pub camera: CameraPreference,
 }
 
 /// Arguments for deterministic headless replay (`opensoulbringer replay ...`).
@@ -55,6 +57,7 @@ pub struct ReplayArgs {
     pub save_on_exit: Option<PathBuf>,
     pub save: Option<PathBuf>,
     pub quiet: bool,
+    pub camera: CameraPreference,
 }
 
 enum Command {
@@ -107,6 +110,7 @@ Play options:
   --seed <N>             Deterministic simulation/AI/combat seed (default 0)
   --auto-quit-after-ticks <N>  Exit after N in-game simulation ticks (smoke tests)
   --skip-intro           Do not play data\intro.bik before the main menu
+  --camera <save|default>  Terrain camera (default: save CAM when loaded, else default)
   --parity               Reject non-default parity-affecting options
 
 Replay options:
@@ -123,6 +127,7 @@ Replay options:
   --inputs <FILE>        Line-based replay input script
   --save-on-exit <DIR> | --save <DIR>  Write save bundle on exit
   --width <N> --height <N>  Captured frame dimensions (default 640x480)
+  --camera <save|default>  Terrain camera (default: save CAM when loaded, else default)
   --save-dir <DIR>       Save directory override
   --parity               Reject non-default parity-affecting options
   --quiet                Suppress progress and warnings
@@ -266,6 +271,14 @@ fn parse_language(value: &str) -> Result<LanguageSetting, ParseError> {
     })
 }
 
+fn parse_camera_preference(value: &str) -> Result<CameraPreference, ParseError> {
+    CameraPreference::parse_name(value).ok_or_else(|| {
+        ParseError::usage(format!(
+            "invalid camera mode '{value}' (expected save or default)"
+        ))
+    })
+}
+
 fn parse_set(value: &str) -> Result<(String, String), ParseError> {
     parse_set_argument(value).map_err(|error| ParseError::usage(error.to_string()))
 }
@@ -348,6 +361,10 @@ fn parse_play(args: &[String]) -> Result<Command, ParseError> {
             "--auto-quit-after-ticks" => {
                 let value = take_value(args, &mut index, inline, flag)?;
                 parsed.auto_quit_after_ticks = Some(parse_u64(&value, flag)?);
+            }
+            "--camera" => {
+                let value = take_value(args, &mut index, inline, flag)?;
+                parsed.camera = parse_camera_preference(&value)?;
             }
             "--replay" => {
                 return parse_replay(&args[index + 1..]);
@@ -470,6 +487,10 @@ fn parse_replay(args: &[String]) -> Result<Command, ParseError> {
             "--save" => {
                 let value = take_value(args, &mut index, inline, flag)?;
                 parsed.save = Some(PathBuf::from(value));
+            }
+            "--camera" => {
+                let value = take_value(args, &mut index, inline, flag)?;
+                parsed.camera = parse_camera_preference(&value)?;
             }
             other => {
                 return Err(ParseError::usage(format!("unknown argument: {other}")));

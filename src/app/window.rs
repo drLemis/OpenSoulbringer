@@ -44,6 +44,7 @@ use super::inventory_view::{
     inventory_panel_rect, inventory_row_label, inventory_row_rect, inventory_tooltip_rect,
     item_tooltip_for_character,
 };
+use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
     window_state_path,
@@ -215,6 +216,7 @@ struct GameWindowApp {
     renderer: Option<Renderer>,
     presenter: Option<WindowPresenter>,
     ui: Option<TextUiAssets>,
+    terrain: Option<TerrainView>,
     world_resources: Option<WorldRenderResources>,
     accumulated: Duration,
     last_update: Instant,
@@ -300,6 +302,7 @@ impl GameWindowApp {
             renderer: None,
             presenter: None,
             ui: None,
+            terrain: None,
             world_resources: None,
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
@@ -572,9 +575,42 @@ impl GameWindowApp {
         {
             resources.release(renderer);
         }
+        if let (Some(renderer), Some(mut view)) = (self.renderer.as_mut(), self.terrain.take()) {
+            view.release(renderer);
+        }
         let Some(world) = self.session.map() else {
             return;
         };
+        let camera_preference = self.args.camera;
+        let data_root = self.ctx.game_root.clone();
+        let save_camera = self.session.loaded_camera_section();
+        if let Some(renderer) = self.renderer.as_mut() {
+            match TerrainView::prepare(
+                renderer,
+                &data_root,
+                world,
+                save_camera.as_ref(),
+                camera_preference,
+            ) {
+                Ok(view) => {
+                    if camera_preference == CameraPreference::Save
+                        && view.camera_source() != CameraSource::Save
+                    {
+                        eprintln!(
+                            "warning: --camera save requested but no usable save CAM section is loaded; using default camera"
+                        );
+                    }
+                    self.terrain = Some(view);
+                    return;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "warning: render3d terrain unavailable for map '{}': {error}; falling back to orthographic world preview",
+                        world.entry().level
+                    );
+                }
+            }
+        }
         let pages = match WorldTilePages::load_for_world(world) {
             Ok(pages) => pages,
             Err(error) => {
@@ -1059,7 +1095,11 @@ impl GameWindowApp {
             return;
         }
         let clear = if self.in_game {
-            Color::rgb(12, 14, 20)
+            if self.terrain.is_some() {
+                Color::BLACK
+            } else {
+                Color::rgb(12, 14, 20)
+            }
         } else {
             Color::rgb(8, 8, 12)
         };
@@ -1102,6 +1142,7 @@ impl GameWindowApp {
                 renderer,
                 self.ui.as_ref(),
                 &self.session,
+                self.terrain.as_ref(),
                 self.world_resources.as_ref(),
                 &options,
             )
@@ -1378,6 +1419,9 @@ impl ApplicationHandler for GameWindowApp {
         if let Some(renderer) = self.renderer.as_mut() {
             if let Some(assets) = self.ui.take() {
                 assets.release(renderer);
+            }
+            if let Some(mut view) = self.terrain.take() {
+                view.release(renderer);
             }
             if let Some(mut resources) = self.world_resources.take() {
                 resources.release(renderer);
@@ -1745,39 +1789,45 @@ fn draw_game_frame(
     renderer: &mut Renderer,
     ui: Option<&TextUiAssets>,
     session: &GameSession,
+    terrain: Option<&TerrainView>,
     world_resources: Option<&WorldRenderResources>,
     options: &GameFrameOptions<'_>,
 ) -> Result<(), String> {
-    let snapshot = session
-        .map_snapshot()
-        .map_err(|error| format!("cannot snapshot active map: {error}"))?;
-    let (frame_width, frame_height) = renderer.output_size();
-    let player = session.entities().find_character_by_name("P");
-    let focus = player.map(|character| {
-        (
-            f32::from(character.position.x),
-            f32::from(character.position.y),
-        )
-    });
-    let mut view = compute_camera_view(&snapshot, frame_width as f32, frame_height as f32, focus);
-    view.origin_x += options.camera_pan.0;
-    view.origin_y += options.camera_pan.1;
-    draw_world_snapshot_view(renderer, &snapshot, world_resources, view)
-        .map_err(|error| error.to_string())?;
-    if let Some((fx, fy)) = focus {
-        let (sx, sy) = view.world_to_frame(fx, fy);
-        renderer
-            .draw_screen_rect(
-                Rect::new(sx - 4.0, sy - 4.0, 8.0, 8.0),
-                Color::rgba(255, 238, 176, 255),
+    if let Some(terrain) = terrain {
+        terrain.draw(renderer)?;
+    } else {
+        let snapshot = session
+            .map_snapshot()
+            .map_err(|error| format!("cannot snapshot active map: {error}"))?;
+        let (frame_width, frame_height) = renderer.output_size();
+        let player = session.entities().find_character_by_name("P");
+        let focus = player.map(|character| {
+            (
+                f32::from(character.position.x),
+                f32::from(character.position.y),
             )
+        });
+        let mut view =
+            compute_camera_view(&snapshot, frame_width as f32, frame_height as f32, focus);
+        view.origin_x += options.camera_pan.0;
+        view.origin_y += options.camera_pan.1;
+        draw_world_snapshot_view(renderer, &snapshot, world_resources, view)
             .map_err(|error| error.to_string())?;
-        renderer
-            .draw_screen_rect(
-                Rect::new(sx - 1.5, sy - 1.5, 3.0, 3.0),
-                Color::rgb(30, 60, 200),
-            )
-            .map_err(|error| error.to_string())?;
+        if let Some((fx, fy)) = focus {
+            let (sx, sy) = view.world_to_frame(fx, fy);
+            renderer
+                .draw_screen_rect(
+                    Rect::new(sx - 4.0, sy - 4.0, 8.0, 8.0),
+                    Color::rgba(255, 238, 176, 255),
+                )
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(
+                    Rect::new(sx - 1.5, sy - 1.5, 3.0, 3.0),
+                    Color::rgb(30, 60, 200),
+                )
+                .map_err(|error| error.to_string())?;
+        }
     }
     if ui.is_some() {
         draw_session_overlays_with_options(

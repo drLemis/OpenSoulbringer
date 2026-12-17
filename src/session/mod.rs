@@ -519,6 +519,19 @@ impl GameSession {
         self.last_save_dir.as_deref()
     }
 
+    /// `CAM` section from the loaded/saved baseline when it belongs to the
+    /// active map. Returns `None` when no baseline save exists, no map is
+    /// loaded, or the active map differs from the baseline save's area.
+    pub fn loaded_camera_section(&self) -> Option<crate::save::CameraSection> {
+        let save = self.baseline_save.as_ref()?;
+        let world = self.world.as_ref()?;
+        let area = save.main.header.area.as_str();
+        if !area.is_empty() && !world.entry().level.eq_ignore_ascii_case(area) {
+            return None;
+        }
+        Some(save.main.camera.clone())
+    }
+
     /// Combined read-only snapshot.
     pub fn game_snapshot(&self) -> GameSnapshot {
         snapshot::build_game_snapshot(self)
