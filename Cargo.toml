@@ -16,6 +16,20 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 png = "0.18.1"
 # Safe vertex byte conversion for GPU buffers.
 bytemuck = { version = "1.25.2", features = ["derive"] }
+# Shared settings file (TOML) and launch/capture metadata (JSON).
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+# Config snapshot hashing.
+sha2 = "0.10"
+# Optional launcher GUI (`--features launcher`). The glow backend avoids a
+# second wgpu version. Both dependencies stay optional so default builds stay lean.
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts"] }
+rfd = { version = "0.18", optional = true, default-features = false }
+
+[features]
+default = []
+launcher = ["dep:eframe", "dep:rfd"]
 
 [profile.dev]
 # Fast local rebuilds. See docs/notes/build-speed.md for measurements and
