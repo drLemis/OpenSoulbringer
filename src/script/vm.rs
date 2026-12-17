@@ -52,6 +52,52 @@ pub struct VmStats {
     pub max_call_depth_seen: usize,
 }
 
+/// Result of resuming a resumable script cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// The block body reached its end.
+    Completed,
+    /// A host action requested a yield. The cursor can be resumed later.
+    Yielded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CursorFrame {
+    Seq {
+        statements: Vec<Statement>,
+        index: usize,
+        call_frame: bool,
+    },
+    WhileLoop {
+        condition: Expr,
+        body: Vec<Statement>,
+        line: usize,
+        iterations: usize,
+    },
+}
+
+/// Resumable execution cursor for one block body.
+///
+/// The synchronous `execute_block` / `run_vig` APIs remain unchanged. Session
+/// integration uses this cursor to suspend a script when dialogue or a timed
+/// wait returns a blocking command outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptCursor {
+    frames: Vec<CursorFrame>,
+}
+
+impl ScriptCursor {
+    /// True when the block body has finished or was aborted.
+    pub fn is_finished(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+enum ResumableCommand {
+    Continue,
+    Call { body: Vec<Statement> },
+}
+
 /// The Phase 2 script VM.
 ///
 /// The VM owns script variables (case-insensitive names, integer values), loaded
@@ -153,6 +199,16 @@ impl ScriptVM {
         &self.variables
     }
 
+    /// Remove every VM-owned variable without clearing registered VIG blocks.
+    pub fn clear_variables(&mut self) {
+        self.variables.clear();
+    }
+
+    /// Remove one VM-owned variable by case-insensitive name.
+    pub fn remove_variable(&mut self, name: &str) {
+        self.variables.remove(&name.to_ascii_lowercase());
+    }
+
     /// Register all `VIG` blocks from a script for `RunS` / `TryToRunS`.
     ///
     /// Duplicate VIG names overwrite earlier registrations (last loaded wins).
@@ -199,6 +255,334 @@ impl ScriptVM {
         host: &mut H,
     ) -> Result<(), VmError> {
         self.exec_statements(&block.body, host)
+    }
+
+    /// Create a resumable cursor for a block body.
+    pub fn start_block(&self, block: &Block) -> ScriptCursor {
+        self.start_body(&block.body)
+    }
+
+    /// Create a resumable cursor for a raw statement list.
+    pub fn start_body(&self, body: &[Statement]) -> ScriptCursor {
+        ScriptCursor {
+            frames: vec![CursorFrame::Seq {
+                statements: body.to_vec(),
+                index: 0,
+                call_frame: false,
+            }],
+        }
+    }
+
+    /// Release call-depth accounting held by an aborted cursor.
+    pub fn abort_cursor(&mut self, cursor: &mut ScriptCursor) {
+        for frame in cursor.frames.drain(..) {
+            if matches!(
+                frame,
+                CursorFrame::Seq {
+                    call_frame: true,
+                    ..
+                }
+            ) {
+                self.call_depth = self.call_depth.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Resume a resumable block body until it completes, errors, or a host
+    /// action requests a yield.
+    pub fn resume<H: ScriptHost + ?Sized>(
+        &mut self,
+        cursor: &mut ScriptCursor,
+        host: &mut H,
+    ) -> Result<StepOutcome, VmError> {
+        loop {
+            let Some(top) = cursor.frames.len().checked_sub(1) else {
+                return Ok(StepOutcome::Completed);
+            };
+            let is_while = matches!(cursor.frames[top], CursorFrame::WhileLoop { .. });
+            if is_while {
+                let (condition, line) = match &cursor.frames[top] {
+                    CursorFrame::WhileLoop {
+                        condition, line, ..
+                    } => (condition.clone(), *line),
+                    CursorFrame::Seq { .. } => unreachable!(),
+                };
+                self.tick_step(line)?;
+                let max = self.options.max_loop_iterations;
+                let iterations = match &cursor.frames[top] {
+                    CursorFrame::WhileLoop { iterations, .. } => *iterations,
+                    CursorFrame::Seq { .. } => unreachable!(),
+                };
+                if iterations >= max {
+                    self.stats.loops_truncated += 1;
+                    cursor.frames.pop();
+                    continue;
+                }
+                if !self.eval_expr(&condition, host, line)? {
+                    cursor.frames.pop();
+                    continue;
+                }
+                let body = match &mut cursor.frames[top] {
+                    CursorFrame::WhileLoop {
+                        iterations, body, ..
+                    } => {
+                        *iterations += 1;
+                        body.clone()
+                    }
+                    CursorFrame::Seq { .. } => unreachable!(),
+                };
+                cursor.frames.push(CursorFrame::Seq {
+                    statements: body,
+                    index: 0,
+                    call_frame: false,
+                });
+                continue;
+            }
+
+            let next = match &mut cursor.frames[top] {
+                CursorFrame::Seq {
+                    statements, index, ..
+                } => {
+                    if *index >= statements.len() {
+                        None
+                    } else {
+                        let statement = statements[*index].clone();
+                        *index += 1;
+                        Some(statement)
+                    }
+                }
+                CursorFrame::WhileLoop { .. } => unreachable!(),
+            };
+            let Some(statement) = next else {
+                let was_call = matches!(
+                    &cursor.frames[top],
+                    CursorFrame::Seq {
+                        call_frame: true,
+                        ..
+                    }
+                );
+                cursor.frames.pop();
+                if was_call {
+                    self.call_depth = self.call_depth.saturating_sub(1);
+                }
+                continue;
+            };
+
+            let line = Self::statement_line(&statement);
+            self.tick_step(line)?;
+            match statement {
+                Statement::Command(command) => {
+                    match self.dispatch_command(&command, host).map_err(|mut err| {
+                        if err.line == 0 {
+                            err.line = command.line;
+                        }
+                        if err.command.is_none() {
+                            err.command = Some(command.name.clone());
+                        }
+                        err
+                    })? {
+                        ResumableCommand::Continue => {
+                            if host.take_yield_request() {
+                                return Ok(StepOutcome::Yielded);
+                            }
+                        }
+                        ResumableCommand::Call { body } => {
+                            self.call_depth += 1;
+                            self.stats.max_call_depth_seen =
+                                self.stats.max_call_depth_seen.max(self.call_depth);
+                            cursor.frames.push(CursorFrame::Seq {
+                                statements: body,
+                                index: 0,
+                                call_frame: true,
+                            });
+                        }
+                    }
+                }
+                Statement::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    line,
+                } => {
+                    if self.eval_expr(&condition, host, line)? {
+                        cursor.frames.push(CursorFrame::Seq {
+                            statements: then_branch,
+                            index: 0,
+                            call_frame: false,
+                        });
+                    } else if let Some(else_branch) = else_branch {
+                        cursor.frames.push(CursorFrame::Seq {
+                            statements: else_branch,
+                            index: 0,
+                            call_frame: false,
+                        });
+                    }
+                }
+                Statement::While {
+                    condition,
+                    body,
+                    line,
+                } => {
+                    cursor.frames.push(CursorFrame::WhileLoop {
+                        condition,
+                        body,
+                        line,
+                        iterations: 0,
+                    });
+                }
+                Statement::Switch {
+                    expression,
+                    cases,
+                    default,
+                    line,
+                } => {
+                    let value = self.eval_switch(&expression, host, line)?;
+                    if let Some(case) = cases.into_iter().find(|case| case.label == value) {
+                        cursor.frames.push(CursorFrame::Seq {
+                            statements: case.body,
+                            index: 0,
+                            call_frame: false,
+                        });
+                    } else if let Some(default) = default {
+                        cursor.frames.push(CursorFrame::Seq {
+                            statements: default.body,
+                            index: 0,
+                            call_frame: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_command<H: ScriptHost + ?Sized>(
+        &mut self,
+        command: &Command,
+        host: &mut H,
+    ) -> Result<ResumableCommand, VmError> {
+        self.stats.commands_executed += 1;
+        let args = values(&command.args);
+        let line = command.line;
+        let name = command.name.as_str();
+        self.executed_commands.insert(name.to_owned());
+
+        match name {
+            "set" => {
+                expect_argc(command, 2)?;
+                let target = expect_word(command, &args, 0)?;
+                let value = expect_int(command, &args, 1)?;
+                self.set_variable(&target, value);
+                Ok(ResumableCommand::Continue)
+            }
+            "add" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(arg_count_error(command, "1 or 2", args.len()));
+                }
+                let target = expect_word(command, &args, 0)?;
+                let value = if args.len() == 2 {
+                    expect_int(command, &args, 1)?
+                } else {
+                    0
+                };
+                let key = target.to_ascii_lowercase();
+                if !self.variables.contains_key(&key) {
+                    self.set_variable(&target, value);
+                }
+                Ok(ResumableCommand::Continue)
+            }
+            "addto" => {
+                expect_argc(command, 2)?;
+                let target = expect_word(command, &args, 0)?;
+                let delta = expect_int(command, &args, 1)?;
+                let current = self.variable(&target);
+                self.set_variable(&target, current + delta);
+                Ok(ResumableCommand::Continue)
+            }
+            "remove" => {
+                expect_argc(command, 1)?;
+                let target = expect_word(command, &args, 0)?;
+                self.variables.remove(&target.to_ascii_lowercase());
+                Ok(ResumableCommand::Continue)
+            }
+            "removemany" => {
+                expect_argc(command, 1)?;
+                let prefix = expect_word(command, &args, 0)?.to_ascii_lowercase();
+                self.variables.retain(|name, _| !name.starts_with(&prefix));
+                Ok(ResumableCommand::Continue)
+            }
+            "clearflags" => {
+                expect_argc(command, 0)?;
+                self.variables.clear();
+                Ok(ResumableCommand::Continue)
+            }
+            "runs" | "trytoruns" => {
+                expect_argc(command, 1)?;
+                let target = expect_word(command, &args, 0)?;
+                let target_key = target.to_ascii_lowercase();
+                if self.options.max_call_depth == 0 || !self.vignettes.contains_key(&target_key) {
+                    host.action(name, &args)?;
+                    return Ok(ResumableCommand::Continue);
+                }
+                let vignette = self
+                    .vignettes
+                    .get(&target_key)
+                    .cloned()
+                    .expect("presence checked above");
+                if name == "trytoruns" && !self.eval_expr(&vignette.condition, host, line)? {
+                    return Ok(ResumableCommand::Continue);
+                }
+                if self.call_depth >= self.options.max_call_depth {
+                    return Err(VmError::new(
+                        line,
+                        Some(name),
+                        format!(
+                            "script call depth limit {} reached",
+                            self.options.max_call_depth
+                        ),
+                    ));
+                }
+                Ok(ResumableCommand::Call {
+                    body: vignette.body,
+                })
+            }
+            "runsetup" => {
+                expect_argc(command, 0)?;
+                if self.options.max_call_depth == 0 || self.setup.is_none() {
+                    host.action(name, &args)?;
+                    return Ok(ResumableCommand::Continue);
+                }
+                if self.call_depth >= self.options.max_call_depth {
+                    return Err(VmError::new(
+                        line,
+                        Some(name),
+                        format!(
+                            "script call depth limit {} reached",
+                            self.options.max_call_depth
+                        ),
+                    ));
+                }
+                let body = self.setup.clone().expect("presence checked above");
+                Ok(ResumableCommand::Call { body })
+            }
+            "rem" => Ok(ResumableCommand::Continue),
+            _ if commands::is_builtin_command(name) || commands::is_action_command(name) => {
+                host.action(name, &args).map_err(|mut err| {
+                    if err.line == 0 {
+                        err.line = line;
+                    }
+                    if err.command.is_none() {
+                        err.command = Some(name.to_owned());
+                    }
+                    err
+                })?;
+                Ok(ResumableCommand::Continue)
+            }
+            _ => Err(VmError::new(
+                line,
+                Some(name),
+                "unknown command (not in the Phase 2.2 dispatch map)",
+            )),
+        }
     }
 
     /// Execute a registered VIG body by case-insensitive name.
@@ -535,12 +919,13 @@ impl ScriptVM {
                     // Bare flag/variable atoms test entry presence in the original VM.
                     Ok(true)
                 } else {
-                    host.predicate(atom).map_err(|mut err| {
-                        if err.line == 0 {
-                            err.line = line;
-                        }
-                        err
-                    })
+                    host.predicate_with_variables(atom, &self.variables)
+                        .map_err(|mut err| {
+                            if err.line == 0 {
+                                err.line = line;
+                            }
+                            err
+                        })
                 }
             }
         }

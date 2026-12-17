@@ -57,8 +57,25 @@ pub trait ScriptHost {
     /// Evaluate one condition atom, for example `ISDEAD-P` or `ONESEC`.
     fn predicate(&mut self, atom: &str) -> Result<bool, VmError>;
 
+    /// Evaluate one condition atom with read-only access to the VM's variable
+    /// table (the `CFlags` table). Hosts that do not need variables can leave
+    /// the default implementation, which forwards to [`Self::predicate`].
+    fn predicate_with_variables(
+        &mut self,
+        atom: &str,
+        _variables: &HashMap<String, i64>,
+    ) -> Result<bool, VmError> {
+        self.predicate(atom)
+    }
+
     /// Execute one game-facing or script-level command.
     fn action(&mut self, command: &str, args: &[Value]) -> Result<(), VmError>;
+
+    /// Return true when the most recent action requested a yield from a
+    /// resumable VM run. The default host never yields.
+    fn take_yield_request(&mut self) -> bool {
+        false
+    }
 
     /// Last dialogue choice index used by `SWITCH Choice`.
     fn last_choice(&self) -> i64 {

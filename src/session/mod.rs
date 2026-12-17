@@ -1,78 +1,54 @@
-//! Game session state (Phase 4.1).
+//! Game session integration (Phase 4).
 //!
-//! `GameSession` owns the loaded `maps.dat` table, the parsed `nwobj.dat`, the
-//! active [`WorldMap`], a deterministic tick counter, and a deterministic
-//! random number generator. Rendering consumes [`WorldSnapshot`] values; the
-//! renderer never reads map files.
+//! [`GameSession`] binds world/map loading, the entity store, item database,
+//! inventory/equipment/shops, dialogue state, a script VM with a session-owned
+//! [`ScriptHost`](crate::script::ScriptHost), deterministic ticks/RNG, events,
+//! and save/load into one headless session object.
+//!
+//! See `docs/notes/session-implementation.md` for the ownership diagram,
+//! supported command/predicate table, loop rules, and save mapping.
 
+mod config;
+mod error;
+mod events;
+mod host;
+mod persistence;
+mod snapshot;
+mod state;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
-use crate::world::{MapsTable, WorldError, WorldMap, WorldSnapshot};
+use crate::dialogue::{
+    Dialogue, ProfileRegistry, TextDictionary, VoicePartMap, load_stage1_dictionary,
+};
+use crate::entity::{
+    CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
+};
+use crate::inventory::{CharacterInventory, ItemDatabase, ItemId, ItemPool, Shop};
+use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
+use crate::script::parser::{
+    Block, BlockKind, Expr, Script, Statement, parse_script_file, parse_script_named,
+};
+use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptions};
+use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 
-/// Configuration for [`GameSession::new`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionConfig {
-    /// Root folder that contains `data/` and `levels/`.
-    pub data_root: PathBuf,
-    /// Deterministic simulation/RNG seed.
-    pub seed: u64,
-}
+pub use config::{ScriptToggles, SessionConfig};
+pub use error::{ScriptParseIssue, SessionError};
+pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
+pub use snapshot::{
+    CharacterInventorySnapshot, EquipmentSnapshot, GameSnapshot, MapSummary, PendingWaitSnapshot,
+    SaveInfo, ScriptStateSnapshot, SessionCharacterRef, SessionInventorySnapshot, SessionObjectRef,
+    ShopSnapshot, SlotMetadataSnapshot,
+};
+pub use state::LoadedScript;
 
-impl SessionConfig {
-    /// Config with seed `0`.
-    pub fn new(data_root: impl Into<PathBuf>) -> Self {
-        Self {
-            data_root: data_root.into(),
-            seed: 0,
-        }
-    }
-
-    /// Return a copy with a different seed.
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = seed;
-        self
-    }
-}
-
-/// Errors returned by [`GameSession`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionError {
-    /// Reading a session-level file failed.
-    Io { path: PathBuf, message: String },
-    /// `data/maps.dat` is missing or invalid.
-    MapsTable(WorldError),
-    /// `data/nwobj.dat` is missing or invalid.
-    NwObj { path: PathBuf, message: String },
-    /// Loading the requested map failed (unknown map, missing/bad map file,
-    /// malformed record, invalid reference, and similar errors).
-    Map(WorldError),
-    /// No map has been loaded yet.
-    NoMapLoaded,
-}
-
-impl fmt::Display for SessionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
-            Self::MapsTable(err) => write!(f, "maps table error: {err}"),
-            Self::NwObj { path, message } => {
-                write!(f, "{}: nwobj error: {message}", path.display())
-            }
-            Self::Map(err) => write!(f, "map load error: {err}"),
-            Self::NoMapLoaded => write!(f, "no map is loaded"),
-        }
-    }
-}
-
-impl std::error::Error for SessionError {}
-
-impl From<WorldError> for SessionError {
-    fn from(err: WorldError) -> Self {
-        Self::Map(err)
-    }
-}
+use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
+pub(crate) use state::ScriptHookState;
+use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
 
 /// Small deterministic splitmix64 generator owned by the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,14 +83,53 @@ pub struct GameSession {
     maps: MapsTable,
     nwobj: NwObjFile,
     world: Option<WorldMap>,
+    active_map: Option<String>,
+    entities: EntityStore,
+    item_db: ItemDatabase,
+    items: ItemPool,
+    inventory: SessionInventoryState,
+    dialogue: Dialogue,
+    vm: ScriptVM,
+    scripts: Vec<LoadedScript>,
+    vigs: Vec<VigBlock>,
+    script_parse_issues: Vec<ScriptParseIssue>,
+    script_errors: Vec<ScriptErrorRecord>,
+    global_setup_done: bool,
+    levels_setups_run: BTreeSet<String>,
+    loaded_script_files: BTreeSet<String>,
+    current_script: Option<String>,
+    player_model: Option<String>,
+    messages_enabled: bool,
+    profile_flags: BTreeMap<String, bool>,
+    remembered_ep: Option<u32>,
+    pub(crate) script_hooks: ScriptHookState,
+    pending_job: Option<PendingScriptJob>,
+    pending_wait: Option<PendingWait>,
+    pending_events: Vec<SessionEvent>,
+    event_log: Vec<SessionEvent>,
+    timers: TimerAtoms,
+    script_paused: bool,
+    script_logon: bool,
+    script_abort: bool,
     tick: u64,
     rng: DeterministicRng,
     last_random: u64,
+    baseline_save: Option<SaveData>,
+    save_dat: SaveDat,
+    last_teleport: LastTeleport,
+    release: ReleaseBlock,
+    last_saved_slot: Option<i32>,
+    loaded_slot: Option<i32>,
+    last_save_dir: Option<PathBuf>,
 }
 
 impl GameSession {
-    /// Create a session and load `data/maps.dat` and `data/nwobj.dat` from the
-    /// configured data root.
+    /// Create a session from `config.data_root`.
+    ///
+    /// Required files: `data/maps.dat` and `data/nwobj.dat`. `data/obj.dat`
+    /// and `data/iobjs.dat` load the item database when present; a missing item
+    /// database yields an empty database so map/script-only fixtures work.
+    /// Localization and profile files are loaded when available.
     pub fn new(config: SessionConfig) -> Result<Self, SessionError> {
         let maps = MapsTable::load(&config.data_root).map_err(SessionError::MapsTable)?;
         let nwobj_path = config.data_root.join("data").join("nwobj.dat");
@@ -122,17 +137,75 @@ impl GameSession {
             path: nwobj_path.clone(),
             message: err.message,
         })?;
+        let item_db = load_item_database(&config.data_root)?;
+        let (dictionary, profiles) = load_dialogue_data(&config.data_root);
+        let dialogue = Dialogue::with_dictionary(dictionary).with_profiles(profiles);
+        let options = VmOptions {
+            max_steps: config.script.max_steps,
+            max_loop_iterations: config.script.max_loop_iterations,
+            max_call_depth: config.script.max_call_depth,
+        };
+        let vm = ScriptVM::with_options(options);
+        let dat_path = crate::save::save_dat_path(&config.data_root);
+        let save_dat = SaveDat::read_or_default(&dat_path).unwrap_or_else(|_| SaveDat::empty());
         let rng = DeterministicRng::new(config.seed);
-        Ok(Self {
+        let mut session = Self {
             config,
             maps,
             nwobj,
             world: None,
+            active_map: None,
+            entities: EntityStore::new(),
+            item_db,
+            items: ItemPool::new(),
+            inventory: SessionInventoryState::default(),
+            dialogue,
+            vm,
+            scripts: Vec::new(),
+            vigs: Vec::new(),
+            script_parse_issues: Vec::new(),
+            script_errors: Vec::new(),
+            global_setup_done: false,
+            levels_setups_run: BTreeSet::new(),
+            loaded_script_files: BTreeSet::new(),
+            current_script: None,
+            player_model: None,
+            messages_enabled: true,
+            profile_flags: BTreeMap::new(),
+            remembered_ep: None,
+            script_hooks: ScriptHookState::default(),
+            pending_job: None,
+            pending_wait: None,
+            pending_events: Vec::new(),
+            event_log: Vec::new(),
+            timers: TimerAtoms::default(),
+            script_paused: false,
+            script_logon: true,
+            script_abort: false,
             tick: 0,
             rng,
             last_random: 0,
-        })
+            baseline_save: None,
+            save_dat,
+            last_teleport: LastTeleport::new(0, ""),
+            release: ReleaseBlock::from_marker("*RELEASE*"),
+            last_saved_slot: None,
+            loaded_slot: None,
+            last_save_dir: None,
+        };
+        session.register_nwobj_placements()?;
+        if session.config.script.enabled {
+            session.scan_scripts()?;
+        }
+        if session.config.script.enabled && session.config.script.run_global_setup {
+            session.run_global_setup_once();
+        }
+        Ok(session)
     }
+
+    // ------------------------------------------------------------------
+    // Configuration / accessors
+    // ------------------------------------------------------------------
 
     pub fn config(&self) -> &SessionConfig {
         &self.config
@@ -166,20 +239,6 @@ impl GameSession {
         self.world.as_ref()
     }
 
-    /// Load and activate a map by identifier. The active world is replaced only
-    /// when loading succeeds.
-    pub fn load_map(&mut self, identifier: &str) -> Result<&WorldMap, SessionError> {
-        let world = WorldMap::load(
-            &self.config.data_root,
-            &self.maps,
-            identifier,
-            Some(&self.nwobj),
-        )
-        .map_err(SessionError::Map)?;
-        self.world = Some(world);
-        Ok(self.world.as_ref().expect("world was just assigned"))
-    }
-
     /// Stable snapshot of the active map, or [`SessionError::NoMapLoaded`].
     pub fn map_snapshot(&self) -> Result<WorldSnapshot, SessionError> {
         self.world
@@ -188,12 +247,207 @@ impl GameSession {
             .ok_or(SessionError::NoMapLoaded)
     }
 
-    /// Alias for [`GameSession::map_snapshot`].
+    /// Legacy alias for [`GameSession::map_snapshot`] retained for the
+    /// world/render integration. Use [`GameSession::game_snapshot`] for the
+    /// combined session snapshot.
     pub fn snapshot(&self) -> Result<WorldSnapshot, SessionError> {
         self.map_snapshot()
     }
 
-    /// Number of completed ticks.
+    /// Entity store access.
+    pub fn entities(&self) -> &EntityStore {
+        &self.entities
+    }
+
+    /// Mutable entity store access for AI/combat hooks and tests.
+    pub fn entities_mut(&mut self) -> &mut EntityStore {
+        &mut self.entities
+    }
+
+    /// Item definition database.
+    pub fn item_db(&self) -> &ItemDatabase {
+        &self.item_db
+    }
+
+    /// Global item pool.
+    pub fn items(&self) -> &ItemPool {
+        &self.items
+    }
+
+    /// Mutable item pool access.
+    pub fn items_mut(&mut self) -> &mut ItemPool {
+        &mut self.items
+    }
+
+    /// Character inventories in deterministic insertion order.
+    pub fn character_inventory(&self, name: &str) -> Option<&CharacterInventory> {
+        self.inventory.find(name)
+    }
+
+    /// Mutable character inventory access.
+    pub fn character_inventory_mut(&mut self, name: &str) -> Option<&mut CharacterInventory> {
+        self.inventory.find_mut(name)
+    }
+
+    /// Shops owned by the session.
+    pub fn shops(&self) -> &[Shop] {
+        &self.inventory.shops
+    }
+
+    /// Mutable shop access.
+    pub fn shops_mut(&mut self) -> &mut [Shop] {
+        &mut self.inventory.shops
+    }
+
+    /// Add an empty shop when it is not already present.
+    pub fn add_shop(&mut self, id: &str) -> usize {
+        self.inventory.ensure_shop(id)
+    }
+
+    /// Equip an item into a character's matching equipment slot.
+    pub fn equip_item(
+        &mut self,
+        character: &str,
+        item: ItemId,
+    ) -> Result<crate::inventory::EquipOutcome, SessionError> {
+        let entry =
+            self.inventory
+                .find_mut(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        let outcome = entry.equipment.equip(&self.items, &self.item_db, item)?;
+        Ok(outcome)
+    }
+
+    /// Make an item the character's held (`+0x174`) item.
+    pub fn hold_item(&mut self, character: &str, item: Option<ItemId>) -> Result<(), SessionError> {
+        let entry =
+            self.inventory
+                .find_mut(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        entry.equipment.make_held(item);
+        Ok(())
+    }
+
+    /// Dialogue state.
+    pub fn dialogue(&self) -> &Dialogue {
+        &self.dialogue
+    }
+
+    /// Mutable dialogue state.
+    pub fn dialogue_mut(&mut self) -> &mut Dialogue {
+        &mut self.dialogue
+    }
+
+    /// Dialogue view snapshot.
+    pub fn dialogue_view(&self) -> crate::dialogue::DialogueView {
+        self.dialogue.view()
+    }
+
+    /// Script VM access.
+    pub fn vm(&self) -> &ScriptVM {
+        &self.vm
+    }
+
+    /// Loaded parsed scripts in deterministic file-name order.
+    pub fn scripts(&self) -> &[LoadedScript] {
+        &self.scripts
+    }
+
+    pub fn script_count(&self) -> usize {
+        self.scripts.len()
+    }
+
+    /// Parse diagnostics captured during script scanning (empty in strict mode
+    /// unless `allow_parse_errors` is enabled). Also check
+    /// [`GameSession::script_parse_issue_count`].
+    pub fn script_parse_issues(&self) -> &[ScriptParseIssue] {
+        &self.script_parse_issues
+    }
+
+    pub fn script_parse_issue_count(&self) -> usize {
+        self.script_parse_issues.len()
+    }
+
+    /// Recorded script execution errors.
+    pub fn script_errors(&self) -> &[ScriptErrorRecord] {
+        &self.script_errors
+    }
+
+    pub fn clear_script_errors(&mut self) {
+        self.script_errors.clear();
+    }
+
+    /// Pending session events not yet drained into the event log.
+    pub fn pending_events(&self) -> &[SessionEvent] {
+        &self.pending_events
+    }
+
+    /// Take the pending events queue.
+    pub fn take_pending_events(&mut self) -> Vec<SessionEvent> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// Drained event log (bounded).
+    pub fn events(&self) -> &[SessionEvent] {
+        &self.event_log
+    }
+
+    /// Timer atoms computed on the most recent tick.
+    pub fn timer_atoms(&self) -> TimerAtoms {
+        self.timers
+    }
+
+    /// Current script flags/variables (`CFlags`), sorted by lowercase name.
+    pub fn flags(&self) -> BTreeMap<String, i16> {
+        self.vm
+            .variables()
+            .iter()
+            .map(|(name, value)| (name.clone(), *value as i16))
+            .collect()
+    }
+
+    /// Flag value by case-insensitive name.
+    pub fn flag(&self, name: &str) -> Option<i16> {
+        self.vm
+            .variables()
+            .get(&name.to_ascii_lowercase())
+            .map(|value| *value as i16)
+    }
+
+    /// Set or replace a flag value.
+    pub fn set_flag(&mut self, name: &str, value: i16) {
+        self.vm.set_variable(name, i64::from(value));
+    }
+
+    /// Remove a flag if present.
+    pub fn remove_flag(&mut self, name: &str) {
+        self.vm.remove_variable(name);
+    }
+
+    /// Current save slot metadata table.
+    pub fn slot_metadata(&self, slot: usize) -> Option<&crate::save::SlotRecord> {
+        self.save_dat.record(slot)
+    }
+
+    /// Last saved directory, when any.
+    pub fn last_save_dir(&self) -> Option<&Path> {
+        self.last_save_dir.as_deref()
+    }
+
+    /// Combined read-only snapshot.
+    pub fn game_snapshot(&self) -> GameSnapshot {
+        snapshot::build_game_snapshot(self)
+    }
+
+    // ------------------------------------------------------------------
+    // Tick / RNG
+    // ------------------------------------------------------------------
+
+    /// Number of completed session ticks.
     pub fn tick_count(&self) -> u64 {
         self.tick
     }
@@ -203,18 +457,44 @@ impl GameSession {
         self.rng.state()
     }
 
-    /// Last value returned by the session RNG during a tick.
+    /// Last value returned by the session RNG.
     pub fn last_random(&self) -> u64 {
         self.last_random
     }
 
-    /// Advance the session by one deterministic tick stub.
-    ///
-    /// Phase 4.1 advances the tick counter and draws one deterministic random
-    /// value. Entity, combat, and script updates arrive in later phases.
+    /// Advance the session by one deterministic tick.
     pub fn tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.last_random = self.rng.next_u64();
+        self.timers = TimerAtoms::for_tick(self.tick);
+        self.dialogue.tick();
+        if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
+            if *remaining > 0 {
+                *remaining -= 1;
+            }
+        }
+        if self.pending_job.is_some() {
+            let _ = self.resume_pending_job_if_ready();
+        } else if self.wait_is_ready() {
+            self.pending_wait = None;
+        }
+        if self.config.script.enabled
+            && self.config.script.poll_vigs
+            && !self.script_paused
+            && self.pending_job.is_none()
+        {
+            self.poll_vigs();
+        }
+        let report = self.entities.tick();
+        for transition in report.door_transitions {
+            self.pending_events.push(SessionEvent::DoorTransition {
+                door_id: transition.door_id,
+                name: transition.name,
+                state: transition.state,
+            });
+        }
+        self.consume_message_queue();
+        self.process_pending_events();
         self.tick
     }
 
@@ -230,4 +510,766 @@ impl GameSession {
     pub fn next_random_u64(&mut self) -> u64 {
         self.rng.next_u64()
     }
+
+    // ------------------------------------------------------------------
+    // Map loading
+    // ------------------------------------------------------------------
+
+    /// Load and activate a map by identifier. The active world is replaced only
+    /// when loading succeeds.
+    pub fn load_map(&mut self, identifier: &str) -> Result<&WorldMap, SessionError> {
+        let world = WorldMap::load(
+            &self.config.data_root,
+            &self.maps,
+            identifier,
+            Some(&self.nwobj),
+        )
+        .map_err(SessionError::Map)?;
+        let level = world.entry().level.clone();
+        self.reset_entity_store_preserving_definitions()?;
+        self.inventory.clear_characters();
+        self.pending_job = None;
+        self.pending_wait = None;
+        self.timers = TimerAtoms::default();
+        self.world = Some(world);
+        self.active_map = Some(level.clone());
+        self.add_doors_from_level_text(&level)?;
+        self.spawn_visible_objects_for_active_map()?;
+        self.create_player_if_absent()?;
+        if self.config.script.enabled
+            && self.config.script.run_level_setup
+            && !self.levels_setups_run.contains(&level.to_ascii_lowercase())
+        {
+            self.run_level_setup_for(&level);
+        }
+        Ok(self.world.as_ref().expect("world was just assigned"))
+    }
+
+    fn add_doors_from_level_text(&mut self, level: &str) -> Result<(), SessionError> {
+        let doors = self
+            .world
+            .as_ref()
+            .map(|world| world.text().doors.clone())
+            .unwrap_or_default();
+        for door in doors {
+            let map = if door.level.trim().is_empty() {
+                level.to_owned()
+            } else {
+                door.level.clone()
+            };
+            if self.entities.door_by_map_name(&map, &door.name).is_ok() {
+                continue;
+            }
+            let mut spawn = DoorSpawn::new(door.name, map);
+            let entry_count = door.entries.len().min(4) as u8;
+            spawn.component_count = Some(
+                u8::try_from(door.declared_count)
+                    .unwrap_or(entry_count)
+                    .min(4),
+            );
+            spawn.state = u8::try_from(door.field_a)
+                .ok()
+                .and_then(DoorState::from_raw)
+                .unwrap_or(DoorState::Closed);
+            spawn.speed = if door.speed.is_finite() && door.speed > 0.0 {
+                door.speed
+            } else {
+                crate::entity::DEFAULT_DOOR_SPEED
+            };
+            spawn.closed_ratio = Some(if door.field_c != 0 { 1.0 } else { 0.0 });
+            spawn.flags = 0;
+            spawn.components = door
+                .entries
+                .iter()
+                .take(4)
+                .map(|entry| DoorComponent {
+                    object_index: entry.object_id.max(0) as u32,
+                    closed_position: entry.closed.map(|value| value as u32),
+                    open_position: entry.open.map(|value| value as u32),
+                    angle_1: entry.closed_angle,
+                    angle_2: entry.open_angle,
+                })
+                .collect();
+            self.entities.add_door(spawn)?;
+        }
+        Ok(())
+    }
+
+    fn create_player_if_absent(&mut self) -> Result<(), SessionError> {
+        if self.entities.find_character_by_name("P").is_none() {
+            let (position, facing) = self.default_player_position();
+            let mut spawn = CharacterSpawn::new("P", "P");
+            spawn.position = position;
+            spawn.facing = facing;
+            let id = self.entities.spawn_character(spawn)?;
+            let _ = self.dialogue.profiles_mut().register_character("P", "P");
+            let _ = id;
+        }
+        self.ensure_inventory_for_character("P");
+        Ok(())
+    }
+
+    fn default_player_position(&self) -> (WorldPosition, f32) {
+        let Some(world) = self.world.as_ref() else {
+            return (WorldPosition::default(), 0.0);
+        };
+        if let Some(start) = world.player_start() {
+            return start_position(world, start);
+        }
+        if let Some(start) = world.entry_start() {
+            return start_position(world, start);
+        }
+        (WorldPosition::default(), 0.0)
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogue / input
+    // ------------------------------------------------------------------
+
+    /// Post a message topic into the dialogue message queue (`PostMsg`).
+    pub fn post_message(&mut self, topic: &str) -> Result<(), SessionError> {
+        self.dialogue.post_message(topic)?;
+        Ok(())
+    }
+
+    /// Select a displayed choice row by zero-based row number.
+    pub fn choose_row(&mut self, row: usize) -> Result<(), SessionError> {
+        self.dialogue.select_choice_row(row)?;
+        if self.pending_job.is_none() {
+            self.pending_wait = None;
+        }
+        Ok(())
+    }
+
+    /// Select the first choice row with the given declared index byte.
+    pub fn choose_declared(&mut self, index: u8) -> Result<(), SessionError> {
+        self.dialogue.select_choice_declared(index)?;
+        if self.pending_job.is_none() {
+            self.pending_wait = None;
+        }
+        Ok(())
+    }
+
+    /// Select a choice by row, falling back to declared index when the value
+    /// is not a valid row number. If both interpretations are possible the
+    /// row interpretation wins.
+    pub fn choose(&mut self, row_or_index: usize) -> Result<(), SessionError> {
+        if row_or_index < self.dialogue.choice_count() {
+            return self.choose_row(row_or_index);
+        }
+        let index = u8::try_from(row_or_index).map_err(|_| {
+            SessionError::Choice(format!("choice index {row_or_index} is outside 0..=255"))
+        })?;
+        self.choose_declared(index)
+    }
+
+    /// Skip the active dialogue speech line.
+    pub fn skip_speech(&mut self) -> bool {
+        let skipped = self.dialogue.skip_speech();
+        if self.pending_job.is_none() && self.wait_is_ready() {
+            self.pending_wait = None;
+        }
+        skipped
+    }
+
+    /// Cancel the active dialogue choice menu with result `0`.
+    pub fn cancel_choice(&mut self) -> bool {
+        let cancelled = self.dialogue.cancel_choice();
+        if self.pending_job.is_none() && self.wait_is_ready() {
+            self.pending_wait = None;
+        }
+        cancelled
+    }
+
+    /// Skip/cancel both speech and an active choice menu.
+    pub fn skip_dialogue(&mut self) {
+        self.dialogue.skip();
+        if self.pending_job.is_none() && self.wait_is_ready() {
+            self.pending_wait = None;
+        }
+    }
+
+    /// Complete a pending character control action (`UUComplete`).
+    pub fn complete_control_action(&mut self, char_id: &str) -> bool {
+        let completed = self.dialogue.complete_control_action(char_id);
+        if self.pending_job.is_none() && self.wait_is_ready() {
+            self.pending_wait = None;
+        }
+        completed
+    }
+
+    /// Reset transient dialogue state (line, choices, message queue, portrait
+    /// cache, flags) while keeping the loaded dictionary and profiles.
+    pub fn reset_dialogue_transient(&mut self) {
+        let dictionary = self.dialogue.dictionary().clone();
+        let profiles = self.dialogue.profiles().clone();
+        let voice_parts = self.dialogue.voice_parts().clone();
+        let timing = *self.dialogue.timing();
+        let language = self.dialogue.language().to_owned();
+        let layout = self.dialogue.choice_layout();
+        self.dialogue = Dialogue::with_dictionary(dictionary)
+            .with_profiles(profiles)
+            .with_voice_parts(voice_parts)
+            .with_timing(timing)
+            .with_language(language)
+            .with_choice_layout(layout);
+    }
+
+    // ------------------------------------------------------------------
+    // Script execution integration
+    // ------------------------------------------------------------------
+
+    fn scan_scripts(&mut self) -> Result<(), SessionError> {
+        let script_dir = self.config.data_root.join("data").join("script");
+        if !script_dir.is_dir() {
+            return Ok(());
+        }
+        let mut paths: Vec<PathBuf> = fs::read_dir(&script_dir)
+            .map_err(|error| SessionError::Io {
+                path: script_dir.clone(),
+                message: error.to_string(),
+            })?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".s"))
+            })
+            .collect();
+        paths.sort_by(|left, right| {
+            let left_name = left
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let right_name = right
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            left_name.cmp(&right_name).then_with(|| left.cmp(right))
+        });
+        for path in paths {
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_owned();
+            match parse_script_file(&path) {
+                Ok(script) => {
+                    self.loaded_script_files.insert(file_name.clone());
+                    self.scripts.push(LoadedScript {
+                        file_name,
+                        path,
+                        script,
+                    });
+                }
+                Err(errors) => {
+                    let issues: Vec<ScriptParseIssue> = errors
+                        .into_iter()
+                        .map(|error| ScriptParseIssue {
+                            file: error.file.unwrap_or_else(|| file_name.clone()),
+                            line: error.line,
+                            message: format!("column {}: {}", error.column, error.message),
+                        })
+                        .collect();
+                    if !self.config.script.allow_parse_errors {
+                        return Err(SessionError::BadScript {
+                            file: file_name,
+                            issues,
+                        });
+                    }
+                    self.script_parse_issues.extend(issues);
+                }
+            }
+        }
+        self.rebuild_script_index();
+        Ok(())
+    }
+
+    fn rebuild_script_index(&mut self) {
+        let variables: Vec<(String, i64)> = self
+            .vm
+            .variables()
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        let options = VmOptions {
+            max_steps: self.config.script.max_steps,
+            max_loop_iterations: self.config.script.max_loop_iterations,
+            max_call_depth: self.config.script.max_call_depth,
+        };
+        let mut vm = ScriptVM::with_options(options);
+        for (name, value) in variables {
+            vm.set_variable(&name, value);
+        }
+        let mut vigs: BTreeMap<String, VigBlock> = BTreeMap::new();
+        for loaded in &self.scripts {
+            vm.register_script(&loaded.script);
+            for block in &loaded.script.blocks {
+                if let BlockKind::Vig {
+                    name, condition, ..
+                } = &block.kind
+                {
+                    let key = name.to_ascii_lowercase();
+                    vigs.insert(
+                        key,
+                        VigBlock {
+                            name: name.clone(),
+                            condition: condition.clone(),
+                            body: block.body.clone(),
+                            script_file: loaded.file_name.clone(),
+                            line: block.line,
+                        },
+                    );
+                }
+            }
+        }
+        self.vm = vm;
+        self.vigs = vigs.into_values().collect();
+    }
+
+    /// Parse and register an in-memory script under `file_name`. Useful for
+    /// tests and embedding; parse errors return [`SessionError::BadScript`].
+    pub fn load_script_source(
+        &mut self,
+        file_name: &str,
+        source: &str,
+    ) -> Result<(), SessionError> {
+        let script = parse_script_named(file_name, source).map_err(|errors| {
+            let issues: Vec<ScriptParseIssue> = errors
+                .into_iter()
+                .map(|error| ScriptParseIssue {
+                    file: error.file.unwrap_or_else(|| file_name.to_owned()),
+                    line: error.line,
+                    message: format!("column {}: {}", error.column, error.message),
+                })
+                .collect();
+            SessionError::BadScript {
+                file: file_name.to_owned(),
+                issues,
+            }
+        })?;
+        let key = file_name.to_ascii_lowercase();
+        if let Some(existing) = self
+            .scripts
+            .iter_mut()
+            .find(|loaded| loaded.file_name.to_ascii_lowercase() == key)
+        {
+            existing.script = script;
+        } else {
+            self.scripts.push(LoadedScript {
+                file_name: file_name.to_owned(),
+                path: PathBuf::from(file_name),
+                script,
+            });
+            self.scripts.sort_by(|left, right| {
+                left.file_name
+                    .to_ascii_lowercase()
+                    .cmp(&right.file_name.to_ascii_lowercase())
+            });
+        }
+        self.loaded_script_files.insert(file_name.to_owned());
+        self.rebuild_script_index();
+        Ok(())
+    }
+
+    /// Load a script file by name from `data/script` and register it.
+    pub fn load_script_file(&mut self, file_name: &str) -> Result<(), SessionError> {
+        let path = find_script_path(&self.config.data_root, file_name).ok_or_else(|| {
+            SessionError::MissingScript {
+                name: file_name.to_owned(),
+            }
+        })?;
+        let source = fs::read_to_string(&path).map_err(|error| SessionError::Io {
+            path: path.clone(),
+            message: error.to_string(),
+        })?;
+        self.load_script_source(file_name, &source)
+    }
+
+    fn find_script_by_file(&self, file_name: &str) -> Option<&LoadedScript> {
+        self.scripts
+            .iter()
+            .find(|script| script.file_name.eq_ignore_ascii_case(file_name))
+    }
+
+    fn find_script_by_stem(&self, stem: &str) -> Option<&LoadedScript> {
+        self.scripts.iter().find(|script| {
+            Path::new(&script.file_name)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case(stem))
+        })
+    }
+
+    fn is_level_script(&self, script: &LoadedScript) -> bool {
+        Path::new(&script.file_name)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .is_some_and(|stem| self.maps.resolve(stem).is_some())
+    }
+
+    fn run_global_setup_once(&mut self) {
+        if self.global_setup_done {
+            return;
+        }
+        self.global_setup_done = true;
+        let setup_blocks: Vec<(String, Block)> = self
+            .scripts
+            .iter()
+            .filter(|script| !self.is_level_script(script))
+            .flat_map(|script| {
+                script
+                    .script
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block.kind, BlockKind::Setup))
+                    .map(move |block| (script.file_name.clone(), block.clone()))
+            })
+            .collect();
+        for (file_name, block) in setup_blocks {
+            let _ = self.execute_block_job(&block.body, &file_name, "SETUP");
+            if self.pending_job.is_some() {
+                break;
+            }
+        }
+    }
+
+    fn run_level_setup_for(&mut self, level: &str) {
+        let key = level.to_ascii_lowercase();
+        self.levels_setups_run.insert(key);
+        let Some(script) = self.find_script_by_stem(level).cloned() else {
+            return;
+        };
+        self.current_script = Some(script.file_name.clone());
+        self.loaded_script_files.insert(script.file_name.clone());
+        let blocks: Vec<Block> = script
+            .script
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Setup))
+            .cloned()
+            .collect();
+        for block in blocks {
+            let _ = self.execute_block_job(&block.body, &script.file_name, "SETUP");
+            if self.pending_job.is_some() {
+                break;
+            }
+        }
+    }
+
+    /// Execute a script statement body with the resumable VM and session host.
+    /// Returns `Ok(true)` when the body completed, `Ok(false)` when it yielded
+    /// with [`GameSession::pending_job`] set.
+    fn execute_block_job(
+        &mut self,
+        body: &[Statement],
+        script_file: &str,
+        block_name: &str,
+    ) -> Result<bool, SessionError> {
+        if self.pending_job.is_some() {
+            return Err(SessionError::InvalidState(
+                "a script job is already pending".to_owned(),
+            ));
+        }
+        self.pending_wait = None;
+        self.vm.reset_stats();
+        let mut cursor = self.vm.start_body(body);
+        match self.resume_cursor_job(&mut cursor, script_file, block_name) {
+            Ok(StepOutcome::Completed) => Ok(true),
+            Ok(StepOutcome::Yielded) => {
+                self.pending_job = Some(PendingScriptJob {
+                    cursor,
+                    script_file: script_file.to_owned(),
+                    block: block_name.to_owned(),
+                });
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn resume_cursor_job(
+        &mut self,
+        cursor: &mut ScriptCursor,
+        script_file: &str,
+        block_name: &str,
+    ) -> Result<StepOutcome, SessionError> {
+        let mut vm = std::mem::take(&mut self.vm);
+        let result = {
+            let mut host = SessionScriptHost::new(self);
+            vm.resume(cursor, &mut host)
+        };
+        if let Err(error) = &result {
+            vm.abort_cursor(cursor);
+            self.script_errors.push(ScriptErrorRecord {
+                script: script_file.to_owned(),
+                block: block_name.to_owned(),
+                line: error.line,
+                command: error.command.clone(),
+                message: error.message.clone(),
+            });
+        }
+        self.vm = vm;
+        match result {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => Err(SessionError::Script(error)),
+        }
+    }
+
+    fn wait_is_ready(&self) -> bool {
+        match self.pending_wait.as_ref() {
+            None => true,
+            Some(PendingWait::Speech) => !self.dialogue.is_speaking(),
+            Some(PendingWait::Choice) => !self.dialogue.menu_active(),
+            Some(PendingWait::Character { char_id, .. }) => {
+                !self.dialogue.has_pending_control(char_id)
+            }
+            Some(PendingWait::Ticks { remaining }) => *remaining == 0,
+        }
+    }
+
+    fn resume_pending_job_if_ready(&mut self) -> Result<(), SessionError> {
+        let ready = self.wait_is_ready();
+        if !ready {
+            return Ok(());
+        }
+        let Some(mut job) = self.pending_job.take() else {
+            self.pending_wait = None;
+            return Ok(());
+        };
+        self.pending_wait = None;
+        let result = self.resume_cursor_job(&mut job.cursor, &job.script_file, &job.block);
+        match result {
+            Ok(StepOutcome::Completed) => Ok(()),
+            Ok(StepOutcome::Yielded) => {
+                self.pending_job = Some(job);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn poll_vigs(&mut self) {
+        let vigs = std::mem::take(&mut self.vigs);
+        for vig in &vigs {
+            if self.pending_job.is_some() || self.script_abort {
+                break;
+            }
+            match self.evaluate_condition(&vig.condition) {
+                Ok(true) => {
+                    let _ = self.execute_block_job(&vig.body, &vig.script_file, &vig.name);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.script_errors.push(ScriptErrorRecord {
+                        script: vig.script_file.clone(),
+                        block: vig.name.clone(),
+                        line: vig.line,
+                        command: None,
+                        message: error.message,
+                    });
+                }
+            }
+        }
+        self.vigs = vigs;
+    }
+
+    fn evaluate_condition(&mut self, condition: &Expr) -> Result<bool, VmError> {
+        let mut vm = std::mem::take(&mut self.vm);
+        let result = {
+            let mut host = SessionScriptHost::new(self);
+            vm.evaluate(condition, &mut host)
+        };
+        self.vm = vm;
+        result
+    }
+
+    /// Run a named VIG body immediately (condition is not evaluated here,
+    /// matching `RunS`). Returns `Ok(false)` when no such VIG is registered.
+    pub fn run_vig_now(&mut self, name: &str) -> Result<bool, SessionError> {
+        let key = name.to_ascii_lowercase();
+        let Some(vig) = self.vigs.iter().find(|vig| vig.name == key).cloned() else {
+            return Ok(false);
+        };
+        self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
+        Ok(true)
+    }
+
+    /// Run a VIG through `TryToRunS` semantics: evaluate its condition first.
+    pub fn try_run_vig_now(&mut self, name: &str) -> Result<bool, SessionError> {
+        let key = name.to_ascii_lowercase();
+        let Some(vig) = self.vigs.iter().find(|vig| vig.name == key).cloned() else {
+            return Ok(false);
+        };
+        if !self.evaluate_condition(&vig.condition)? {
+            return Ok(false);
+        }
+        self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
+        Ok(true)
+    }
+
+    /// Execute a raw script action through the session host. Useful for tests
+    /// and direct input; blocking outcomes are queued as the pending wait.
+    pub fn execute_action(&mut self, command: &str, args: &[&str]) -> Result<(), SessionError> {
+        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let outcome = self.dispatch_action_strings(command, &owned)?;
+        if let ActionOutcome::Wait(wait) = outcome {
+            self.pending_wait = Some(wait);
+        }
+        Ok(())
+    }
+
+    fn consume_message_queue(&mut self) {
+        let queued: Vec<String> = self.dialogue.message_queue().to_vec();
+        let keep: Vec<String> = queued
+            .iter()
+            .filter(|message| {
+                message.len() >= 2
+                    && (message[..2].eq_ignore_ascii_case("t_")
+                        || message[..2].eq_ignore_ascii_case("m_"))
+            })
+            .cloned()
+            .collect();
+        if keep.len() != queued.len() {
+            self.dialogue.clear_message_queue();
+            for message in keep {
+                let _ = self.dialogue.post_message(&message);
+            }
+        }
+    }
+
+    fn process_pending_events(&mut self) {
+        let pending = std::mem::take(&mut self.pending_events);
+        if pending.is_empty() {
+            return;
+        }
+        self.event_log.extend(pending);
+        const MAX_EVENT_LOG: usize = 1024;
+        if self.event_log.len() > MAX_EVENT_LOG {
+            let drain = self.event_log.len() - MAX_EVENT_LOG;
+            self.event_log.drain(0..drain);
+        }
+    }
+
+    /// Script host execution helper kept public for examples/tests that need
+    /// to drive a raw action list.
+    pub fn execute_value_action(
+        &mut self,
+        command: &str,
+        args: &[Value],
+    ) -> Result<(), SessionError> {
+        let owned: Vec<String> = args
+            .iter()
+            .map(|value| match value {
+                Value::Int(int) => int.to_string(),
+                Value::Word(text) | Value::Text(text) => text.clone(),
+            })
+            .collect();
+        let outcome = self.dispatch_action_strings(command, &owned)?;
+        if let ActionOutcome::Wait(wait) = outcome {
+            self.pending_wait = Some(wait);
+        }
+        Ok(())
+    }
+}
+
+fn start_position(world: &WorldMap, start: &crate::world::PlayerStart) -> (WorldPosition, f32) {
+    let x = start
+        .x
+        .saturating_add(i32::from(start.size_a) / 2)
+        .clamp(0, i32::from(u16::MAX)) as u16;
+    let y = start
+        .y
+        .saturating_add(i32::from(start.size_b) / 2)
+        .clamp(0, i32::from(u16::MAX)) as u16;
+    let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+    (WorldPosition::new(x, y, z), start.angle)
+}
+
+fn load_item_database(data_root: &Path) -> Result<ItemDatabase, SessionError> {
+    let obj_path = find_data_file(data_root, "obj.dat");
+    let Some(obj_path) = obj_path else {
+        return ItemDatabase::parse_obj_str("").map_err(SessionError::ItemDatabase);
+    };
+    let iobjs_path = find_data_file(data_root, "iobjs.dat");
+    match iobjs_path {
+        Some(_) => ItemDatabase::load(data_root).map_err(SessionError::ItemDatabase),
+        None => ItemDatabase::parse_obj_file(&obj_path).map_err(SessionError::ItemDatabase),
+    }
+}
+
+fn find_data_file(root: &Path, file_name: &str) -> Option<PathBuf> {
+    for base in [root.to_path_buf(), root.join("data")] {
+        let direct = base.join(file_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Ok(entries) = fs::read_dir(&base) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.eq_ignore_ascii_case(file_name) && entry.path().is_file() {
+                        return Some(entry.path());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn load_dialogue_data(data_root: &Path) -> (TextDictionary, ProfileRegistry) {
+    let dictionary = load_stage1_dictionary(data_root).unwrap_or_else(|_| TextDictionary::new());
+    let cinfo = find_data_file(data_root, "cinfo.dat");
+    let profiles = cinfo
+        .and_then(|path| ProfileRegistry::load_cinfo(&path).ok())
+        .unwrap_or_else(ProfileRegistry::new);
+    (dictionary, profiles)
+}
+
+fn find_script_path(data_root: &Path, file_name: &str) -> Option<PathBuf> {
+    let script_dir = data_root.join("data").join("script");
+    let direct = script_dir.join(file_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = fs::read_dir(&script_dir).ok()?;
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            if name.eq_ignore_ascii_case(file_name) && entry.path().is_file() {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
+}
+
+impl fmt::Display for GameSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GameSnapshot(tick={}, map={:?}, entities={}/{}/{}, items={}, flags={})",
+            self.tick,
+            self.map.as_ref().map(|map| map.map_id.as_str()),
+            self.entities.characters.len(),
+            self.entities.objects.len(),
+            self.entities.doors.len(),
+            self.inventory.item_pool.slots.len(),
+            self.flags.len()
+        )
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_imports(
+    _: &Script,
+    _: &CharacterId,
+    _: &ItemId,
+    _: &SessionEntityContext<'_>,
+    _: &VoicePartMap,
+) {
 }

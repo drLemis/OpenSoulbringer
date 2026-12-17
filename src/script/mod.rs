@@ -11,4 +11,4 @@ pub mod vm;
 
 pub use error::VmError;
 pub use host::{HostCall, MockHost, ScriptHost, Value};
-pub use vm::{ScriptVM, VmOptions, VmStats};
+pub use vm::{ScriptCursor, ScriptVM, StepOutcome, VmOptions, VmStats};

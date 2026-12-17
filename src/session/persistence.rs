@@ -1,0 +1,889 @@
+//! Save/load integration between `GameSession` and `src/save`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::entity::{
+    ActorModelState, CharacterSpawn, DoorComponent, DoorSpawn, DoorState as EntityDoorState,
+    ObjectId, ObjectPlacementDef, PlacementDef, WorldPosition,
+};
+use crate::inventory::{
+    CharacterInventory, DefRef, Equipment, Inventory, ItemId, ItemInstance, ItemInstanceFlags,
+    ItemPool, Shop,
+};
+use crate::save::{
+    AiSave, CharacterRecord, DoorRecord, DoorState as SaveDoorState, ImidTable, ItemRecord,
+    MainSave, SaveData, SaveError, SavePaths, ScriptFlag, ScriptSave, ShopRecord, write_ai_save,
+    write_main_save, write_save_files, write_script_save,
+};
+use crate::world::{PlayerStart, WorldMap};
+
+use super::GameSession;
+use super::error::SessionError;
+use super::host::world_named_position;
+
+impl GameSession {
+    /// Build a complete save bundle from live session state, preserving opaque
+    /// and stale bytes from the last loaded/saved baseline where available.
+    pub fn build_save_data(&self, slot: i32) -> Result<SaveData, SessionError> {
+        let previous_main = self.baseline_save.as_ref().map(|save| &save.main);
+        let mut main = previous_main.cloned().unwrap_or_else(MainSave::empty);
+
+        if let Some(world) = self.world.as_ref() {
+            main.header.area = world.entry().level.clone();
+            main.header.world_map = world.entry().map_file.clone();
+        }
+        main.last_teleport = self.last_teleport.clone();
+        main.release = self.release.clone();
+        let previous_items = previous_main
+            .map(|previous| previous.items.as_slice())
+            .unwrap_or(&[]);
+        main.items = self.build_item_records(previous_items);
+        main.imid = self.build_imid(previous_main.map(|previous| &previous.imid));
+        let previous_characters = previous_main
+            .map(|previous| previous.characters.as_slice())
+            .unwrap_or(&[]);
+        main.characters = self.build_character_records(previous_characters)?;
+        let previous_doors = previous_main
+            .map(|previous| previous.doors.as_slice())
+            .unwrap_or(&[]);
+        main.doors = self.build_door_records(previous_doors);
+        let previous_shops = previous_main
+            .map(|previous| previous.shops.as_slice())
+            .unwrap_or(&[]);
+        main.shops = self.build_shop_records(previous_shops);
+
+        let script = self.build_script_save();
+        let ai = self
+            .baseline_save
+            .as_ref()
+            .map(|save| save.ai.clone())
+            .unwrap_or_else(AiSave::minimal);
+
+        Ok(SaveData::new(slot, main, script, ai))
+    }
+
+    fn build_item_records(&self, previous: &[ItemRecord]) -> Vec<ItemRecord> {
+        let mut records = Vec::with_capacity(self.items.len());
+        for index in 0..self.items.len() {
+            let id = ItemId(index as u32);
+            let previous_record = previous.get(index);
+            let instance = self.items.get(id);
+            let mut record = match (previous_record, instance) {
+                (Some(record), Some(_)) => record.clone(),
+                (Some(record), None) => record.clone(),
+                (None, Some(instance)) => ItemRecord::new(&instance.name, &instance.tag),
+                (None, None) => ItemRecord::new("", ""),
+            };
+            if let Some(instance) = instance {
+                record.x = instance.world_x;
+                record.height = instance.world_z;
+                record.y = instance.world_y;
+                record.pad_06 = instance.padding_06;
+                record.model_index = instance.model_index.map(|value| value as i32).unwrap_or(-1);
+                record.charges = instance.charges;
+                record.durability = instance.durability;
+                record.layer = instance.type_byte;
+                record.placement_index = instance.def_ref.index;
+                record.next = instance
+                    .cell_next
+                    .map(|next| next.save_index())
+                    .unwrap_or(-1);
+                record.name = instance.name.clone();
+                record.tag = instance.tag.clone();
+                record.slot_index = instance.slot_index;
+                record.flags = instance.flags.raw();
+                record.stack_count = instance.stack_count;
+                if instance.capacity > 0 {
+                    let mut children = [-1i32; 25];
+                    for (slot, value) in instance.children.slots().iter().enumerate().take(25) {
+                        children[slot] = value.map(|child| child.save_index()).unwrap_or(-1);
+                    }
+                    record.children = children;
+                }
+                // Non-container records keep their baseline child array when it
+                // exists because the original writer only converts populated
+                // slots; a fresh record keeps `ItemRecord::new`'s -1 default.
+                record.child_count = instance.capacity;
+                record.tail = instance.raw_tail;
+            } else if previous_record.is_none() {
+                record.layer = 0xFF;
+            }
+            records.push(record);
+        }
+        records
+    }
+
+    fn build_imid(&self, previous: Option<&ImidTable>) -> ImidTable {
+        let (width, height) = if let Some(world) = self.world.as_ref() {
+            (world.width(), world.height())
+        } else if let Some(previous) = previous {
+            if previous.width > 0
+                && previous.height > 0
+                && previous.width as usize * previous.height as usize == previous.cells.len()
+            {
+                (previous.width, previous.height)
+            } else {
+                (128, 128)
+            }
+        } else {
+            (128, 128)
+        };
+        if !self.world.is_some() {
+            if let Some(previous) = previous {
+                if previous.width == width && previous.height == height {
+                    return previous.clone();
+                }
+            }
+        }
+        let Some(level) = self.active_level() else {
+            if let Some(previous) = previous {
+                if previous.width == width && previous.height == height {
+                    return previous.clone();
+                }
+            }
+            return ImidTable::new(width, height, vec![-1; width as usize * height as usize]);
+        };
+        let mut cells = vec![-1i32; width as usize * height as usize];
+        for (id, instance) in self.items.iter_active() {
+            if !instance.tag.eq_ignore_ascii_case(&level) {
+                continue;
+            }
+            let cell_x = u32::from(instance.world_x >> 8);
+            let cell_y = u32::from(instance.world_y >> 8);
+            if cell_x >= width || cell_y >= height {
+                continue;
+            }
+            let cell_index = cell_y as usize * width as usize + cell_x as usize;
+            if let Some(cell) = cells.get_mut(cell_index) {
+                *cell = id.save_index();
+            }
+        }
+        ImidTable::new(width, height, cells)
+    }
+
+    fn build_character_records(
+        &self,
+        previous: &[CharacterRecord],
+    ) -> Result<Vec<CharacterRecord>, SessionError> {
+        let mut records = Vec::new();
+        for (index, character) in self.entities.characters().enumerate() {
+            let mut record = previous
+                .get(index)
+                .filter(|record| record.name.eq_ignore_ascii_case(&character.script_id))
+                .cloned()
+                .or_else(|| {
+                    previous
+                        .iter()
+                        .find(|record| record.name.eq_ignore_ascii_case(&character.script_id))
+                        .cloned()
+                })
+                .unwrap_or_else(|| CharacterRecord::new(&character.script_id));
+            record.name = character.script_id.clone();
+            record.stats = character.stats;
+            record.hp = character.hp;
+            record.max_hp = character.max_hp;
+            record.secondary = character.secondary;
+            record.ep = character.ep;
+            record.flags = character.flags;
+            record.field_3c = character.unknown_3c;
+            record.profile_floats = character.profile_floats;
+            record.field_a8 = character.unknown_a8;
+            record.field_b0 = character.actor_handle.unwrap_or(record.field_b0);
+            record.stale_b4 = character.raw_tail_b4;
+            record.inventory_capacity = character.inventory_capacity;
+            record.stale_165 = character.raw_unknown_165;
+            record.sequence_id = character.serial_id;
+            let profile_count = character.actor_model.profile_count as usize;
+            record.actor_tail = (0..profile_count)
+                .map(|slot| {
+                    character
+                        .actor_model
+                        .template_ones
+                        .get(slot)
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .collect();
+            record.actor_3c = character.actor_model.random_value;
+            record.actor_40 = character.actor_model.word_40;
+
+            if let Some(entry) = self.inventory.find(&character.script_id) {
+                record.gold = entry.gold;
+                let mut inventory_refs = [-1i32; 25];
+                for (slot, value) in entry.backpack.slots().iter().enumerate().take(25) {
+                    inventory_refs[slot] = value.map(|id| id.save_index()).unwrap_or(-1);
+                }
+                record.inventory_refs = inventory_refs;
+                record.held_refs = [
+                    entry.equipment.held.map(|id| id.save_index()).unwrap_or(-1),
+                    entry
+                        .equipment
+                        .equipped_mirror
+                        .map(|id| id.save_index())
+                        .unwrap_or(-1),
+                    entry
+                        .equipment
+                        .left_hand
+                        .map(|id| id.save_index())
+                        .unwrap_or(-1),
+                ];
+                let mut equipment_refs = [-1i32; 19];
+                for (slot, value) in entry.equipment.slots.iter().enumerate().take(19) {
+                    equipment_refs[slot] = value.map(|id| id.save_index()).unwrap_or(-1);
+                }
+                record.equipment_refs = equipment_refs;
+            } else {
+                record.gold = character.gold;
+                record.inventory_refs = [-1; 25];
+                record.held_refs = [-1; 3];
+                record.equipment_refs = [-1; 19];
+            }
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn build_door_records(&self, previous: &[DoorRecord]) -> Vec<DoorRecord> {
+        let mut records = Vec::new();
+        for (index, door) in self.entities.doors().enumerate() {
+            let mut record = previous
+                .get(index)
+                .filter(|record| {
+                    record.name.eq_ignore_ascii_case(&door.name)
+                        && record.map.eq_ignore_ascii_case(&door.map)
+                })
+                .cloned()
+                .or_else(|| {
+                    previous
+                        .iter()
+                        .find(|record| {
+                            record.name.eq_ignore_ascii_case(&door.name)
+                                && record.map.eq_ignore_ascii_case(&door.map)
+                        })
+                        .cloned()
+                })
+                .unwrap_or_else(|| DoorRecord::new(&door.name, &door.map));
+            record.components = door.components.map(|component| crate::save::DoorComponent {
+                id: component.object_index,
+                pos_a: component.closed_position.map(|value| value as i32),
+                pos_b: component.open_position.map(|value| value as i32),
+                angle_a: component.angle_1,
+                angle_b: component.angle_2,
+            });
+            record.component_slots = door.component_count;
+            record.state = entity_to_save_door_state(door.state);
+            record.door_flags = door.flags;
+            record.name = door.name.clone();
+            record.speed = door.speed;
+            record.closed_ratio = door.closed_ratio;
+            record.map = door.map.clone();
+            records.push(record);
+        }
+        records
+    }
+
+    fn build_shop_records(&self, previous: &[ShopRecord]) -> Vec<ShopRecord> {
+        let mut records = Vec::new();
+        for (index, shop) in self.inventory.shops.iter().enumerate() {
+            let mut record = previous
+                .get(index)
+                .filter(|record| record.name.eq_ignore_ascii_case(&shop.id))
+                .cloned()
+                .or_else(|| {
+                    previous
+                        .iter()
+                        .find(|record| record.name.eq_ignore_ascii_case(&shop.id))
+                        .cloned()
+                })
+                .unwrap_or_else(|| ShopRecord::new(&shop.id));
+            record.name = shop.id.clone();
+            record.field_20 = shop.field_20;
+            record.field_22 = shop.field_22;
+            record.scalar_24 = shop.buy_factor;
+            record.scalar_28 = shop.sell_factor;
+            if record.stock_refs.len() != crate::save::SHOP_STOCK_CAPACITY {
+                record
+                    .stock_refs
+                    .resize(crate::save::SHOP_STOCK_CAPACITY, 0);
+            }
+            let stock_count = shop.stock_count().min(crate::save::SHOP_STOCK_CAPACITY);
+            for index in 0..stock_count {
+                record.stock_refs[index] = shop.stock()[index].save_index();
+            }
+            record.item_count = stock_count as u32;
+            records.push(record);
+        }
+        records
+    }
+
+    fn build_script_save(&self) -> ScriptSave {
+        let mut script = self
+            .baseline_save
+            .as_ref()
+            .map(|save| save.script.clone())
+            .unwrap_or_else(ScriptSave::empty);
+        if script.header.version == 0 {
+            script.header.version = crate::save::SCRIPT_FORMAT_VERSION;
+        }
+        if let Some(level) = self.active_level() {
+            if let Some(script_file) = self.find_script_by_stem(&level) {
+                script
+                    .header
+                    .set_current_script(Some(script_file.file_name.as_str()));
+            }
+        }
+        if self
+            .baseline_save
+            .as_ref()
+            .is_some_and(|save| save.script.flags.is_empty() && self.vm.variables().is_empty())
+        {
+            // Keep originally empty flag lists empty.
+        }
+        script.flags = self.build_script_flags(&script.flags);
+        if self.baseline_save.is_none() {
+            script.script_files = self.loaded_script_files.iter().cloned().collect::<Vec<_>>();
+            if script.script_files.is_empty() {
+                script.script_files = self
+                    .scripts
+                    .iter()
+                    .map(|script| script.file_name.clone())
+                    .collect::<Vec<_>>();
+            }
+        }
+        script
+    }
+
+    fn build_script_flags(&self, previous: &[ScriptFlag]) -> Vec<ScriptFlag> {
+        let variables = self.vm.variables();
+        let mut result = Vec::new();
+        let mut seen = BTreeSet::new();
+        for flag in previous {
+            let key = flag.name.to_ascii_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            if let Some(value) = variables.get(&key) {
+                result.push(ScriptFlag::new(&flag.name, *value as i16));
+                seen.insert(key);
+            }
+        }
+        let mut remaining: Vec<(&String, &i64)> = variables
+            .iter()
+            .filter(|(key, _)| !seen.contains(*key))
+            .collect();
+        remaining.sort_by(|left, right| left.0.cmp(right.0));
+        for (key, value) in remaining {
+            result.push(ScriptFlag::new(key, *value as i16));
+        }
+        result
+    }
+
+    /// Write the three save files to an arbitrary slot directory.
+    pub fn save_to_path(&mut self, dir: impl AsRef<Path>) -> Result<(), SessionError> {
+        let dir = dir.as_ref();
+        let slot = self
+            .loaded_slot
+            .or(self.last_saved_slot)
+            .unwrap_or_else(|| detect_slot_from_dir(dir).unwrap_or(-1));
+        let save = self.build_save_data(slot)?;
+        fs::create_dir_all(dir).map_err(|error| SessionError::Io {
+            path: dir.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        write_main_save(&dir.join("s_main.sav"), &save.main)?;
+        write_script_save(&dir.join("s_script.sav"), &save.script)?;
+        write_ai_save(&dir.join("s_ai.sav"), &save.ai)?;
+        self.baseline_save = Some(save);
+        self.last_saved_slot = Some(slot);
+        self.last_save_dir = Some(dir.to_path_buf());
+        Ok(())
+    }
+
+    /// Read and apply a save directory into this session.
+    pub fn load_from_path(&mut self, dir: impl AsRef<Path>) -> Result<(), SessionError> {
+        let dir = dir.as_ref();
+        let slot = detect_slot_from_dir(dir).unwrap_or(-1);
+        self.load_from_dir_with_slot(dir, Some(slot))
+    }
+
+    pub(crate) fn load_from_dir_with_slot(
+        &mut self,
+        dir: &Path,
+        slot: Option<i32>,
+    ) -> Result<(), SessionError> {
+        let main_path = resolve_slot_file(dir, "s_main.sav")?;
+        let script_path = resolve_slot_file(dir, "s_script.sav")?;
+        let ai_path = resolve_slot_file(dir, "s_ai.sav")?;
+        let main_bytes = fs::read(&main_path).map_err(|error| {
+            SessionError::Save(SaveError::Io {
+                path: main_path.clone(),
+                message: error.to_string(),
+            })
+        })?;
+        let script_bytes = fs::read(&script_path).map_err(|error| {
+            SessionError::Save(SaveError::Io {
+                path: script_path.clone(),
+                message: error.to_string(),
+            })
+        })?;
+        let ai_bytes = fs::read(&ai_path).map_err(|error| {
+            SessionError::Save(SaveError::Io {
+                path: ai_path.clone(),
+                message: error.to_string(),
+            })
+        })?;
+        let main = MainSave::parse(&main_bytes)?;
+        let script = ScriptSave::parse(&script_bytes)?;
+        let ai = AiSave::parse(&ai_bytes)?;
+        let save_slot = slot.unwrap_or(-1);
+        let save = SaveData::new(save_slot, main, script, ai);
+
+        // Apply area/map first so positions and script lookups work.
+        if !save.main.header.area.is_empty() {
+            let world = WorldMap::load(
+                &self.config.data_root,
+                &self.maps,
+                &save.main.header.area,
+                Some(&self.nwobj),
+            )
+            .map_err(SessionError::Map)?;
+            self.world = Some(world);
+            self.active_map = Some(save.main.header.area.clone());
+        }
+
+        // Reset per-level live state but keep script definitions and data.
+        self.reset_entity_store_preserving_definitions()?;
+        self.inventory.clear_characters();
+        self.inventory.shops.clear();
+        self.pending_job = None;
+        self.pending_wait = None;
+        self.pending_events.clear();
+        self.event_log.clear();
+        self.script_errors.clear();
+        self.levels_setups_run.clear();
+        self.timers = Default::default();
+        self.tick = 0;
+        self.rng = super::DeterministicRng::new(self.config.seed);
+        self.last_random = 0;
+        self.script_abort = false;
+        self.script_paused = false;
+        self.script_logon = true;
+        self.player_model = None;
+        self.profile_flags.clear();
+        self.remembered_ep = None;
+        self.script_hooks = Default::default();
+        self.reset_dialogue_transient();
+
+        // Items.
+        let mut pool = ItemPool::new();
+        for (index, record) in save.main.items.iter().enumerate() {
+            pool.put_slot(
+                ItemId(index as u32),
+                Some(item_instance_from_record(record)),
+            );
+        }
+        self.items = pool;
+
+        // Characters and their inventory/equipment references.
+        for record in &save.main.characters {
+            let spawn = character_spawn_from_record(record, self.world.as_ref())?;
+            let id = self.entities.spawn_character(spawn)?;
+            let character_name = self
+                .entities
+                .character(id)
+                .map(|character| character.script_id.clone())
+                .unwrap_or_else(|_| record.name.clone());
+            if self.entities.definition(&character_name).is_none() {
+                let _ = self
+                    .entities
+                    .define_character(crate::entity::CharacterDefinition::new(
+                        &character_name,
+                        &character_name,
+                    ));
+            }
+            let _ = self
+                .dialogue
+                .profiles_mut()
+                .register_character(&character_name, &character_name);
+            let inventory = inventory_from_record(record);
+            self.inventory.insert(&character_name, inventory);
+        }
+
+        // Doors.
+        for record in &save.main.doors {
+            let spawn = door_spawn_from_record(record)?;
+            self.entities.add_door(spawn)?;
+        }
+
+        // Shops.
+        for record in &save.main.shops {
+            let count = (record.item_count as usize).min(record.stock_refs.len());
+            let mut shop = Shop::with_fields(
+                record.name.clone(),
+                record.field_20,
+                record.field_22,
+                record.scalar_24,
+                record.scalar_28,
+            );
+            shop.restore_stock(record.stock_refs[..count].iter().copied());
+            self.inventory.shops.push(shop);
+        }
+
+        // Flags replace the VM variable table.
+        self.vm.clear_variables();
+        for flag in &save.script.flags {
+            self.vm.set_variable(&flag.name, i64::from(flag.value));
+        }
+        self.current_script = save.script.header.current_script.clone();
+        self.loaded_script_files = save.script.script_files.iter().cloned().collect();
+        self.last_teleport = save.main.last_teleport.clone();
+        self.release = save.main.release.clone();
+        self.loaded_slot = Some(save_slot);
+        self.last_saved_slot = Some(save_slot);
+        self.baseline_save = Some(save);
+
+        if let Some(level) = self.active_level() {
+            if self.find_script_by_stem(&level).is_some() {
+                self.levels_setups_run.insert(level.to_ascii_lowercase());
+            }
+        }
+        // World placements for the active map (entity-side script objects).
+        self.spawn_visible_objects_for_active_map()?;
+        self.sync_inventory_gold_to_entities();
+        Ok(())
+    }
+
+    /// Save to a `SavePaths` slot under the configured data root.
+    pub fn save_slot(&mut self, slot: i32) -> Result<SavePaths, SessionError> {
+        let save = self.build_save_data(slot)?;
+        let paths = write_save_files(&self.config.data_root, &save)?;
+        self.baseline_save = Some(save);
+        self.last_saved_slot = Some(slot);
+        self.last_save_dir = Some(paths.slot_dir.clone());
+        Ok(paths)
+    }
+
+    /// Save to a menu slot and update `data/save.dat` metadata.
+    pub fn save_slot_with_metadata(
+        &mut self,
+        slot: i32,
+        name: &str,
+        level: i16,
+        timestamp: u32,
+    ) -> Result<SavePaths, SessionError> {
+        let save = self.build_save_data(slot)?;
+        let paths = crate::save::write_save_with_slot_metadata(
+            &self.config.data_root,
+            &save,
+            name,
+            level,
+            timestamp,
+        )?;
+        self.baseline_save = Some(save);
+        self.last_saved_slot = Some(slot);
+        self.last_save_dir = Some(paths.slot_dir.clone());
+        if (0..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
+            let dat_path = crate::save::save_dat_path(&self.config.data_root);
+            if let Ok(table) = crate::save::SaveDat::read_or_default(&dat_path) {
+                self.save_dat = table;
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Load from a `SavePaths` slot under the configured data root.
+    pub fn load_slot(&mut self, slot: i32) -> Result<(), SessionError> {
+        let paths = SavePaths::new(&self.config.data_root, slot);
+        self.load_from_dir_with_slot(&paths.slot_dir, Some(slot))?;
+        self.loaded_slot = Some(slot);
+        self.last_saved_slot = Some(slot);
+        Ok(())
+    }
+
+    /// Resolve paths for a save slot under the configured data root.
+    pub fn slot_paths(&self, slot: i32) -> SavePaths {
+        SavePaths::new(&self.config.data_root, slot)
+    }
+
+    /// Persisted slot metadata table (`data/save.dat`).
+    pub fn save_dat(&self) -> &crate::save::SaveDat {
+        &self.save_dat
+    }
+}
+
+fn detect_slot_from_dir(dir: &Path) -> Option<i32> {
+    let name = dir.file_name()?.to_str()?.to_ascii_lowercase();
+    let rest = name.strip_prefix("save")?;
+    rest.parse::<i32>().ok()
+}
+
+fn resolve_slot_file(dir: &Path, wanted: &str) -> Result<PathBuf, SessionError> {
+    let direct = dir.join(wanted);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.eq_ignore_ascii_case(wanted) && entry.path().is_file() {
+                    return Ok(entry.path());
+                }
+            }
+        }
+    }
+    Err(SessionError::Save(SaveError::MissingFile { path: direct }))
+}
+
+fn item_instance_from_record(record: &ItemRecord) -> ItemInstance {
+    let bucket = if record.layer == 0xFF {
+        0
+    } else {
+        record.layer
+    };
+    let capacity = record.child_count.min(25);
+    let children = if capacity > 0 {
+        Inventory::from_slots(
+            record
+                .children
+                .iter()
+                .take(usize::from(record.child_count.min(25)))
+                .map(|value| ItemId::from_save_index(*value))
+                .collect(),
+        )
+    } else {
+        Inventory::new(0)
+    };
+    ItemInstance {
+        def_ref: DefRef::new(bucket, record.placement_index),
+        type_byte: record.layer,
+        model_index: if record.model_index >= 0 {
+            Some(record.model_index as u32)
+        } else {
+            None
+        },
+        charges: record.charges,
+        durability: record.durability,
+        world_x: record.x,
+        world_z: record.height,
+        world_y: record.y,
+        padding_06: record.pad_06,
+        cell_next: ItemId::from_save_index(record.next),
+        name: record.name.clone(),
+        tag: record.tag.clone(),
+        slot_index: record.slot_index,
+        flags: ItemInstanceFlags::from_raw(record.flags),
+        stack_count: record.stack_count,
+        capacity: record.child_count,
+        children,
+        raw_tail: record.tail,
+    }
+}
+
+fn character_position_and_facing(world: Option<&WorldMap>, name: &str) -> (WorldPosition, f32) {
+    let Some(world) = world else {
+        return (WorldPosition::default(), 0.0);
+    };
+    if name.eq_ignore_ascii_case("P") {
+        if let Some(start) = world.player_start() {
+            return position_from_start(world, start);
+        }
+    }
+    let candidates = [
+        format!("p{}_START", name),
+        format!("p{}", name),
+        name.to_owned(),
+    ];
+    for candidate in &candidates {
+        if let Some(point) = world_named_position(world, candidate) {
+            let (x, y) = point.center();
+            let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+            return (WorldPosition::new(x, y, z), point.angle);
+        }
+    }
+    (WorldPosition::default(), 0.0)
+}
+
+fn position_from_start(world: &WorldMap, start: &PlayerStart) -> (WorldPosition, f32) {
+    let x = start
+        .x
+        .saturating_add(i32::from(start.size_a) / 2)
+        .clamp(0, i32::from(u16::MAX)) as u16;
+    let y = start
+        .y
+        .saturating_add(i32::from(start.size_b) / 2)
+        .clamp(0, i32::from(u16::MAX)) as u16;
+    let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+    (WorldPosition::new(x, y, z), start.angle)
+}
+
+fn character_spawn_from_record(
+    record: &CharacterRecord,
+    world: Option<&WorldMap>,
+) -> Result<CharacterSpawn, SessionError> {
+    let (position, facing) = character_position_and_facing(world, &record.name);
+    let mut spawn = CharacterSpawn::new(record.name.clone(), record.name.clone());
+    spawn.position = position;
+    spawn.facing = facing;
+    spawn.hp = record.hp;
+    spawn.max_hp = record.max_hp;
+    spawn.secondary = record.secondary;
+    spawn.ep = record.ep;
+    spawn.gold = record.gold;
+    spawn.flags = record.flags;
+    spawn.stats = record.stats;
+    spawn.unknown_3c = record.field_3c;
+    spawn.profile_floats = record.profile_floats;
+    spawn.unknown_a8 = record.field_a8;
+    spawn.raw_tail_b4 = record.stale_b4;
+    spawn.inventory_capacity = record.inventory_capacity;
+    spawn.raw_unknown_165 = record.stale_165;
+    spawn.serial_id = Some(record.sequence_id);
+    spawn.visible = true;
+    spawn.mcap = false;
+    spawn.actor_handle = if record.field_b0 != 0 {
+        Some(record.field_b0)
+    } else {
+        None
+    };
+    let mut actor_model = ActorModelState::default();
+    actor_model.profile_count = record.actor_tail.len() as u32;
+    actor_model.template_zeros = vec![0; record.actor_tail.len()];
+    actor_model.template_ones = record.actor_tail.clone();
+    actor_model.random_value = record.actor_3c;
+    actor_model.word_40 = record.actor_40;
+    spawn.actor_model = actor_model;
+    spawn.raw_record = None;
+    Ok(spawn)
+}
+
+fn inventory_from_record(record: &CharacterRecord) -> CharacterInventory {
+    let backpack = Inventory::from_slots(
+        record
+            .inventory_refs
+            .iter()
+            .map(|value| ItemId::from_save_index(*value))
+            .collect(),
+    );
+    let mut slots = [None; 19];
+    for (slot, value) in record.equipment_refs.iter().enumerate().take(19) {
+        slots[slot] = ItemId::from_save_index(*value);
+    }
+    let equipment = Equipment {
+        held: ItemId::from_save_index(record.held_refs[0]),
+        equipped_mirror: ItemId::from_save_index(record.held_refs[1]),
+        left_hand: ItemId::from_save_index(record.held_refs[2]),
+        slots,
+    };
+    CharacterInventory {
+        gold: record.gold,
+        backpack,
+        equipment,
+    }
+}
+
+fn entity_to_save_door_state(state: EntityDoorState) -> SaveDoorState {
+    match state {
+        EntityDoorState::Open => SaveDoorState::Open,
+        EntityDoorState::Closed => SaveDoorState::Closed,
+        EntityDoorState::Locked => SaveDoorState::Locked,
+        EntityDoorState::Closing => SaveDoorState::Closing,
+        EntityDoorState::Opening => SaveDoorState::Opening,
+        EntityDoorState::Locking => SaveDoorState::Locking,
+    }
+}
+
+fn save_to_entity_door_state(state: SaveDoorState) -> EntityDoorState {
+    match state {
+        SaveDoorState::Open => EntityDoorState::Open,
+        SaveDoorState::Closed => EntityDoorState::Closed,
+        SaveDoorState::Locked => EntityDoorState::Locked,
+        SaveDoorState::Closing => EntityDoorState::Closing,
+        SaveDoorState::Opening => EntityDoorState::Opening,
+        SaveDoorState::Locking => EntityDoorState::Locking,
+    }
+}
+
+fn door_spawn_from_record(record: &DoorRecord) -> Result<DoorSpawn, SessionError> {
+    let mut spawn = DoorSpawn::new(record.name.clone(), record.map.clone());
+    spawn.components = record
+        .components
+        .iter()
+        .map(|component| DoorComponent {
+            object_index: component.id,
+            closed_position: component.pos_a.map(|value| value as u32),
+            open_position: component.pos_b.map(|value| value as u32),
+            angle_1: component.angle_a,
+            angle_2: component.angle_b,
+        })
+        .collect();
+    spawn.component_count = Some(record.component_slots);
+    spawn.state = save_to_entity_door_state(record.state);
+    spawn.flags = record.door_flags;
+    spawn.speed = record.speed;
+    spawn.closed_ratio = Some(record.closed_ratio);
+    spawn.keys = Vec::new();
+    spawn.raw_record = None;
+    Ok(spawn)
+}
+
+impl GameSession {
+    /// Build entity object placements from NWOBJ.DAT and register them in the
+    /// entity store. Deterministic registration order matches the file order.
+    pub(crate) fn register_nwobj_placements(&mut self) -> Result<(), SessionError> {
+        let objects = self.nwobj.objects.clone();
+        for object in &objects {
+            let mut def = ObjectPlacementDef::from_nwobj(object)?;
+            if def.placement.is_none() {
+                let key = if let Some(key) = self.entities.placements().key_for_name(&def.id) {
+                    key
+                } else {
+                    self.entities.register_placement(
+                        0,
+                        PlacementDef {
+                            name: def.id.clone(),
+                            item_type: def.item_type.clone(),
+                            value: 100,
+                            orientation: 0,
+                            flags: 0,
+                        },
+                    )?
+                };
+                def.placement = Some(key);
+            }
+            self.entities.add_object_placement(def)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the entity store with a fresh one that keeps character
+    /// definitions and re-registers NWOBJ placements.
+    pub(crate) fn reset_entity_store_preserving_definitions(&mut self) -> Result<(), SessionError> {
+        let definitions: Vec<_> = self.entities.definitions().cloned().collect();
+        let mut store = crate::entity::EntityStore::new();
+        for definition in definitions {
+            let _ = store.define_character(definition);
+        }
+        self.entities = store;
+        self.register_nwobj_placements()?;
+        Ok(())
+    }
+
+    /// Spawn visible NWOBJ objects for the active map into the entity store.
+    pub(crate) fn spawn_visible_objects_for_active_map(
+        &mut self,
+    ) -> Result<Vec<ObjectId>, SessionError> {
+        let Some(level) = self.active_level() else {
+            return Ok(Vec::new());
+        };
+        let (result, events) = {
+            let world = self.world.as_ref();
+            let mut ctx = super::host::SessionEntityContext::new(world, None);
+            let result = self.entities.spawn_visible_map_objects(&level, &mut ctx);
+            (result, ctx.events)
+        };
+        self.pending_events.extend(events);
+        Ok(result?)
+    }
+}

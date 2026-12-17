@@ -545,7 +545,10 @@ impl CharacterRecord {
         })
     }
 
-    fn base_bytes(&self) -> Result<[u8; P_BASE_SIZE], SaveError> {
+    /// Build the raw `0x1D0`-byte P base record (without actor tail) from the
+    /// parsed fields, preserving raw name bytes and stale blocks. Used by the
+    /// session loader to seed entity raw-record templates.
+    pub fn base_bytes(&self) -> Result<[u8; P_BASE_SIZE], SaveError> {
         let name_raw = sync_fixed(&self.name, &self.name_raw, FILE, "P record name")?;
         for value in &self.profile_floats {
             validate_finite(*value, FILE, 0, "P profile float")?;

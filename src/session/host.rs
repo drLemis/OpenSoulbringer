@@ -1,0 +1,1059 @@
+//! Script host adapter and subsystem dispatch for `GameSession`.
+
+use std::collections::HashMap;
+
+use crate::dialogue::{self, CommandOutcome as DialogueOutcome};
+use crate::entity::{
+    EntityContext, EntityError, EntityMessage, NamedPosition,
+    handles_predicate as entity_handles_predicate,
+};
+use crate::inventory::{
+    CommandHost, CommandOutcome as InventoryOutcome, CommandProcessor, InventoryError,
+};
+use crate::script::{ScriptHost, Value, VmError};
+use crate::world::WorldMap;
+
+use super::GameSession;
+use super::error::SessionError;
+use super::events::SessionEvent;
+use super::state::{PendingWait, SessionInventoryState};
+
+/// Result of one session-level script action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActionOutcome {
+    Continue,
+    Wait(PendingWait),
+}
+
+/// Entity-context adapter backed by the active world and VM flag snapshot.
+pub(crate) struct SessionEntityContext<'a> {
+    pub world: Option<&'a WorldMap>,
+    pub variables: Option<&'a HashMap<String, i64>>,
+    pub events: Vec<SessionEvent>,
+}
+
+impl<'a> SessionEntityContext<'a> {
+    pub fn new(world: Option<&'a WorldMap>, variables: Option<&'a HashMap<String, i64>>) -> Self {
+        Self {
+            world,
+            variables,
+            events: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn world_named_position(world: &WorldMap, name: &str) -> Option<NamedPosition> {
+    let find = |points: &[crate::world::NamedPoint]| {
+        points
+            .iter()
+            .find(|point| point.id.eq_ignore_ascii_case(name))
+            .map(|point| NamedPosition {
+                name: point.id.clone(),
+                x: point.x.clamp(0, i32::from(u16::MAX)) as u16,
+                y: point.y.clamp(0, i32::from(u16::MAX)) as u16,
+                angle: point.angle,
+                size_a: point.size_a,
+                size_b: point.size_b,
+                linked_id: point.linked_id.clone(),
+            })
+    };
+    find(&world.text().spos).or_else(|| find(&world.text().tele))
+}
+
+impl EntityContext for SessionEntityContext<'_> {
+    fn current_map(&self) -> Option<&str> {
+        self.world.map(|world| world.entry().level.as_str())
+    }
+
+    fn find_position(&self, name: &str) -> Option<NamedPosition> {
+        let world = self.world?;
+        world_named_position(world, name)
+    }
+
+    fn point_in_area(&self, area: &str, x: u16, y: u16) -> bool {
+        let Some(world) = self.world else {
+            return false;
+        };
+        let Some(area) = world
+            .areas()
+            .iter()
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(area))
+        else {
+            return false;
+        };
+        let x = i32::from(x);
+        let y = i32::from(y);
+        area.rectangles.iter().any(|rect| rect.contains(x, y))
+    }
+
+    fn terrain_height(&self, x: u16, y: u16) -> Option<i32> {
+        self.world?.height_at(i32::from(x), i32::from(y))
+    }
+
+    fn script_flag_value(&self, name: &str) -> Option<i64> {
+        let variables = self.variables?;
+        Some(
+            variables
+                .get(&name.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0),
+        )
+    }
+
+    fn message(&mut self, message: EntityMessage) {
+        self.events.push(SessionEvent::Entity(message));
+    }
+}
+
+/// Inventory `CommandHost` backed by session-owned inventories and shops.
+pub(crate) struct SessionInventoryHost<'a> {
+    pub state: &'a mut SessionInventoryState,
+    pub current_map: String,
+}
+
+impl CommandHost for SessionInventoryHost<'_> {
+    fn current_map_tag(&self) -> &str {
+        &self.current_map
+    }
+
+    fn find_character(&self, name: &str) -> Option<usize> {
+        self.state.find_index(name)
+    }
+
+    fn character(&self, index: usize) -> Option<&crate::inventory::CharacterInventory> {
+        self.state
+            .characters
+            .get(index)
+            .map(|entry| &entry.inventory)
+    }
+
+    fn character_mut(&mut self, index: usize) -> Option<&mut crate::inventory::CharacterInventory> {
+        self.state
+            .characters
+            .get_mut(index)
+            .map(|entry| &mut entry.inventory)
+    }
+
+    fn player_index(&self) -> Option<usize> {
+        self.state.player_index()
+    }
+
+    fn is_player(&self, index: usize) -> bool {
+        self.state.player_index() == Some(index)
+    }
+
+    fn grant_world_item(
+        &mut self,
+        pool: &mut crate::inventory::ItemPool,
+        item: crate::inventory::ItemId,
+    ) -> Result<(), InventoryError> {
+        let map_tag = self.current_map.clone();
+        let instance = pool.get_mut(item)?;
+        if instance.tag == "new" || instance.tag.is_empty() {
+            instance.tag = map_tag;
+        }
+        Ok(())
+    }
+
+    fn delete_world_items_with_id(
+        &mut self,
+        pool: &mut crate::inventory::ItemPool,
+        db: &crate::inventory::ItemDatabase,
+        object_id: &str,
+    ) -> Result<usize, InventoryError> {
+        let def_ref = db.resolve_ref(object_id)?;
+        let map_tag = self.current_map.clone();
+        let ids: Vec<crate::inventory::ItemId> = pool
+            .iter_active()
+            .filter(|(_, instance)| {
+                instance.def_ref == def_ref && instance.tag.eq_ignore_ascii_case(&map_tag)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in &ids {
+            let instance = pool.get_mut(*id)?;
+            instance.name = "Someone".to_owned();
+            instance.mark_deleted();
+            instance.clear_cell_link();
+        }
+        Ok(ids.len())
+    }
+
+    fn drop_item_to_world(
+        &mut self,
+        pool: &mut crate::inventory::ItemPool,
+        _db: &crate::inventory::ItemDatabase,
+        item: crate::inventory::ItemId,
+    ) -> Result<(), InventoryError> {
+        let map_tag = self.current_map.clone();
+        let instance = pool.get_mut(item)?;
+        instance.tag = map_tag;
+        instance.slot_index = 0;
+        Ok(())
+    }
+
+    fn find_world_container(
+        &mut self,
+        pool: &mut crate::inventory::ItemPool,
+        db: &crate::inventory::ItemDatabase,
+        container_id: &str,
+        container_name: &str,
+    ) -> Result<Option<crate::inventory::ItemId>, InventoryError> {
+        let def_ref = db.resolve_ref(container_id)?;
+        let map_tag = self.current_map.clone();
+        let found = pool
+            .iter_active()
+            .find(|(_, instance)| {
+                instance.def_ref == def_ref
+                    && instance.capacity > 0
+                    && instance.tag.eq_ignore_ascii_case(&map_tag)
+                    && (container_name.is_empty()
+                        || instance.name.eq_ignore_ascii_case(container_name))
+            })
+            .map(|(id, _)| id);
+        Ok(found)
+    }
+
+    fn identify_world_item(
+        &mut self,
+        pool: &mut crate::inventory::ItemPool,
+        db: &crate::inventory::ItemDatabase,
+        object_id: &str,
+        map_tag: &str,
+    ) -> Result<usize, InventoryError> {
+        let def_ref = db.resolve_ref(object_id)?;
+        let found = pool
+            .iter_active()
+            .find(|(_, instance)| {
+                instance.def_ref == def_ref
+                    && (instance.tag.eq_ignore_ascii_case(map_tag)
+                        || instance.name.eq_ignore_ascii_case(map_tag))
+            })
+            .map(|(id, _)| id);
+        if let Some(id) = found {
+            pool.get_mut(id)?.set_identified(true);
+            return Ok(1);
+        }
+        Ok(0)
+    }
+
+    fn shop(&self, name: &str) -> Option<&crate::inventory::Shop> {
+        self.state.shop(name)
+    }
+
+    fn shop_mut(&mut self, name: &str) -> Option<&mut crate::inventory::Shop> {
+        self.state.shop_mut(name)
+    }
+}
+
+/// `ScriptHost` implementation that borrows the live session while the VM is
+/// temporarily moved out for execution.
+pub(crate) struct SessionScriptHost<'a> {
+    pub session: &'a mut GameSession,
+    yield_requested: bool,
+}
+
+impl<'a> SessionScriptHost<'a> {
+    pub fn new(session: &'a mut GameSession) -> Self {
+        Self {
+            session,
+            yield_requested: false,
+        }
+    }
+}
+
+impl ScriptHost for SessionScriptHost<'_> {
+    fn predicate(&mut self, atom: &str) -> Result<bool, VmError> {
+        let empty = HashMap::new();
+        let variables = &empty;
+        self.session.predicate_with_variables(atom, variables)
+    }
+
+    fn predicate_with_variables(
+        &mut self,
+        atom: &str,
+        variables: &HashMap<String, i64>,
+    ) -> Result<bool, VmError> {
+        self.session.predicate_with_variables(atom, variables)
+    }
+
+    fn action(&mut self, command: &str, args: &[Value]) -> Result<(), VmError> {
+        let lower = command.to_ascii_lowercase();
+        let args: Vec<String> = args
+            .iter()
+            .map(|value| match value {
+                Value::Int(int) => int.to_string(),
+                Value::Word(text) | Value::Text(text) => text.clone(),
+            })
+            .collect();
+        match self.session.dispatch_action_strings(&lower, &args) {
+            Ok(ActionOutcome::Continue) => Ok(()),
+            Ok(ActionOutcome::Wait(wait)) => {
+                self.session.pending_wait = Some(wait);
+                self.yield_requested = true;
+                Ok(())
+            }
+            Err(error) => Err(VmError::new(0, Some(&lower), error.to_string())),
+        }
+    }
+
+    fn take_yield_request(&mut self) -> bool {
+        let requested = self.yield_requested;
+        self.yield_requested = false;
+        requested
+    }
+
+    fn last_choice(&self) -> i64 {
+        i64::from(self.session.dialogue.last_choice())
+    }
+
+    fn random_below(&mut self, upper: i64) -> Result<i64, VmError> {
+        if upper <= 0 {
+            return Err(VmError::at_line(
+                0,
+                format!("RAND bound must be positive, got {upper}"),
+            ));
+        }
+        let raw = self.session.rng.next_u64();
+        self.session.last_random = raw;
+        Ok((raw % upper as u64) as i64)
+    }
+}
+
+impl GameSession {
+    /// Active level name, if a map is loaded.
+    pub(crate) fn active_level(&self) -> Option<String> {
+        self.world
+            .as_ref()
+            .map(|world| world.entry().level.clone())
+            .or_else(|| self.active_map.clone())
+    }
+
+    pub(crate) fn predicate_with_variables(
+        &mut self,
+        atom: &str,
+        variables: &HashMap<String, i64>,
+    ) -> Result<bool, VmError> {
+        let lower = atom.to_ascii_lowercase();
+        match lower.as_str() {
+            "onesec" => return Ok(self.timers.onesec),
+            "halfsec" => return Ok(self.timers.halfsec),
+            "tenthsec" => return Ok(self.timers.tenthsec),
+            "tensec" => return Ok(self.timers.tensec),
+            "fivesec" => return Ok(self.timers.fivesec),
+            "onemin" => return Ok(self.timers.onemin),
+            "speaking" => return Ok(self.dialogue.is_speaking()),
+            "menuexit" => return Ok(self.dialogue.menu_exit()),
+            "epchanged"
+            | "creditspaused"
+            | "creditsskip"
+            | "hascrucibusrepairedsomething"
+            | "cc-"
+            | "incombat"
+            | "flying"
+            | "gotore"
+            | "hsactive" => return Ok(false),
+            _ => {}
+        }
+        if lower.starts_with("msg-") {
+            return Ok(self.dialogue.matches_message_condition(atom));
+        }
+        if lower.starts_with("lang-") {
+            let requested = atom.get(5..).unwrap_or("");
+            return Ok(self.dialogue.language().eq_ignore_ascii_case(requested));
+        }
+        if lower.starts_with("locked-") {
+            let name = atom.get("locked-".len()..).unwrap_or("");
+            return Ok(self
+                .entities
+                .find_character_by_name(name)
+                .map(|character| character.ai.locked)
+                .unwrap_or(false));
+        }
+        if lower.starts_with("canbehit-") {
+            let name = atom.get("canbehit-".len()..).unwrap_or("");
+            return Ok(self
+                .entities
+                .find_character_by_name(name)
+                .map(|character| character.ai.can_be_hit)
+                .unwrap_or(false));
+        }
+        if lower.starts_with("isfrozen-") {
+            let name = atom.get("isfrozen-".len()..).unwrap_or("");
+            return Ok(self
+                .entities
+                .find_character_by_name(name)
+                .map(|character| character.ai.frozen)
+                .unwrap_or(false));
+        }
+        if lower.starts_with("damaged-") {
+            let name = atom.get("damaged-".len()..).unwrap_or("");
+            return Ok(self
+                .entities
+                .find_character_by_name(name)
+                .map(|character| character.hp < character.max_hp)
+                .unwrap_or(false));
+        }
+        if lower.starts_with("afford-")
+            || lower.starts_with("isequiped-")
+            || lower.starts_with("isinshop-")
+            || lower.starts_with("isexamined-")
+        {
+            return self
+                .inventory_predicate(atom)
+                .map_err(|error| VmError::at_line(0, error.to_string()));
+        }
+        if lower.starts_with("pos-") {
+            let mut entity_result = false;
+            if entity_handles_predicate(atom) {
+                let result = {
+                    let world = self.world.as_ref();
+                    let ctx = SessionEntityContext::new(world, Some(variables));
+                    self.entities.handle_predicate(atom, &ctx)
+                };
+                entity_result = result.map_err(|error| {
+                    VmError::at_line(0, format!("entity predicate error: {error}"))
+                })?;
+            }
+            if entity_result {
+                return Ok(true);
+            }
+            return self
+                .inventory_pos_predicate(atom)
+                .map_err(|error| VmError::at_line(0, error.to_string()));
+        }
+        if entity_handles_predicate(atom) {
+            let result = {
+                let world = self.world.as_ref();
+                let ctx = SessionEntityContext::new(world, Some(variables));
+                self.entities.handle_predicate(atom, &ctx)
+            };
+            return result
+                .map_err(|error| VmError::at_line(0, format!("entity predicate error: {error}")));
+        }
+        // Unknown atoms in the original VM read as absent CFlags entry -> false.
+        Ok(false)
+    }
+
+    fn inventory_pos_predicate(&self, atom: &str) -> Result<bool, SessionError> {
+        let rest = atom.get(4..).unwrap_or("");
+        let Some((character_name, object_name)) = rest.split_once('-') else {
+            return Ok(false);
+        };
+        if character_name.is_empty() || object_name.is_empty() {
+            return Ok(false);
+        }
+        let Some(inventory) = self.inventory.find(character_name) else {
+            return Ok(false);
+        };
+        let mut candidates = vec![object_name.to_owned()];
+        if let Some((_key, placement)) = self.entities.placements().find_by_name(object_name) {
+            if !placement.item_type.eq_ignore_ascii_case(object_name) {
+                candidates.push(placement.item_type.clone());
+            }
+        }
+        for candidate in candidates {
+            if self.item_db.find_ref(&candidate).is_none() {
+                continue;
+            }
+            if inventory
+                .backpack
+                .find_by_id_recursive(&self.items, &self.item_db, &candidate)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+            if let Some(held) = inventory.equipment.held {
+                if self
+                    .items
+                    .get_active(held)
+                    .ok()
+                    .and_then(|instance| self.item_db.get(instance.def_ref))
+                    .is_some_and(|def| def.id.eq_ignore_ascii_case(&candidate))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn inventory_command(
+        &mut self,
+        tokens: &[String],
+    ) -> Result<InventoryOutcome, SessionError> {
+        let current_map = self.active_level().unwrap_or_default();
+        let outcome = {
+            let GameSession {
+                item_db,
+                items,
+                inventory,
+                ..
+            } = self;
+            let mut host = SessionInventoryHost {
+                state: inventory,
+                current_map,
+            };
+            let mut processor = CommandProcessor::new(item_db, items, &mut host);
+            processor.handle_command(tokens)?
+        };
+        self.sync_inventory_gold_to_entities();
+        Ok(outcome)
+    }
+
+    pub(crate) fn inventory_predicate(&mut self, atom: &str) -> Result<bool, SessionError> {
+        let current_map = self.active_level().unwrap_or_default();
+        let result = {
+            let GameSession {
+                item_db,
+                items,
+                inventory,
+                ..
+            } = self;
+            let mut host = SessionInventoryHost {
+                state: inventory,
+                current_map,
+            };
+            let mut processor = CommandProcessor::new(item_db, items, &mut host);
+            processor.handle_predicate(atom)?
+        };
+        Ok(result)
+    }
+
+    pub(crate) fn sync_inventory_gold_to_entities(&mut self) {
+        for entry in &self.inventory.characters {
+            if let Ok(character) = self.entities.character_by_name_mut(&entry.name) {
+                character.gold = entry.inventory.gold;
+            }
+        }
+    }
+
+    pub(crate) fn ensure_inventory_for_character(&mut self, name: &str) {
+        if self.inventory.find_index(name).is_some() {
+            return;
+        }
+        let mut inventory = crate::inventory::CharacterInventory::new();
+        if let Some(character) = self.entities.find_character_by_name(name) {
+            inventory.gold = character.gold;
+        }
+        self.inventory.insert(name, inventory);
+    }
+
+    pub(crate) fn handle_entity_action(
+        &mut self,
+        name: &str,
+        args: &[String],
+    ) -> Result<(), SessionError> {
+        let (result, events) = {
+            let world = self.world.as_ref();
+            let mut ctx = SessionEntityContext::new(world, None);
+            let result = self.entities.handle_command(name, args, &mut ctx);
+            (result, ctx.events)
+        };
+        self.pending_events.extend(events);
+        let result = result?;
+        match result {
+            crate::entity::CommandResult::CharacterDefined { script_id, profile } => {
+                let _ = self
+                    .dialogue
+                    .profiles_mut()
+                    .register_character(&script_id, &profile);
+            }
+            crate::entity::CommandResult::CharacterPlaced { character_id, .. } => {
+                let name_and_profile = self
+                    .entities
+                    .character(character_id)
+                    .ok()
+                    .map(|character| (character.script_id.clone(), character.profile.clone()));
+                if let Some((character_name, profile)) = name_and_profile {
+                    self.ensure_inventory_for_character(&character_name);
+                    if !profile.trim().is_empty() {
+                        let _ = self
+                            .dialogue
+                            .profiles_mut()
+                            .register_character(&character_name, &profile);
+                    }
+                }
+            }
+            crate::entity::CommandResult::CharacterRemoved { name, .. } => {
+                self.inventory.remove(&name);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dispatch_action_strings(
+        &mut self,
+        name: &str,
+        args: &[String],
+    ) -> Result<ActionOutcome, SessionError> {
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "wait" => {
+                if args.is_empty() || args.len() > 1 {
+                    return Err(SessionError::InvalidState(
+                        "Wait expects one tick argument".to_owned(),
+                    ));
+                }
+                let ticks = args[0].parse::<i64>().map_err(|_| {
+                    SessionError::InvalidState(format!("invalid Wait argument {:?}", args[0]))
+                })?;
+                if ticks <= 0 {
+                    return Ok(ActionOutcome::Continue);
+                }
+                return Ok(ActionOutcome::Wait(PendingWait::Ticks {
+                    remaining: ticks as u64,
+                }));
+            }
+            "loadscript" => {
+                if args.len() != 1 {
+                    return Err(SessionError::InvalidState(
+                        "LoadScript expects one script file".to_owned(),
+                    ));
+                }
+                let Some(file_name) = self
+                    .find_script_by_file(&args[0])
+                    .map(|script| script.file_name.clone())
+                else {
+                    return Err(SessionError::MissingScript {
+                        name: args[0].clone(),
+                    });
+                };
+                self.loaded_script_files.insert(file_name.clone());
+                self.current_script = Some(file_name);
+                return Ok(ActionOutcome::Continue);
+            }
+            "unloadscript" => {
+                if args.len() != 1 {
+                    return Err(SessionError::InvalidState(
+                        "UnloadScript expects one script file".to_owned(),
+                    ));
+                }
+                let Some(script) = self.find_script_by_file(&args[0]) else {
+                    return Err(SessionError::MissingScript {
+                        name: args[0].clone(),
+                    });
+                };
+                let file = script.file_name.clone();
+                self.loaded_script_files.remove(&file);
+                return Ok(ActionOutcome::Continue);
+            }
+            "runs" | "trytoruns" | "runsetup" => {
+                return Err(SessionError::InvalidState(if lower == "runsetup" {
+                    "RunSetup has no registered SETUP block".to_owned()
+                } else {
+                    format!(
+                        "{} target is not registered: {}",
+                        if lower == "runs" { "RunS" } else { "TryToRunS" },
+                        args.first().map(String::as_str).unwrap_or("")
+                    )
+                }));
+            }
+            "logon" => {
+                self.script_logon = true;
+                return Ok(ActionOutcome::Continue);
+            }
+            "logoff" => {
+                self.script_logon = false;
+                return Ok(ActionOutcome::Continue);
+            }
+            "pause" => {
+                self.script_paused = true;
+                return Ok(ActionOutcome::Continue);
+            }
+            "unpause" => {
+                self.script_paused = false;
+                return Ok(ActionOutcome::Continue);
+            }
+            "abort" => {
+                self.script_abort = true;
+                return Ok(ActionOutcome::Continue);
+            }
+            "cancelabort" => {
+                self.script_abort = false;
+                return Ok(ActionOutcome::Continue);
+            }
+            "stepmode" | "swbp" => {
+                self.record_script_command(&lower, args);
+                return Ok(ActionOutcome::Continue);
+            }
+            "setpcmodel" => {
+                if let Some(model) = args.first() {
+                    self.player_model = Some(model.clone());
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "addmacroentry" | "addmacroentryloop" => {
+                self.script_hooks.macro_entries = self.script_hooks.macro_entries.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "addhexstone" => {
+                self.script_hooks.hex_stones = self.script_hooks.hex_stones.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "hexcompass" | "dohexstone" | "activatehexstone" => {
+                self.script_hooks.hex_compass_entries =
+                    self.script_hooks.hex_compass_entries.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "qladd" | "qladdscroll" | "qldelete" | "qlremove" => {
+                self.script_hooks.quest_log_entries =
+                    self.script_hooks.quest_log_entries.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "setcharset" | "charset" => {
+                if args.len() >= 2 {
+                    self.script_hooks
+                        .charsets
+                        .insert(args[0].to_ascii_lowercase(), args[1].clone());
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "addfilter" | "addfiltercompleteonsightofplayer" => {
+                let character = args.first().cloned().unwrap_or_default();
+                let filter = args.get(1).cloned().unwrap_or_default();
+                self.script_hooks.filters.push((character, filter));
+                return Ok(ActionOutcome::Continue);
+            }
+            "addcontrol"
+            | "delaycontrol"
+            | "pushcontrol"
+            | "popcontrol"
+            | "notificationcontrol"
+            | "setscriptflagcontrol"
+            | "switchonscriptflag"
+            | "switchonsightofplayer"
+            | "givesightofplayerto"
+            | "toscriptstancecontrol"
+            | "tostancecontrol"
+            | "setlevelset"
+            | "setgoodbad"
+            | "setmcap" => {
+                self.script_hooks.controls = self.script_hooks.controls.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "waituntildamaged" => {
+                self.script_hooks.deferred_waits =
+                    self.script_hooks.deferred_waits.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "off" => {
+                self.script_hooks.misc_commands = self.script_hooks.misc_commands.saturating_add(1);
+                return Ok(ActionOutcome::Continue);
+            }
+            "messagesoff" => {
+                self.messages_enabled = false;
+                return Ok(ActionOutcome::Continue);
+            }
+            "messageson" => {
+                self.messages_enabled = true;
+                return Ok(ActionOutcome::Continue);
+            }
+            "message" | "messageid" => {
+                let text = args.first().cloned().unwrap_or_default();
+                let duration = args.get(1).and_then(|value| value.parse::<i64>().ok());
+                self.pending_events
+                    .push(SessionEvent::Message { text, duration });
+                return Ok(ActionOutcome::Continue);
+            }
+            "clearmessage" => {
+                self.dialogue.clear_message_queue();
+                return Ok(ActionOutcome::Continue);
+            }
+            "changeprofile" => {
+                if args.len() >= 2 {
+                    let _ = self
+                        .dialogue
+                        .profiles_mut()
+                        .register_character(&args[0], &args[1]);
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "changeprofiletoidentified" | "changeprofiletonotidentified" => {
+                if let Some(profile) = args.first() {
+                    self.profile_flags.insert(
+                        profile.to_ascii_lowercase(),
+                        lower.ends_with("identified") && !lower.ends_with("notidentified"),
+                    );
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "changeprofiletodestiny" | "changeprofiletonotdestiny" => {
+                if let Some(profile) = args.first() {
+                    self.profile_flags.insert(
+                        format!("destiny:{}", profile.to_ascii_lowercase()),
+                        lower.ends_with("todestiny"),
+                    );
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "awardep" => {
+                if args.len() >= 2 {
+                    let amount = args[1].parse::<i64>().unwrap_or(0);
+                    if let Ok(character) = self.entities.character_by_name_mut(&args[0]) {
+                        if amount >= 0 {
+                            character.ep = character.ep.saturating_add(amount as u32);
+                        } else {
+                            character.ep =
+                                character.ep.saturating_sub(amount.unsigned_abs() as u32);
+                        }
+                    }
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "rememberep" => {
+                if let Some(name) = args.first() {
+                    if let Some(character) = self.entities.find_character_by_name(name) {
+                        self.remembered_ep = Some(character.ep);
+                    }
+                }
+                return Ok(ActionOutcome::Continue);
+            }
+            "resetstats" => {
+                self.record_script_command(&lower, args);
+                return Ok(ActionOutcome::Continue);
+            }
+            _ => {}
+        }
+
+        if dialogue::handles_command(&lower) {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let outcome = self.dialogue.handle_command(&lower, &refs)?;
+            if lower == "freezec" || lower == "unfreezec" {
+                if let Some(character_name) = args.first() {
+                    if let Ok(character) = self.entities.character_by_name_mut(character_name) {
+                        character.ai.frozen = lower == "freezec";
+                    }
+                }
+            }
+            let wait = match outcome {
+                DialogueOutcome::Completed | DialogueOutcome::Dropped => None,
+                DialogueOutcome::WaitSpeech => Some(PendingWait::Speech),
+                DialogueOutcome::WaitChoice => Some(PendingWait::Choice),
+                DialogueOutcome::WaitCharacter {
+                    char_id,
+                    timeout_ticks,
+                } => Some(PendingWait::Character {
+                    char_id,
+                    timeout_ticks,
+                }),
+            };
+            return Ok(match wait {
+                Some(wait) => ActionOutcome::Wait(wait),
+                None => ActionOutcome::Continue,
+            });
+        }
+
+        if is_inventory_command(&lower) {
+            return self.dispatch_inventory_action(&lower, args);
+        }
+
+        if crate::entity::handles_command(&lower) {
+            match self.handle_entity_action(&lower, args) {
+                Ok(()) => {}
+                Err(SessionError::Entity(
+                    EntityError::DoorNameNotFound(_) | EntityError::AmbiguousDoorName(_),
+                )) if is_door_command(&lower) => {
+                    self.record_script_command(&lower, args);
+                }
+                Err(SessionError::Entity(EntityError::CharacterNameNotFound(_)))
+                    if lower == "removec" || lower == "killc" =>
+                {
+                    self.record_script_command(&lower, args);
+                }
+                Err(error) => return Err(error),
+            }
+            return Ok(ActionOutcome::Continue);
+        }
+
+        Err(SessionError::UnsupportedCommand { command: lower })
+    }
+
+    fn dispatch_inventory_action(
+        &mut self,
+        name: &str,
+        args: &[String],
+    ) -> Result<ActionOutcome, SessionError> {
+        match name {
+            "awardob" => {
+                if args.len() != 3 && args.len() != 4 {
+                    return Err(SessionError::InvalidState(
+                        "AwardOb expects <char> <id> <name> [count]".to_owned(),
+                    ));
+                }
+                let mut tokens = vec![name.to_owned()];
+                tokens.extend(args.iter().cloned());
+                let resolved = self.resolve_inventory_id(&args[1]);
+                if resolved.is_none() {
+                    let id = args[1].clone();
+                    return Err(SessionError::MissingItem { id });
+                }
+                tokens[2] = resolved.expect("checked above");
+                let outcome = self.inventory_command(&tokens)?;
+                self.record_inventory_outcome(name, &outcome);
+                Ok(ActionOutcome::Continue)
+            }
+            "stock" | "restock" => {
+                if let Some(shop_name) = args.first() {
+                    self.inventory.ensure_shop(shop_name);
+                }
+                let mut tokens = vec![name.to_owned()];
+                tokens.extend(args.iter().cloned());
+                let outcome = self.inventory_command(&tokens)?;
+                self.record_inventory_outcome(name, &outcome);
+                Ok(ActionOutcome::Continue)
+            }
+            "deleteobjectsinworldwithid" => {
+                if args.len() != 1 {
+                    return Err(SessionError::InvalidState(
+                        "DeleteObjectsInWorldWithID expects an id".to_owned(),
+                    ));
+                }
+                let mut handled = false;
+                if let Some(resolved) = self.resolve_inventory_id(&args[0]) {
+                    let tokens = vec![name.to_owned(), resolved];
+                    match self.inventory_command(&tokens) {
+                        Ok(outcome) => {
+                            self.record_inventory_outcome(name, &outcome);
+                            handled = true;
+                        }
+                        Err(SessionError::Inventory(InventoryError::UnknownDefinition {
+                            ..
+                        })) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                if self.entities.placements().key_for_name(&args[0]).is_some() {
+                    self.handle_entity_action(name, args)?;
+                    handled = true;
+                }
+                if !handled {
+                    return Err(SessionError::MissingItem {
+                        id: args[0].clone(),
+                    });
+                }
+                Ok(ActionOutcome::Continue)
+            }
+            "deleteobjectsinbackpackwithid" => {
+                if args.len() != 2 && args.len() != 3 {
+                    return Err(SessionError::InvalidState(
+                        "DeleteObjectsInBackpackWithID expects <char> <id> [count]".to_owned(),
+                    ));
+                }
+                let Some(resolved) = self.resolve_inventory_id(&args[1]) else {
+                    return Err(SessionError::MissingItem {
+                        id: args[1].clone(),
+                    });
+                };
+                let mut tokens = vec![name.to_owned(), args[0].clone(), resolved];
+                if args.len() == 3 {
+                    tokens.push(args[2].clone());
+                }
+                let outcome = self.inventory_command(&tokens)?;
+                self.record_inventory_outcome(name, &outcome);
+                Ok(ActionOutcome::Continue)
+            }
+            "identifyobject" => {
+                if args.len() != 1 {
+                    return Err(SessionError::InvalidState(
+                        "IdentifyObject expects an id".to_owned(),
+                    ));
+                }
+                let mut handled = false;
+                if let Some(resolved) = self.resolve_inventory_id(&args[0]) {
+                    let tokens = vec![name.to_owned(), resolved];
+                    let outcome = self.inventory_command(&tokens)?;
+                    self.record_inventory_outcome(name, &outcome);
+                    handled = true;
+                }
+                if self.entities.placements().key_for_name(&args[0]).is_some() {
+                    self.handle_entity_action(name, args)?;
+                    handled = true;
+                }
+                if !handled {
+                    return Err(SessionError::MissingItem {
+                        id: args[0].clone(),
+                    });
+                }
+                Ok(ActionOutcome::Continue)
+            }
+            _ => {
+                let mut tokens = vec![name.to_owned()];
+                tokens.extend(args.iter().cloned());
+                let outcome = self.inventory_command(&tokens)?;
+                self.record_inventory_outcome(name, &outcome);
+                Ok(ActionOutcome::Continue)
+            }
+        }
+    }
+
+    fn resolve_inventory_id(&self, token: &str) -> Option<String> {
+        if self.item_db.find_ref(token).is_some() {
+            return Some(token.to_owned());
+        }
+        if let Some((_key, placement)) = self.entities.placements().find_by_name(token) {
+            if self.item_db.find_ref(&placement.item_type).is_some() {
+                return Some(placement.item_type.clone());
+            }
+        }
+        None
+    }
+
+    fn record_script_command(&mut self, command: &str, args: &[String]) {
+        self.pending_events.push(SessionEvent::ScriptCommand {
+            command: command.to_owned(),
+            args: args.to_vec(),
+        });
+    }
+
+    fn record_inventory_outcome(&mut self, command: &str, outcome: &InventoryOutcome) {
+        let summary = format!("{outcome:?}");
+        self.pending_events.push(SessionEvent::InventoryCommand {
+            command: command.to_owned(),
+            summary,
+        });
+    }
+}
+
+fn is_door_command(name: &str) -> bool {
+    matches!(
+        name,
+        "adddoorkey"
+            | "idoorclosed"
+            | "idoorlocked"
+            | "idooropen"
+            | "notadoor"
+            | "rdoorclosed"
+            | "rdoorlocked"
+            | "rdooropen"
+            | "setdoorspeed"
+            | "setdoorspeedall"
+    )
+}
+
+fn is_inventory_command(name: &str) -> bool {
+    matches!(
+        name,
+        "awardob"
+            | "awardobjtocontainerinbackpack"
+            | "awardobjtocontainerinworld"
+            | "gold+"
+            | "gold-"
+            | "deleteobjectsinbackpackwithid"
+            | "deleteobjectinbackpackwithidanddebstr"
+            | "deleteobjectsinworldwithid"
+            | "deleteobjectinworldwithidanddebstr"
+            | "makeheld"
+            | "getoutheldob"
+            | "looseob"
+            | "setobjinlefthand"
+            | "setnoobjinlefthand"
+            | "identify"
+            | "identifyobject"
+            | "damageiteminbackpackwithid"
+            | "stock"
+            | "restock"
+            | "delstock"
+    )
+}

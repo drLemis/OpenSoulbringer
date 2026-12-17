@@ -41,6 +41,12 @@ impl Inventory {
         Self::new(BACKPACK_SLOTS)
     }
 
+    /// Restore a container directly from saved slot references. Used by the
+    /// save loader so slot order and capacity survive byte-for-byte.
+    pub fn from_slots(slots: Vec<Option<ItemId>>) -> Self {
+        Self { slots }
+    }
+
     pub fn capacity(&self) -> usize {
         self.slots.len()
     }
