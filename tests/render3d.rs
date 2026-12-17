@@ -261,12 +261,15 @@ fn deterministic_frame_is_byte_identical_across_runs() {
 fn page_decode_and_palette_errors_are_reported() {
     let fixture = fixture_with_pages();
     let palette = Palette::load(&fixture.root).expect("palette");
-    let page = TexturePage::load(&fixture.root, 0, &palette, true).expect("page 0");
+    let page = TexturePage::load(&fixture.root, 0, &palette, false).expect("page 0");
     assert_eq!((page.width, page.height), (256, 256));
     assert_eq!(page.rgba.len(), 256 * 256 * 4);
-    // Flipped row 255 is file row 0; index at (0,0) is palette 0 (black).
-    assert_eq!(page.sample_rgba(0.0, 255.5 / 256.0), Some([0, 0, 0, 255]));
-    let missing = TexturePage::load(&fixture.root, 200, &palette, true).expect_err("missing page");
+    // Top-down row 0 column 32 is palette index 1 (white in the fixture).
+    assert_eq!(
+        page.sample_rgba(32.5 / 256.0, 0.5 / 256.0),
+        Some([255, 255, 255, 255])
+    );
+    let missing = TexturePage::load(&fixture.root, 200, &palette, false).expect_err("missing page");
     assert!(matches!(missing, Render3dError::Io { .. }));
     let err = Palette::parse(&[0u8; 3]).expect_err("short palette");
     assert!(err.contains("768"));

@@ -8,9 +8,8 @@
 //! - Default new-level camera (`0x004547d0`), `cam.dat` presets, and the
 //!   `CAM` section of a save (`s_main.sav`).
 //! - `data/tpageNN.bin` pages decoded through `data/RPG.PAL` (6-bit palette
-//!   expanded to A1R5G5B5). The raw `.bin` pages are stored bottom-up, so the
-//!   decoder flips rows so that `v = 0` samples the same texels as the
-//!   original D3D7 canvas.
+//!   expanded to A1R5G5B5). Raw `.bin` rows are top-down and sampled directly
+//!   (`v = 0` is file row 0); `flip_page_v` exists only as a calibration probe.
 //! - Terrain mesh building from a loaded [`crate::world::WorldMap`]: normal
 //!   cells use the four neighbor cell heights, the fixed `0-2` diagonal, UVs
 //!   `(us >> 16) / 256`, per-corner distance fade and shade ramp, and special

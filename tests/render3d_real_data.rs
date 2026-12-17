@@ -39,8 +39,8 @@ fn load_eriv() -> (PathBuf, WorldMap) {
 /// The reference frame was taken at Allis's hut in `eriv`, not at the save-1
 /// jetty camera. This pose was fitted by maximizing texture correlation against
 /// the reference frame with the terrain-only renderer.
-pub const REFERENCE_CAPTURE_EYE: [f32; 3] = [14_650.3, 5_558.3, 1_534.0];
-pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = [14_618.5, 4_573.6, 518.4];
+pub const REFERENCE_CAPTURE_EYE: [f32; 3] = [13_324.2, 4_653.3, 1_598.0];
+pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = [15_336.0, 4_526.6, 410.5];
 
 fn capture_camera() -> Camera {
     Camera::new(REFERENCE_CAPTURE_EYE, REFERENCE_CAPTURE_TARGET)
@@ -129,6 +129,45 @@ fn eriv_cameras_match_research_projection() {
     let jetty = projection.project(19200.0, 4352.0, 128.0).expect("jetty");
     assert!((jetty.sx - 80.24).abs() < 0.05);
     assert!((jetty.sy - 299.27).abs() < 0.05);
+
+    // Cell corners around the camera target project into the expected screen
+    // region (terrain fills lower/middle screen, not just a strip).
+    let c17 = projection
+        .project(78.0 * 256.0, 17.0 * 256.0, 0.0)
+        .expect("cell 78,17");
+    assert!((c17.sx - 240.0).abs() < 3.0);
+    assert!((c17.sy - 322.0).abs() < 3.0);
+    let c19 = projection
+        .project(78.0 * 256.0, 19.0 * 256.0, 0.0)
+        .expect("cell 78,19");
+    assert!((c19.sx - 234.0).abs() < 3.0);
+    assert!((c19.sy - 389.0).abs() < 3.0);
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for cy in 1..=33u32 {
+        for cx in 62..=94u32 {
+            if let Some(cell) = world.cell(cx, cy) {
+                if let Some(p) =
+                    projection.project(cx as f32 * 256.0, cy as f32 * 256.0, cell.height as f32)
+                {
+                    if p.w > 10.0 {
+                        min_x = min_x.min(p.sx);
+                        max_x = max_x.max(p.sx);
+                        min_y = min_y.min(p.sy);
+                        max_y = max_y.max(p.sy);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "save-1 visible corner screen bbox in front of camera: x {:.1}..{:.1}, y {:.1}..{:.1}",
+        min_x, max_x, min_y, max_y
+    );
+    assert!(max_x - min_x > 500.0);
+    assert!(max_y - min_y > 250.0);
     // The calibrated hut-scene camera is a separate pose from save-1.
     assert_ne!(capture_camera(), save);
 }
@@ -151,6 +190,7 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     assert_eq!(save_stats.cells_considered, 33 * 33);
     assert_eq!(save_stats.normal_cells, 838);
     assert_eq!(save_stats.special_top_quads, 22);
+    assert_eq!(save_stats.special_walls, 9);
     assert_eq!(save_stats.triangles_emitted, 1736);
     assert!(save_stats.pages.contains(&0));
     assert!(save_stats.pages.contains(&10));
@@ -158,7 +198,11 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         save_stats.pages,
         vec![0, 1, 2, 4, 6, 7, 9, 10, 13, 14, 15, 23]
     );
-    assert!(nonblack_pixels(&save_frame) > 20_000);
+    assert!(
+        nonblack_pixels(&save_frame) > 150_000,
+        "save-1 terrain should fill most of the frame, got {} non-black pixels",
+        nonblack_pixels(&save_frame)
+    );
 
     let (default_frame, default_stats) =
         render_terrain(&root, &world, default_camera, &options).expect("default camera render");
@@ -168,6 +212,7 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     assert_eq!(default_stats.cells_considered, 33 * 33);
     assert_eq!(default_stats.normal_cells, 1079);
     assert_eq!(default_stats.special_top_quads, 0);
+    assert_eq!(default_stats.special_walls, 0);
     assert_eq!(default_stats.triangles_emitted, 2144);
     assert_eq!(default_stats.pages, vec![0, 1, 2, 4, 5, 6, 7, 8, 9, 10]);
     assert!(nonblack_pixels(&default_frame) > 20_000);
@@ -178,10 +223,15 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         .save_png(out_dir.join("eriv_capture_camera.png"))
         .expect("save eriv_capture_camera.png");
     assert_eq!(capture_stats.cells_considered, 33 * 33);
-    assert_eq!(capture_stats.normal_cells, 711);
-    assert_eq!(capture_stats.special_top_quads, 17);
-    assert_eq!(capture_stats.triangles_emitted, 1446);
-    assert!(nonblack_pixels(&capture_frame) > 20_000);
+    assert_eq!(capture_stats.normal_cells, 670);
+    assert_eq!(capture_stats.special_top_quads, 21);
+    assert_eq!(capture_stats.special_walls, 15);
+    assert_eq!(capture_stats.triangles_emitted, 1364);
+    assert_eq!(
+        capture_stats.pages,
+        vec![0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 13, 14, 15, 23, 26]
+    );
+    assert!(nonblack_pixels(&capture_frame) > 150_000);
     eprintln!("save stats: {:?}", save_stats);
     eprintln!("default stats: {:?}", default_stats);
     eprintln!("capture stats: {:?}", capture_stats);
@@ -193,7 +243,7 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     unshaded
         .save_png(out_dir.join("eriv_capture_camera_unshaded.png"))
         .expect("save eriv_capture_camera_unshaded.png");
-    assert!(nonblack_pixels(&unshaded) > 20_000);
+    assert!(nonblack_pixels(&unshaded) > 150_000);
 
     let reference = repo_root()
         .join("captures")

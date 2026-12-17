@@ -105,11 +105,15 @@ as `0x00511c60`:
 4. Alpha is forced to `255` (`0x8000` alpha bit in the A1R5G5B5 words), so
    palette pages are opaque.
 
-**Vertical flip (confirmed from the reference frame):** raw `.bin` rows are
-bottom-up DIB scanlines. The decoder uploads vertically flipped rows so that
-D3D `v = 0` addresses the same texels as the original canvas. Evidence: the
-`page15` `.spg` UV box `u 0..0.25, v 0..0.5` contains the 2-column x 4-row lit
-window only after the row flip, and the reference house shows that window.
+**Row order (corrected diagnosis):** raw `.bin` rows are top-down. The D3D7
+sampler's `v = 0` addresses file row 0 directly, so the decoder uploads rows
+without a flip. The earlier bottom-up/DIB-flip assumption made save-1 terrain
+render almost entirely black (about 26k non-black pixels): the UVs stayed in
+place while the sampled rows moved, so most triangles sampled mismatched
+texture regions. With top-down decode and `flip_page_v: false`, the save-1
+frame covers about 211k non-black pixels. `TexturePage::parse(..., flip_v)` and
+`TerrainRenderOptions::flip_page_v` remain available only as calibration
+probes; the default path does not flip.
 
 Sampling is nearest (`FilterMode::Nearest`, bucket-0 point state). The Phase 3
 renderer's sampler uses clamp-to-edge, while D3D7 defaults to wrap; authored
@@ -230,17 +234,36 @@ barrel, player, snow particles, cursor, and HUD. Terrain-only renders cannot
 reach the full-frame gate. The original frame also does **not** align with the
 save-1 terrain location under a single camera:
 
-- The house window in the reference is the 2-column x 4-row window on
-  `data/tpage15.bin` sampled by `.spg` wall UVs (`u 0..0.25, v 0..0.5` after
-  the row flip). This is the Allis-hut scene (`hamrof.ob` roof plus `.spt`
-  type-0 wall cells around tiles `(60..64, 11..14)` and cobblestone page 4 /
-  snow-grass page 13 terrain).
+- The house window in the reference is on the `data/tpage15.bin` wall
+  `.spg` region (`u 0..0.25, v 0..0.5`). This is the Allis-hut scene
+  (`hamrof.ob` roof plus `.spt` type-0 wall cells around tiles `(60..64,
+  11..14)` and cobblestone page 4 / snow-grass page 13 terrain).
 - `save-1` `CAM` projects the research landmarks exactly, but points at the
   jetty/boat area (`target tile (78,17)`), where the map uses page 10
-  subtiles and different neighbour cells. A terrain camera fit for the hut
-  scene was attempted by texture correlation against the reference; the best
-  candidate found is included only as a calibration sample, and its residual
-  is large (not a solved capture camera).
+  subtiles and different neighbour cells. Its terrain-only frame now fills
+  the frame, but it is a different location from the reference.
+- The calibrated capture camera searches terrain correlation against the
+  reference and lands near the Allis-hut view (eye `(13324.2, 4653.3, 1598.0)`,
+  target `(15336.0, 4526.6, 410.5)`). It gives a closer composition, not an
+  exact pose: the texture-correlation residual remains substantial, and a
+  page-0 patterned strip appears on the far right where the reference shows
+  snow/grass.
+
+Coverage and diagnosis probes on save-1 (640x480, `TerrainRenderOptions`
+defaults unless noted):
+
+| Render | Non-black pixels | Notes |
+|---|---:|---|
+| Before row-order fix (old flip default) | ~26k | Mostly black; sampled rows shifted under fixed UVs |
+| `eriv_save1_camera.png` | 211,172 | 1,736 triangles; bbox `(0,103)-(639,479)` |
+| save-1 `--no-shade` | 228,348 | Same coverage as `--no-winding-cull` |
+| save-1 `--no-fade` | 228,347 | Fade accounts for ~18k rim pixels only |
+| save-1 `--no-winding-cull` | 228,348 | Cull removes 22 triangles, not the bulk terrain |
+
+The save-1 projection landmarks match the research values exactly, and the
+mesh emits 838 normal cells, 22 special top quads, 9 special walls (1,736
+triangles; 22 culled). The old black frame was therefore the texture row-order
+bug, not projection, winding, or fade.
 
 Rendered samples (640x480, `captures/parity_render3d/`):
 
@@ -248,7 +271,7 @@ Rendered samples (640x480, `captures/parity_render3d/`):
 |---|---|---|
 | `eriv_save1_camera.png` | shipped `save-1` `CAM` | 1089 / 838 / 22 / 9 / 1736 / 22 / `[0,1,2,4,6,7,9,10,13,14,15,23]` |
 | `eriv_default_camera.png` | `default_camera` | 1089 / 1079 / 0 / 0 / 2144 / 34 / `[0,1,2,4,5,6,7,8,9,10]` |
-| `eriv_capture_camera.png` | fitted candidate eye `(14650.3,5558.3,1534.0)` target `(14618.5,4573.6,518.4)` | 1089 / 711 / 17 / 15 / 1446 / 194 / `[0,1,2,3,4,5,6,7,8,9,10,13,14,15,23,26]` |
+| `eriv_capture_camera.png` | calibrated hut-scene eye `(13324.2,4653.3,1598.0)` target `(15336.0,4526.6,410.5)` | 1089 / 670 / 21 / 15 / 1364 / 394 / `[0,1,2,3,4,6,7,8,9,10,13,14,15,23,26]` |
 | `eriv_capture_camera_unshaded.png` | same camera, `--no-shade` | same geometry, white vertex colors |
 
 Measured pixel metrics against `captures/original/map-eriv.png` at RGB
@@ -258,28 +281,27 @@ hut/house, crates, barrel, tree, player, and cursor):
 
 | Sample | Full diff | World rect diff | Terrain-masked diff |
 |---|---:|---:|---:|
-| `eriv_save1_camera.png` | 71.30% | 76.51% | 80.48% |
-| `eriv_default_camera.png` | 84.56% | 85.98% | 87.66% |
-| `eriv_capture_camera.png` | 96.05% | 96.78% | 95.63% |
-| `eriv_capture_camera_unshaded.png` | 96.05% | 96.78% | 95.63% |
+| `eriv_save1_camera.png` | 80.37% | 76.41% | 80.31% |
+| `eriv_default_camera.png` | 87.32% | 86.08% | 87.76% |
+| `eriv_capture_camera.png` | 82.28% | 76.67% | 80.28% |
+| `eriv_capture_camera_unshaded.png` | 82.32% | 76.73% | 80.37% |
 
 Interpretation:
 
 - No parity gate is passed; these are honest terrain-only measurements.
-- `save-1` and `default` cameras are the verified research poses; their
-  metrics differ mainly because the reference world is the Allis-hut view,
-  not the save-1 jetty view.
-- The fitted capture candidate's raw diff is worse because its texture
-  correlation optimum (about 0.27 against terrain-only masks) prefers a
-  different composition than the reference. The three-point barrel/crate
-  anchor fits were inconsistent by 20-30 px, indicating either object
-  placement/height interpretation or a non-standard reference camera pose
-  that still needs a dedicated spike.
+- `save-1` and `default` cams are the verified research poses; their metrics
+  differ mainly because the reference world is the Allis-hut view, not the
+  save-1 jetty view.
+- The calibrated capture camera improves world/terrain composition relative
+  to the raw save-1 camera but still has a large residual because the
+  reference includes objects, effects, HUD, and slightly different terrain
+  texture mapping/palette behavior.
 - Remaining mismatch causes: missing `.ob` house/roof/crates/barrel/player
   models, missing `.ty7` sprites and snow particles, HUD/cursor, type `1..8`
   special polygons, exact type-0 wall UV orientation/lighting, page-10
-  black/unused subtiles around the jetty (possible adapter colorkey/page
-  mapping check), and the unresolved capture camera pose.
+  palette-index red dots and page-0 right-edge terrain mapping (possible
+  colorkey/page lookup/adapter check; not changed without evidence), and the
+  unresolved exact capture pose.
 
 ## Commands
 
@@ -297,12 +319,12 @@ cargo run --example render3d_terrain -- `
 cargo run --example render3d_terrain -- `
   'E:\SteamLibrary\steamapps\common\Soulbringer' eriv `
   captures/parity_render3d/eriv_capture_camera.png `
-  --camera cam 14650.3 5558.3 1534.0 14618.5 4573.6 518.4
+  --camera cam 13324.2 4653.3 1598.0 15336.0 4526.6 410.5
 
 cargo run --example render3d_terrain -- `
   'E:\SteamLibrary\steamapps\common\Soulbringer' eriv `
   captures/parity_render3d/eriv_capture_camera_unshaded.png `
-  --camera cam 14650.3 5558.3 1534.0 14618.5 4573.6 518.4 --no-shade
+  --camera cam 13324.2 4653.3 1598.0 15336.0 4526.6 410.5 --no-shade
 
 cargo test render3d
 cargo test --test render3d
@@ -319,18 +341,19 @@ target (the screen mapping recomputes from the formulas above).
   math, roll, inverse projection, UV high-word conversion, default camera,
   `cam.dat` parsing, synthetic `s_main.sav` `CAM` round-trip, terrain
   counts/diagonal/special top quads, no-shade behavior, shade/fade formulas,
-  page palette decode with synthetic `RPG.PAL`, deterministic byte-identical
-  frames, and invalid config/data errors.
+  top-down page palette decode and optional flip probe, deterministic
+  byte-identical frames, and invalid config/data errors.
 - `cargo test --test render3d_real_data -- --ignored --nocapture`: 2 passed,
-  0 failed. Covers `eriv` default/save camera landmarks, expected cell /
-  triangle / page counts, rendered samples, and printed metrics.
+  0 failed. Covers `eriv` default/save camera landmarks, save-1 visible
+  terrain bbox and non-black coverage, expected cell / triangle / wall / page
+  counts, rendered samples, and printed metrics.
 
 ## Next steps (P6.3 wave 2)
 
-1. **Reference camera spike:** resolve the capture camera with a landmark fit
-   using actual `.ob` objects (or scripted camera commands at the hut scene)
-   and pin which save/state the original capture represents. Re-run landmark
-   alignment against the house wall, road/snow boundary, barrel, and crates.
+1. **Reference camera residual:** tighten the hut-scene camera with actual
+   `.ob` objects (or scripted camera commands) and pin which save/state the
+   original capture represents. Re-run landmark alignment against the house
+   wall, road/snow boundary, barrel, and crates.
 2. **Objects (`.ob`):** ASCII parser with internal `(x,z,y)` order, planar UV
    layout `(u0..un, v0..vn)` (verified on `hamrof.ob` and `jetham.ob`), cell
    object lists, world transforms, bucket-2 depth sort by average `w`, and

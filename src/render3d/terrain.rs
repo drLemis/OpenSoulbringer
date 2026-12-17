@@ -69,7 +69,8 @@ pub struct TerrainRenderOptions {
     pub width: u32,
     pub height: u32,
     pub shade: ShadeOptions,
-    /// Decode bottom-up `.bin` pages so D3D7 `v = 0` matches the reference.
+    /// Keep raw `.bin` rows top-down so D3D7 `v = 0` samples file row 0
+    /// directly. The flag exists for calibration probes.
     pub flip_page_v: bool,
     /// Apply the original screen-space triangle winding cull.
     pub winding_cull: bool,
@@ -83,7 +84,7 @@ impl Default for TerrainRenderOptions {
             width: 640,
             height: 480,
             shade: ShadeOptions::retail(),
-            flip_page_v: true,
+            flip_page_v: false,
             winding_cull: true,
             page_remap: BTreeMap::new(),
         }

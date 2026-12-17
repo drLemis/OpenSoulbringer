@@ -3,11 +3,9 @@
 //! The palette loader `0x00511c60` multiplies each 6-bit `RPG.PAL` component by
 //! `4.0`, clamps at `256`, converts each channel to 5 bits (`>> 3`), and sets
 //! bit 15 (`A1R5G5B5`, all indices opaque). The GPU expands 5-bit channels by
-//! bit replication. The raw `.bin` pages are bottom-up rows (they were created
-//! as DIBs), so [`TexturePage::decode_rgba`] flips `v` while uploading unless
-//! the caller explicitly disables it. This makes D3D7 `v = 0` sample the same
-//! scanline that the original canvas samples (verified against the `page15`
-//! hut window UV region in the reference frame).
+//! bit replication. Raw `.bin` rows are top-down and upload row-for-row so
+//! D3D7 `v = 0` samples file row 0. `flip_v` exists only for calibration
+//! probes; the retail path (`TerrainRenderOptions::default`) does not flip.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,9 +72,9 @@ fn expand_6bit(value: u8) -> u8 {
 pub struct TexturePage {
     pub width: u32,
     pub height: u32,
-    /// Raw palette indices in file order (row 0 is the bottom scanline).
+    /// Raw palette indices in file order (row 0 is the top scanline).
     pub indices: Vec<u8>,
-    /// RGBA8 after palette lookup and vertical DIB flip.
+    /// RGBA8 after palette lookup; rows are flipped only when `flip_v` is set.
     pub rgba: Vec<u8>,
 }
 
@@ -180,7 +178,7 @@ impl TextureCache {
         &self.palette
     }
 
-    /// Whether pages are decoded with the bottom-up DIB flip.
+    /// Whether the optional vertical flip calibration probe is enabled.
     pub fn flip_v(&self) -> bool {
         self.flip_v
     }
@@ -271,26 +269,16 @@ mod tests {
     }
 
     #[test]
-    fn page_decode_applies_palette_and_bottom_up_flip() {
+    fn page_decode_applies_palette_and_optional_flip() {
         let palette = Palette::parse(&synthetic_palette()).expect("palette");
         let mut bytes = vec![0u8; PAGE_BYTES];
-        bytes[0] = 1; // file row 0, column 0 (bottom row)
+        bytes[0] = 1; // file row 0, column 0
         bytes[PAGE_WIDTH as usize] = 105; // file row 1, column 0
-        let flipped = TexturePage::parse(&bytes, &palette, true).expect("page");
-        assert_eq!(flipped.width, 256);
-        assert_eq!(flipped.height, 256);
-        // Output row 255 samples file row 0.
-        assert_eq!(
-            flipped.sample_rgba(0.0, 255.5 / 256.0),
-            Some([255, 123, 0, 255])
-        );
-        // Output row 254 samples file row 1.
-        assert_eq!(
-            flipped.sample_rgba(0.0, 254.5 / 256.0),
-            Some([198, 0, 0, 255])
-        );
 
+        // Default top-down decode: output row 0 samples file row 0.
         let unflipped = TexturePage::parse(&bytes, &palette, false).expect("page");
+        assert_eq!(unflipped.width, 256);
+        assert_eq!(unflipped.height, 256);
         assert_eq!(
             unflipped.sample_rgba(0.0, 0.5 / 256.0),
             Some([255, 123, 0, 255])
@@ -299,9 +287,20 @@ mod tests {
             unflipped.sample_rgba(0.0, 1.5 / 256.0),
             Some([198, 0, 0, 255])
         );
+
+        // Optional flip probe: output row 255 samples file row 0.
+        let flipped = TexturePage::parse(&bytes, &palette, true).expect("page");
+        assert_eq!(
+            flipped.sample_rgba(0.0, 255.5 / 256.0),
+            Some([255, 123, 0, 255])
+        );
+        assert_eq!(
+            flipped.sample_rgba(0.0, 254.5 / 256.0),
+            Some([198, 0, 0, 255])
+        );
         // Wrap sampling.
         assert_eq!(
-            flipped.sample_rgba(1.0, 255.5 / 256.0),
+            unflipped.sample_rgba(1.0, 0.5 / 256.0),
             Some([255, 123, 0, 255])
         );
     }
