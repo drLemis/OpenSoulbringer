@@ -36,9 +36,9 @@ use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
     configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
-    dialogue_view_from_session, draw_session_overlays_with_options, frame_limit_interval,
-    load_ui_assets_for_language, present_options_from_display, present_rgba_frame,
-    resolve_intro_path,
+    dialogue_view_from_session, draw_session_dialogue_overlay_with_options,
+    draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
+    present_options_from_display, present_rgba_frame, resolve_intro_path,
 };
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
 use super::inventory_view::InventoryViewOptions;
@@ -600,6 +600,9 @@ impl GameWindowApp {
                         eprintln!(
                             "warning: --camera save requested but no usable save CAM section is loaded; using default camera"
                         );
+                    }
+                    for warning in view.warnings() {
+                        eprintln!("warning: {warning}");
                     }
                     self.terrain = Some(view);
                     return;
@@ -1266,13 +1269,14 @@ impl GameWindowApp {
                 inventory_options: &self.inventory_options,
                 inventory_tooltips: self.inventory_tooltips,
                 camera_pan: self.camera_pan,
+                cursor: self.cursor_canvas,
                 screens: &self.screens,
             };
             draw_game_frame(
                 renderer,
                 self.ui.as_ref(),
                 &self.session,
-                self.terrain.as_ref(),
+                self.terrain.as_mut(),
                 self.world_resources.as_ref(),
                 &options,
             )
@@ -1774,6 +1778,7 @@ struct GameFrameOptions<'a> {
     inventory_options: &'a InventoryViewOptions,
     inventory_tooltips: bool,
     camera_pan: (f32, f32),
+    cursor: (f32, f32),
     screens: &'a ScreenStack,
 }
 
@@ -1865,12 +1870,18 @@ fn draw_game_frame(
     renderer: &mut Renderer,
     ui: Option<&TextUiAssets>,
     session: &GameSession,
-    terrain: Option<&TerrainView>,
+    terrain: Option<&mut TerrainView>,
     world_resources: Option<&WorldRenderResources>,
     options: &GameFrameOptions<'_>,
 ) -> Result<(), String> {
+    let mut render3d_hud = false;
     if let Some(terrain) = terrain {
-        terrain.draw(renderer)?;
+        terrain.draw_scene(
+            renderer,
+            session,
+            Some([options.cursor.0, options.cursor.1]),
+        )?;
+        render3d_hud = terrain.render3d_hud_enabled();
     } else {
         let snapshot = session
             .map_snapshot()
@@ -1906,14 +1917,25 @@ fn draw_game_frame(
         }
     }
     if ui.is_some() {
-        draw_session_overlays_with_options(
-            renderer,
-            session,
-            ui,
-            options.hovered_dialogue_row,
-            options.number_choices,
-            options.dialogue,
-        )?;
+        if render3d_hud {
+            draw_session_dialogue_overlay_with_options(
+                renderer,
+                session,
+                ui,
+                options.hovered_dialogue_row,
+                options.number_choices,
+                options.dialogue,
+            )?;
+        } else {
+            draw_session_overlays_with_options(
+                renderer,
+                session,
+                ui,
+                options.hovered_dialogue_row,
+                options.number_choices,
+                options.dialogue,
+            )?;
+        }
     } else {
         draw_fallback_dialogue(
             renderer,

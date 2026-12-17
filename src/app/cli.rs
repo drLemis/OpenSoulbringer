@@ -110,7 +110,7 @@ Play options:
   --seed <N>             Deterministic simulation/AI/combat seed (default 0)
   --auto-quit-after-ticks <N>  Exit after N in-game simulation ticks (smoke tests)
   --skip-intro           Do not play data\intro.bik before the main menu
-  --camera <save|default>  Terrain camera (default: save CAM when loaded, else default)
+  --camera <save|default|capture>  Scene camera (default: save CAM when loaded, else default)
   --parity               Reject non-default parity-affecting options
 
 Replay options:
@@ -127,7 +127,7 @@ Replay options:
   --inputs <FILE>        Line-based replay input script
   --save-on-exit <DIR> | --save <DIR>  Write save bundle on exit
   --width <N> --height <N>  Captured frame dimensions (default 640x480)
-  --camera <save|default>  Terrain camera (default: save CAM when loaded, else default)
+  --camera <save|default|capture>  Scene camera (default: save CAM when loaded, else default)
   --save-dir <DIR>       Save directory override
   --parity               Reject non-default parity-affecting options
   --quiet                Suppress progress and warnings
@@ -274,7 +274,7 @@ fn parse_language(value: &str) -> Result<LanguageSetting, ParseError> {
 fn parse_camera_preference(value: &str) -> Result<CameraPreference, ParseError> {
     CameraPreference::parse_name(value).ok_or_else(|| {
         ParseError::usage(format!(
-            "invalid camera mode '{value}' (expected save or default)"
+            "invalid camera mode '{value}' (expected save, default, or capture)"
         ))
     })
 }

@@ -9,8 +9,11 @@ use common::Fixture;
 use opensoulbringer::app::terrain::{
     CameraPreference, CameraSource, TerrainView, camera_from_save_section, select_camera,
 };
-use opensoulbringer::render3d::{TerrainRenderOptions, default_camera, render_terrain};
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer};
+use opensoulbringer::render3d::{
+    FullFrameOptions, ShadeOptions, SnowOptions, capture_camera, default_camera,
+    quantize_rgb565_buffer, render_full_frame,
+};
+use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::save::{CameraSection, WriteOptions, write_save_files_to_dir};
 use opensoulbringer::session::{GameSession, SessionConfig};
 
@@ -135,6 +138,11 @@ fn camera_selection_prefers_usable_save_cam_and_falls_back_to_default() {
     assert_eq!(decision.source, CameraSource::Save);
     assert_eq!(decision.camera, parsed);
 
+    // Explicit capture always selects the calibrated wave-2 parity camera.
+    let decision = select_camera(world, Some(&save), CameraPreference::Capture);
+    assert_eq!(decision.source, CameraSource::Capture);
+    assert_eq!(decision.camera, capture_camera());
+
     // Zero/degenerate CAM sections are rejected and fall back.
     let zero = CameraSection::default();
     assert_eq!(camera_from_save_section(&zero), None);
@@ -148,7 +156,7 @@ fn camera_selection_prefers_usable_save_cam_and_falls_back_to_default() {
     assert_eq!(decision.source, CameraSource::DefaultNoSaveCamera);
     assert_eq!(decision.camera, default);
 
-    // CLI parsing accepts only save/default.
+    // CLI parsing accepts save/default/capture.
     assert_eq!(
         CameraPreference::parse_name("save"),
         Some(CameraPreference::Save)
@@ -156,6 +164,10 @@ fn camera_selection_prefers_usable_save_cam_and_falls_back_to_default() {
     assert_eq!(
         CameraPreference::parse_name("default"),
         Some(CameraPreference::Default)
+    );
+    assert_eq!(
+        CameraPreference::parse_name("capture"),
+        Some(CameraPreference::Capture)
     );
     assert_eq!(CameraPreference::parse_name("auto"), None);
     assert_eq!(CameraPreference::parse_name("nope"), None);
@@ -182,7 +194,7 @@ fn loaded_session_exposes_save_camera_for_active_map_only() {
 }
 
 #[test]
-fn terrain_view_reuses_renderer_and_matches_render_terrain_pixels() {
+fn terrain_view_reuses_renderer_and_matches_render_full_frame_pixels() {
     let fixture = terrain_fixture();
     let session = session_with_demo(&fixture.root);
     let world = session.map().expect("world");
@@ -203,24 +215,45 @@ fn terrain_view_reuses_renderer_and_matches_render_terrain_pixels() {
         view.stats().triangles_emitted > 0,
         "synthetic terrain should emit triangles"
     );
+    // The synthetic fixture has no HUD assets or .ob models, so the view
+    // degrades to terrain + snow and reports text-HUD fallback.
+    assert!(!view.render3d_hud_enabled());
+    assert!(!view.warnings().is_empty());
 
     renderer.begin_frame().expect("begin frame");
     renderer.clear(Color::BLACK).expect("clear");
-    view.draw(&mut renderer).expect("draw terrain");
-    let frame = renderer.end_frame().expect("end frame");
+    view.draw_scene(&mut renderer, &session, None)
+        .expect("draw scene");
+    let raw_frame = renderer.end_frame().expect("end frame");
+    let quantized = quantize_rgb565_buffer(raw_frame.pixels());
+    let actual =
+        RgbaFrame::new(raw_frame.width(), raw_frame.height(), quantized).expect("quantized frame");
 
-    let options = TerrainRenderOptions {
+    let options = FullFrameOptions {
         width,
         height,
-        ..TerrainRenderOptions::default()
+        shade: ShadeOptions::retail(),
+        draw_objects: false,
+        character: None,
+        hud: None,
+        snow: SnowOptions {
+            tick: session.tick_count(),
+            ..SnowOptions::default()
+        },
+        rgb565_output: true,
+        ..FullFrameOptions::default()
     };
     let (expected, stats) =
-        render_terrain(&fixture.root, world, default_camera(world), &options).expect("render3d");
-    assert_eq!(stats.triangles_emitted, view.stats().triangles_emitted);
+        render_full_frame(&fixture.root, world, default_camera(world), &options)
+            .expect("render3d full frame");
     assert_eq!(
-        frame.pixels(),
+        stats.terrain.triangles_emitted,
+        view.stats().triangles_emitted
+    );
+    assert_eq!(
+        actual.pixels(),
         expected.pixels(),
-        "app terrain draw must match render3d render_terrain pixels"
+        "app wave-2 scene draw must match render3d render_full_frame pixels"
     );
 
     view.release(&mut renderer);
@@ -372,6 +405,31 @@ fn replay_camera_flag_default_and_explicit_save_fallback_are_deterministic() {
     assert!(!stderr(&output).contains("no usable save CAM"));
     assert_eq!(png_dimensions(&default_dir.join("frame_0.png")), (640, 480));
 
+    // Explicit capture camera is accepted and renders a different view.
+    let capture_dir = fixture.path("capture_camera");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--map",
+            "demo",
+            "--ticks",
+            "0",
+            "--checkpoint-ticks",
+            "0",
+            "--frames-dir",
+            capture_dir.to_str().unwrap(),
+            "--camera",
+            "capture",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(png_dimensions(&capture_dir.join("frame_0.png")), (640, 480));
+    assert_ne!(
+        fs::read(capture_dir.join("frame_0.png")).expect("capture frame"),
+        fs::read(default_dir.join("frame_0.png")).expect("default frame"),
+        "--camera capture must differ from --camera default"
+    );
+
     // Save a synthetic bundle (its CAM section is all zeros), then load it.
     let save_dir = fixture.path("save_bundle");
     let output = run_replay(
@@ -444,7 +502,7 @@ fn camera_flag_help_and_validation() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("--camera <save|default>"),
+        stdout.contains("--camera <save|default|capture>"),
         "stdout: {stdout}"
     );
 
@@ -456,7 +514,10 @@ fn camera_flag_help_and_validation() {
     assert_eq!(output.status.code(), Some(2));
     let err = stderr(&output);
     assert!(err.contains("invalid camera mode 'bogus'"), "stderr: {err}");
-    assert!(err.contains("expected save or default"), "stderr: {err}");
+    assert!(
+        err.contains("expected save, default, or capture"),
+        "stderr: {err}"
+    );
 
     let output = binary()
         .env_remove("SOULBRINGER_GAME_DIR")

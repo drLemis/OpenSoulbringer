@@ -888,3 +888,162 @@ screenshots.
   icons/actions/containers/shops, journal scrolling, save previews/rename,
   editable options/rebinding UI, and windowed manual GPU smoke in this batch
   (another agent was editing `src/render3d/**`).
+
+## P6.3 wave 2 app integration: full scene and capture camera
+
+Status: implemented, 2026-12-17. The in-game view in headless replay and
+windowed play now draws the `src/render3d` wave-2 full scene: level-page
+terrain, `.ob` objects, character sprites, snow, and render3d HUD/cursor.
+Earlier statements in the P6.3 wave 1 section that wave-2 objects, sprites,
+snow, and HUD were not drawn are superseded by this section. No file under
+`src/render3d/**` was edited.
+
+### What changed
+
+- `src/app/terrain.rs` (`TerrainView`):
+  - Uses `TextureCache::for_level(data_root, world.level_dir(), false)` so
+    level `bins.bin` pages override global `tpageNN.bin` pages.
+  - Builds the terrain mesh, `.ob` object mesh (`build_objects` with retail
+    shade and no backface cull), and the documented wave-2 character
+    placeholder profile (`Brigand1` under the first level code directory that
+    has it, matching `examples/render3d_scene.rs` defaults: anchor
+    `(267, 293)`, height 64 px, rotation 0, elevation 1.9635).
+  - Loads `HudAssets` and draws the render3d HUD/cursor with
+    `draw_hud`. Health and mana come from the live session player. The enemy
+    bar is suppressed (`None`) because the arrival reference has no enemy bar
+    and the exact original enemy-bar rule is still open.
+  - Draws terrain batches, objects (`draw_object_mesh`), cached character
+    sprites (`SpriteCache::draw_quads`), deterministic snow
+    (`SnowOptions` seed 0, count 140, tick = session tick), and HUD in the
+    wave-2 composition order.
+  - Terrain/page failures still return `Err` and use the existing legacy
+    orthographic fallback with a warning. Object, character, or HUD asset
+    failures degrade non-fatally and are reported through
+    `TerrainView::warnings()` (for example synthetic fixtures without `.ob`
+    files or HUD pages draw terrain + snow and keep the text HUD overlay).
+- `src/app/common.rs`: `render_session_frame` draws the full scene on a black
+  clear. When render3d HUD assets loaded, only the text dialogue overlay draws
+  on top so the text HUD does not double-draw. When render3d HUD assets are
+  missing, the existing text HUD + dialogue overlay path is used. Headless
+  frames receive `quantize_rgb565_buffer` output quantization after
+  `end_frame`, matching the reference 16-bit surface.
+- `src/app/window.rs`: the windowed loop uses the same `TerrainView::draw_scene`
+  and dialogue-only text overlay when render3d HUD is active. Existing P6.1
+  screens (`Pause`, `Inventory`, `Journal`, `Save`/`Load`, `Options`,
+  `Credits`, message popups), status line, dialogue log, and intro/main menu
+  remain on top and unchanged. The windowed path does not apply CPU RGB565
+  quantization because `WindowPresenter` presents the GPU target directly.
+- `src/app/cli.rs`: `--camera <save|default|capture>` on `play` and `replay`.
+  Absence is still `Auto` (save `CAM` when loaded and usable, else default
+  new-level camera). `--camera save` and `--camera default` are unchanged.
+
+### Camera usage for parity checkpoints
+
+`--camera capture` uses `render3d::capture_camera()` (eye
+`(12102.3, 4545.9, 1485.0)`, target `(14883.8, 4525.7, 128.7)`, roll 0,
+zoom 640). `parity/checkpoints.toml` `eriv-arrival` should add
+`--camera capture` to its `reimpl_command`; the full recipe is:
+
+```powershell
+opensoulbringer replay `
+  --inputs parity/inputs/eriv-arrival.txt `
+  --load save-1 --camera capture `
+  --checkpoint-dir <out_dir> --frames-dir <out_dir> `
+  --checkpoint-ticks 100 --parity --seed 0 --ticks 100
+```
+
+`parity/inputs/eriv-arrival.txt` does not change. At the current tree state
+(P6.4 dialogue changes), the existing script leaves line `Hx0001` active at
+tick 100, so the text dialogue overlay dims the frame. The samples below use
+`captures/game_loop/eriv-arrival-quiet.txt`, which is the parity input plus
+`skip_dialogue` at ticks `22..=100` to reach the post-dialogue reference state.
+When the parity script/state closes dialogue at tick 100, the command above
+matches directly.
+
+### Samples and measured diffs
+
+Commands used (original data root, `captures/game_loop/eriv-arrival-quiet.txt`,
+640x480, parity profile, seed 0, tick 100):
+
+```powershell
+opensoulbringer replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --inputs captures\game_loop\eriv-arrival-quiet.txt `
+  --load save-1 --camera capture --seed 0 --ticks 100 `
+  --checkpoint-ticks 100 `
+  --checkpoint-dir captures\game_loop\eriv_scene_capture `
+  --frames-dir captures\game_loop\eriv_scene_capture `
+  --parity --quiet
+```
+
+The same command with `--camera save` and `--camera default` produced the
+other two samples. New samples (each has `frame_100.png`, `checkpoint_100.json`,
+and `meta.json`):
+
+- `captures/game_loop/eriv_scene_save1/frame_100.png`
+- `captures/game_loop/eriv_scene_default/frame_100.png`
+- `captures/game_loop/eriv_scene_capture/frame_100.png`
+
+Honest `tools/frame_diff.py --threshold 2 --tolerance 2 --json` results against
+`captures/original/map-eriv.png` (307,200 pixels):
+
+| Frame | Differing pixels | Diff | Gate |
+|---|---:|---:|---|
+| `eriv_scene_save1` (save-1 `CAM`) | 221,041 | 71.9535% | FAIL |
+| `eriv_scene_default` (default camera) | 244,121 | 79.4665% | FAIL |
+| `eriv_scene_capture` (capture camera) | 209,408 | 68.1667% | FAIL |
+
+Additional checks:
+
+- `eriv_scene_capture/frame_100.png` vs
+  `captures/parity_render3d/eriv_full_capture_camera.png`: 0 differing pixels
+  at tolerance 0 (the app composition matches the wave-2 full-frame example).
+- `eriv_scene_save1/frame_100.png` vs
+  `captures/parity_render3d/eriv_full_save1_camera.png`: 0 differing pixels at
+  tolerance 0.
+- Non-black pixels: save-1 175,531; default 236,376; capture 219,094.
+- The 2% parity gate is not passed. Residuals are the wave-2 gaps documented
+  in `docs/notes/render3d-wave2.md`: fitted capture pose, sprite/profile
+  placeholder, HUD sub-pixel/font details, snow RNG, object ordering/filtering,
+  and terrain sampling.
+
+### Tests and results
+
+| Command | Result |
+|---|---|
+| `rustfmt --edition 2024` on touched Rust files | clean |
+| `cargo test --test app_terrain --test app_cli --test app_settings --test app_audio_cutscene --test replay_cli -- --test-threads=1` | `app_terrain` 7, `app_cli` 2, `app_settings` 8, `app_audio_cutscene` 7 (+1 ignored), `replay_cli` 5 passed, 0 failed |
+| `SOULBRINGER_GAME_DIR=... cargo test --test replay_real_data -- --ignored --nocapture --test-threads=1` (ran twice) | 4 passed, 0 failed both runs (~26.6 s each), including new `original_save_1_capture_camera_replay_is_deterministic` with 100-tick capture frame byte equality |
+| `cargo test --test app_window windowed_play_synthetic_map_auto_quits_and_saves_on_exit -- --ignored --test-threads=1` | 1 passed (fallback path) |
+| Manual real-data window smoke `play --load save-1 --width 320 --height 240 --skip-intro --auto-quit-after-ticks 2 --save-dir <temp>` | exit 0, full scene path, no terrain fallback warning, save files written |
+| `cargo test --lib --tests -- --test-threads=1` | All enabled tests passed, 0 failed (174 lib tests plus integration targets; original-data tests remain ignored). Two early attempts failed while another agent was mid-edit in `src/session/**` and `src/ai/**`; the final retry compiled and passed. |
+
+New/updated tests:
+
+- `tests/app_terrain.rs`: `--camera capture` selection/parsing/help/error text;
+  capture vs default frame difference; `draw_scene` + RGB565 quantization
+  matches `render3d::render_full_frame` on the synthetic fixture; fallback and
+  warning behavior unchanged.
+- `tests/replay_real_data.rs`: 100-tick `eriv-arrival` capture-camera replay
+  twice, byte-identical frames, non-black coverage, checkpoint map/tick.
+
+### Remaining gaps
+
+- **Windowed RGB565 output:** headless replay/play frames quantize to RGB565.
+  The windowed presenter shows the unquantized render target, so colors can
+  differ by the RGB565 rounding step.
+- **HUD state:** health/mana come from the session player, but the enemy bar is
+  suppressed and other HUD state is still the reference-arrival layout. The
+  windowed path draws the software cursor at the canvas pointer position; the
+  headless capture uses the reference cursor position `CURSOR_DEST`.
+- **Character and snow fidelity:** character sprites use the documented
+  `Brigand1` placeholder. Snow uses the deterministic generator with session
+  tick, not original `CueSnow` state.
+- **Parity input alignment:** current `parity/inputs/eriv-arrival.txt` leaves
+  a dialogue line active at tick 100 in the current shared tree; samples use
+  the extended quiet input to represent the post-dialogue reference frame.
+- **Camera controls:** camera commands, `cam.dat` presets, and player-follow
+  remain unwired. The selected pose is fixed per loaded map.
+- **Wave-2 render residuals:** full-frame diff remains ~68% at capture camera,
+  far above the 2% gate, for the reasons listed in
+  `docs/notes/render3d-wave2.md`.

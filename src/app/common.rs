@@ -16,6 +16,7 @@ use crate::config::{
     ResolvedConfig, SaveSection, normalize_root,
 };
 use crate::dialogue::load_uni_dictionary;
+use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
 use crate::renderer::{
     Color, FilterMode, PresentOptions, PresentRect, Quad, Rect, Renderer, RgbaFrame, TextureId,
     present_rect,
@@ -672,6 +673,27 @@ pub fn draw_session_overlays(
     )
 }
 
+/// Draw only the active dialogue overlay (no text HUD) onto the current
+/// renderer frame. Used when the render3d HUD/cursor composition already drew
+/// the original HUD, so the text HUD does not double-draw.
+pub fn draw_session_dialogue_overlay_with_options(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+    hovered_row: Option<usize>,
+    number_choices: bool,
+    render_options: DialogueRenderOptions,
+) -> Result<(), String> {
+    let Some(assets) = ui else {
+        return Ok(());
+    };
+    if let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
+        draw_dialogue_screen_with_options(renderer, assets, &dialogue, &render_options)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// Draw the HUD and active dialogue overlay with windowed QoL presentation
 /// options. Replay/headless paths always use the default options.
 pub fn draw_session_overlays_with_options(
@@ -694,42 +716,73 @@ pub fn draw_session_overlays_with_options(
     Ok(())
 }
 
-/// Render one headless frame of the current session (terrain or fallback world
-/// preview + overlays). When `terrain` is present the oblique `render3d`
-/// terrain view is drawn over a black clear; otherwise the legacy
-/// orthographic world preview is drawn.
+/// Render one headless frame of the current session (wave-2 terrain scene or
+/// fallback world preview + overlays). When `terrain` is present the full
+/// wave-2 scene (terrain, objects, sprites, snow, render3d HUD/cursor) is
+/// drawn over a black clear, only the dialogue text overlay is drawn on top,
+/// and the frame receives the RGB565 output quantization used by the reference
+/// 16-bit surface. Otherwise the legacy orthographic preview and text HUD are
+/// drawn.
 pub fn render_session_frame(
     renderer: &mut Renderer,
     session: &GameSession,
-    terrain: Option<&TerrainView>,
+    terrain: Option<&mut TerrainView>,
     world_resources: Option<&WorldRenderResources>,
     ui: Option<&TextUiAssets>,
     hovered_row: Option<usize>,
     number_choices: bool,
 ) -> AppResult<RgbaFrame> {
+    let mut terrain_scene = false;
     renderer
         .begin_frame()
         .map_err(|error| AppError::runtime(format!("renderer begin_frame failed: {error}")))?;
-    if let Some(terrain) = terrain {
-        renderer
-            .clear(Color::BLACK)
-            .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
-        terrain.draw(renderer).map_err(AppError::runtime)?;
-    } else {
-        let snapshot = session
-            .map_snapshot()
-            .map_err(|error| AppError::runtime(format!("cannot snapshot active map: {error}")))?;
-        renderer
-            .clear(Color::rgb(12, 14, 20))
-            .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
-        draw_world_snapshot(renderer, &snapshot, world_resources)
-            .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
+    match terrain {
+        Some(terrain) => {
+            terrain_scene = true;
+            renderer
+                .clear(Color::BLACK)
+                .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+            terrain
+                .draw_scene(renderer, session, Some(CURSOR_DEST))
+                .map_err(AppError::runtime)?;
+            if terrain.render3d_hud_enabled() {
+                draw_session_dialogue_overlay_with_options(
+                    renderer,
+                    session,
+                    ui,
+                    hovered_row,
+                    number_choices,
+                    DialogueRenderOptions::default(),
+                )
+                .map_err(AppError::runtime)?;
+            } else {
+                draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
+                    .map_err(AppError::runtime)?;
+            }
+        }
+        None => {
+            let snapshot = session.map_snapshot().map_err(|error| {
+                AppError::runtime(format!("cannot snapshot active map: {error}"))
+            })?;
+            renderer
+                .clear(Color::rgb(12, 14, 20))
+                .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+            draw_world_snapshot(renderer, &snapshot, world_resources)
+                .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
+            draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
+                .map_err(AppError::runtime)?;
+        }
     }
-    draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
-        .map_err(AppError::runtime)?;
-    renderer
+    let frame = renderer
         .end_frame()
-        .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
+        .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;
+    if terrain_scene {
+        let pixels = quantize_rgb565_buffer(frame.pixels());
+        RgbaFrame::new(frame.width(), frame.height(), pixels)
+            .map_err(|error| AppError::runtime(format!("frame quantization failed: {error}")))
+    } else {
+        Ok(frame)
+    }
 }
 
 /// Map resolved display present-pass QoL settings to renderer presenter

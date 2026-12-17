@@ -75,6 +75,24 @@ fn png_dimensions(path: &Path) -> (u32, u32) {
     (width, height)
 }
 
+fn decode_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        fs::File::open(path).expect("open png"),
+    ));
+    let mut reader = decoder.read_info().expect("png header");
+    let mut pixels = vec![0u8; reader.output_buffer_size().expect("png output size")];
+    let info = reader.next_frame(&mut pixels).expect("png frame");
+    pixels.truncate(info.buffer_size());
+    (info.width, info.height, pixels)
+}
+
+fn count_non_black_pixels(pixels: &[u8]) -> usize {
+    pixels
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
+        .count()
+}
+
 fn save_item_slots(checkpoint: &Value) -> usize {
     checkpoint["inventory"]["item_slots"]
         .as_u64()
@@ -287,4 +305,170 @@ fn original_save_slot_save_1_loads_in_replay() {
     )
     .expect("checkpoint JSON");
     assert_eq!(checkpoint["map"], "eriv");
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn original_save_1_replay_uses_terrain_camera_and_is_deterministic() {
+    let root = game_root();
+    let temp = TempDir::new("save1_terrain");
+    let config = temp.write("config.toml", "schema_version = 1\n");
+    let frames_a = temp.path("frames_a");
+    let frames_b = temp.path("frames_b");
+    let frames_default_camera = temp.path("frames_default_camera");
+    let root_str = root.to_string_lossy().into_owned();
+    let config_str = config.to_string_lossy().into_owned();
+    let frames_a_str = frames_a.to_string_lossy().into_owned();
+    let frames_b_str = frames_b.to_string_lossy().into_owned();
+    let frames_default_str = frames_default_camera.to_string_lossy().into_owned();
+
+    // Default camera selection on `--load save-1` must use the save CAM and
+    // render oblique terrain deterministically.
+    for frames in [&frames_a_str, &frames_b_str] {
+        let args = [
+            "--config",
+            &config_str,
+            "--data-root",
+            &root_str,
+            "--load",
+            "save-1",
+            "--seed",
+            "0",
+            "--ticks",
+            "1",
+            "--checkpoint-ticks",
+            "1",
+            "--frames-dir",
+            frames.as_str(),
+            "--quiet",
+        ];
+        let output = run_replay(&args);
+        assert!(
+            output.status.success(),
+            "terrain save-1 replay failed: {}",
+            stderr(&output)
+        );
+    }
+    let frame_a = frames_a.join("frame_1.png");
+    let frame_b = frames_b.join("frame_1.png");
+    assert_eq!(png_dimensions(&frame_a), (640, 480));
+    let bytes_a = fs::read(&frame_a).expect("frame A");
+    let bytes_b = fs::read(&frame_b).expect("frame B");
+    assert_eq!(
+        bytes_a, bytes_b,
+        "terrain replay frames must be deterministic"
+    );
+
+    let (width, height, pixels) = decode_png_rgba(&frame_a);
+    assert_eq!((width, height), (640, 480));
+    let non_black = count_non_black_pixels(&pixels);
+    assert!(
+        non_black > 100_000,
+        "save-1 terrain frame should cover the frame, non-black={non_black}"
+    );
+
+    // `--camera default` selects the verified new-level camera instead of the
+    // save CAM, producing a visibly different terrain view.
+    let args_default = [
+        "--config",
+        &config_str,
+        "--data-root",
+        &root_str,
+        "--load",
+        "save-1",
+        "--seed",
+        "0",
+        "--ticks",
+        "1",
+        "--checkpoint-ticks",
+        "1",
+        "--frames-dir",
+        &frames_default_str,
+        "--camera",
+        "default",
+        "--quiet",
+    ];
+    let output = run_replay(&args_default);
+    assert!(
+        output.status.success(),
+        "default-camera replay failed: {}",
+        stderr(&output)
+    );
+    let frame_default = frames_default_camera.join("frame_1.png");
+    assert_eq!(png_dimensions(&frame_default), (640, 480));
+    assert_ne!(
+        bytes_a,
+        fs::read(&frame_default).expect("default camera frame"),
+        "--camera default must differ from the save CAM terrain view"
+    );
+    let (_, _, default_pixels) = decode_png_rgba(&frame_default);
+    assert!(count_non_black_pixels(&default_pixels) > 100_000);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn original_save_1_capture_camera_replay_is_deterministic() {
+    let root = game_root();
+    let temp = TempDir::new("save1_capture");
+    let config = temp.write("config.toml", "schema_version = 1\n");
+    let frames_a = temp.path("frames_a");
+    let frames_b = temp.path("frames_b");
+    let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("parity")
+        .join("inputs")
+        .join("eriv-arrival.txt");
+    assert!(input.is_file(), "missing parity input {}", input.display());
+    let root_str = root.to_string_lossy().into_owned();
+    let config_str = config.to_string_lossy().into_owned();
+    let input_str = input.to_string_lossy().into_owned();
+    let frames_a_str = frames_a.to_string_lossy().into_owned();
+    let frames_b_str = frames_b.to_string_lossy().into_owned();
+
+    for frames in [&frames_a_str, &frames_b_str] {
+        let args = [
+            "--config",
+            &config_str,
+            "--data-root",
+            &root_str,
+            "--inputs",
+            &input_str,
+            "--load",
+            "save-1",
+            "--camera",
+            "capture",
+            "--seed",
+            "0",
+            "--ticks",
+            "100",
+            "--checkpoint-ticks",
+            "100",
+            "--frames-dir",
+            frames.as_str(),
+            "--quiet",
+        ];
+        let output = run_replay(&args);
+        assert!(
+            output.status.success(),
+            "capture-camera replay failed: {}",
+            stderr(&output)
+        );
+    }
+    let frame_a = frames_a.join("frame_100.png");
+    let frame_b = frames_b.join("frame_100.png");
+    assert_eq!(png_dimensions(&frame_a), (640, 480));
+    let bytes_a = fs::read(&frame_a).expect("capture frame A");
+    assert_eq!(
+        bytes_a,
+        fs::read(&frame_b).expect("capture frame B"),
+        "capture-camera replay frames must be deterministic"
+    );
+    let (width, height, pixels) = decode_png_rgba(&frame_a);
+    assert_eq!((width, height), (640, 480));
+    assert!(count_non_black_pixels(&pixels) > 100_000);
+    let checkpoint: Value = serde_json::from_str(
+        &fs::read_to_string(frames_a.join("checkpoint_100.json")).expect("read checkpoint 100"),
+    )
+    .expect("checkpoint JSON");
+    assert_eq!(checkpoint["map"], "eriv");
+    assert_eq!(checkpoint["tick"], 100);
 }

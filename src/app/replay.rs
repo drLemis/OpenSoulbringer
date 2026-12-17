@@ -211,7 +211,7 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
                 let frame = render_session_frame(
                     &mut renderer,
                     &session,
-                    terrain.as_ref(),
+                    terrain.as_mut(),
                     world_resources.as_ref(),
                     ui.as_ref(),
                     None,
@@ -306,11 +306,16 @@ fn prepare_terrain_view(
     let save_camera = session.loaded_camera_section();
     match TerrainView::prepare(renderer, data_root, world, save_camera.as_ref(), preference) {
         Ok(view) => {
-            if preference == CameraPreference::Save && view.camera_source() != CameraSource::Save {
-                if !quiet {
+            if !quiet {
+                if preference == CameraPreference::Save
+                    && view.camera_source() != CameraSource::Save
+                {
                     eprintln!(
                         "warning: --camera save requested but no usable save CAM section is loaded; using default camera"
                     );
+                }
+                for warning in view.warnings() {
+                    eprintln!("warning: {warning}");
                 }
             }
             Some(view)
