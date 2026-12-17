@@ -250,12 +250,8 @@ impl Renderer {
 
     /// Convert a rectangle in 640x480 canvas units to output-frame pixels.
     pub fn ui_to_output_rect(&self, canvas: Rect) -> Rect {
-        let (x0, y0) = ui_to_output_point(
-            canvas.x,
-            canvas.y,
-            self.target.width,
-            self.target.height,
-        );
+        let (x0, y0) =
+            ui_to_output_point(canvas.x, canvas.y, self.target.width, self.target.height);
         let (x1, y1) = ui_to_output_point(
             canvas.right(),
             canvas.bottom(),
@@ -564,7 +560,10 @@ impl Renderer {
 
     /// Decode one headerless raw `.b16` page (131,072 bytes) through
     /// [`crate::data::b16`] and upload it as a 256x256 texture.
-    pub fn create_texture_b16_page(&mut self, page_bytes: &[u8]) -> Result<TextureId, RendererError> {
+    pub fn create_texture_b16_page(
+        &mut self,
+        page_bytes: &[u8],
+    ) -> Result<TextureId, RendererError> {
         let image = decode_b16_page(page_bytes)?;
         self.create_texture_rgba(image.width, image.height, &image.pixels)
     }
@@ -658,7 +657,9 @@ impl Renderer {
         if slot.generation != texture.generation {
             return Err(unknown_texture_error(texture));
         }
-        slot.gpu.clone().ok_or_else(|| unknown_texture_error(texture))
+        slot.gpu
+            .clone()
+            .ok_or_else(|| unknown_texture_error(texture))
     }
 
     // ------------------------------------------------------------------
@@ -698,7 +699,8 @@ impl Renderer {
         if quad.dest.is_empty() {
             return Ok(());
         }
-        let Some(scissor) = scissor_rect(self.effective_clip(), self.target.width, self.target.height)
+        let Some(scissor) =
+            scissor_rect(self.effective_clip(), self.target.width, self.target.height)
         else {
             return Ok(());
         };
@@ -762,7 +764,8 @@ impl Renderer {
                 )));
             }
         }
-        let Some(scissor) = scissor_rect(self.effective_clip(), self.target.width, self.target.height)
+        let Some(scissor) =
+            scissor_rect(self.effective_clip(), self.target.width, self.target.height)
         else {
             return Ok(());
         };

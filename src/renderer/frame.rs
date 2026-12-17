@@ -111,9 +111,7 @@ impl RgbaFrame {
             message: format!("PNG encode failed: {err}"),
         };
         let mut png_writer = encoder.write_header().map_err(io_err)?;
-        png_writer
-            .write_image_data(&self.pixels)
-            .map_err(io_err)?;
+        png_writer.write_image_data(&self.pixels).map_err(io_err)?;
         png_writer.finish().map_err(io_err)?;
         Ok(())
     }
@@ -160,7 +158,10 @@ mod tests {
         frame.save_png(&path).expect("save png");
 
         let on_disk = fs::read(&path).expect("read png file");
-        assert_eq!(&on_disk[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(
+            &on_disk[..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        );
 
         let decoder = png::Decoder::new(BufReader::new(File::open(&path).expect("open png")));
         let mut reader = decoder.read_info().expect("png header");

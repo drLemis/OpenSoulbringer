@@ -17,7 +17,14 @@ fn init_headless(width: u32, height: u32) -> Renderer {
     Renderer::new(&config).unwrap_or_else(|err| panic!("headless renderer init failed: {err}"))
 }
 
-fn assert_pixel_near(frame: &opensoulbringer::renderer::RgbaFrame, x: u32, y: u32, expected: [u8; 4], tolerance: u8, label: &str) {
+fn assert_pixel_near(
+    frame: &opensoulbringer::renderer::RgbaFrame,
+    x: u32,
+    y: u32,
+    expected: [u8; 4],
+    tolerance: u8,
+    label: &str,
+) {
     let actual = frame
         .pixel(x, y)
         .unwrap_or_else(|| panic!("{label}: pixel ({x},{y}) is out of bounds"));
@@ -57,9 +64,9 @@ fn quadrant_b16_page() -> Vec<u8> {
     for y in 0..b16::HEIGHT {
         for x in 0..b16::WIDTH {
             let word: u16 = match (x < 128, y < 128) {
-                (true, true) => 0xFC00,  // opaque, r = 31 -> red
-                (false, true) => 0x83E0, // opaque, g = 31 -> green
-                (true, false) => 0x801F, // opaque, b = 31 -> blue
+                (true, true) => 0xFC00,   // opaque, r = 31 -> red
+                (false, true) => 0x83E0,  // opaque, g = 31 -> green
+                (true, false) => 0x801F,  // opaque, b = 31 -> blue
                 (false, false) => 0x0000, // transparent black
             };
             let offset = ((y as usize) * (b16::WIDTH as usize) + (x as usize)) * 2;
@@ -211,7 +218,10 @@ fn renderer_textured_quad_b16_page_and_container() {
     let from_decoded = renderer
         .upload_b16_page(&decoded)
         .expect("upload decoded b16 page");
-    assert_eq!(renderer.texture_size(from_decoded).expect("size"), (256, 256));
+    assert_eq!(
+        renderer.texture_size(from_decoded).expect("size"),
+        (256, 256)
+    );
     assert_eq!(renderer.texture_count(), 2);
 
     let draw_page = |renderer: &mut Renderer, texture| {
@@ -230,7 +240,10 @@ fn renderer_textured_quad_b16_page_and_container() {
     assert_eq!(frame.pixel(56, 56), Some([0, 0, 0, 255]));
 
     let decor_frame = draw_page(&mut renderer, from_decoded);
-    assert_eq!(frame, decor_frame, "byte and decoded b16 uploads must match");
+    assert_eq!(
+        frame, decor_frame,
+        "byte and decoded b16 uploads must match"
+    );
 
     // Raw bytes passed to the multi-page helper: one texture.
     let raw_ids = renderer
@@ -250,15 +263,25 @@ fn renderer_textured_quad_b16_page_and_container() {
     renderer.begin_frame().expect("begin container frame");
     renderer.clear(Color::BLACK).expect("clear");
     renderer
-        .draw_world_quad(&Quad::textured(container_ids[0], Rect::new(0.0, 0.0, 32.0, 64.0)))
+        .draw_world_quad(&Quad::textured(
+            container_ids[0],
+            Rect::new(0.0, 0.0, 32.0, 64.0),
+        ))
         .expect("draw container page 0");
     renderer
-        .draw_world_quad(&Quad::textured(container_ids[1], Rect::new(32.0, 0.0, 32.0, 64.0)))
+        .draw_world_quad(&Quad::textured(
+            container_ids[1],
+            Rect::new(32.0, 0.0, 32.0, 64.0),
+        ))
         .expect("draw container page 1");
     let frame = renderer.end_frame().expect("end container frame");
     assert_eq!(frame.pixel(8, 8), Some([0, 0, 255, 255]));
     assert_eq!(frame.pixel(40, 8), Some([255, 0, 0, 255]));
-    for id in container_ids.into_iter().chain(raw_ids).chain([from_bytes, from_decoded]) {
+    for id in container_ids
+        .into_iter()
+        .chain(raw_ids)
+        .chain([from_bytes, from_decoded])
+    {
         renderer.release_texture(id).expect("release");
     }
     assert_eq!(renderer.texture_count(), 0);
@@ -275,7 +298,14 @@ fn renderer_alpha_blending() {
         .draw_screen_rect(Rect::new(0.0, 0.0, 32.0, 64.0), Color::rgba(255, 0, 0, 128))
         .expect("draw translucent red");
     let frame = renderer.end_frame().expect("end frame");
-    assert_pixel_near(&frame, 8, 8, [128, 0, 127, 255], 2, "solid red alpha over blue");
+    assert_pixel_near(
+        &frame,
+        8,
+        8,
+        [128, 0, 127, 255],
+        2,
+        "solid red alpha over blue",
+    );
     assert_eq!(frame.pixel(40, 8), Some([0, 0, 255, 255]));
 
     // Half-transparent textured pixel and fully transparent texel.
@@ -297,13 +327,23 @@ fn renderer_alpha_blending() {
     renderer.begin_frame().expect("begin textured blend frame");
     renderer.clear(Color::BLUE).expect("clear blue");
     renderer
-        .draw_screen_quad(&Quad::textured(translucent, Rect::new(0.0, 0.0, 32.0, 64.0)))
+        .draw_screen_quad(&Quad::textured(
+            translucent,
+            Rect::new(0.0, 0.0, 32.0, 64.0),
+        ))
         .expect("draw translucent texture");
     renderer
         .draw_screen_quad(&Quad::textured(invisible, Rect::new(32.0, 0.0, 32.0, 64.0)))
         .expect("draw transparent texture");
     let frame = renderer.end_frame().expect("end textured blend frame");
-    assert_pixel_near(&frame, 8, 8, [128, 0, 127, 255], 2, "textured red alpha over blue");
+    assert_pixel_near(
+        &frame,
+        8,
+        8,
+        [128, 0, 127, 255],
+        2,
+        "textured red alpha over blue",
+    );
     assert_eq!(frame.pixel(40, 8), Some([0, 0, 255, 255]));
 
     // Opaque replacement.
@@ -456,20 +496,14 @@ fn renderer_world_depth_and_ui_order() {
     // Near red quad first, then far blue quad over the same pixels: depth test
     // must keep the near red quad.
     renderer
-        .draw_world_quad(
-            &Quad::solid(Rect::new(0.0, 0.0, 32.0, 32.0), Color::RED).with_z(0.2),
-        )
+        .draw_world_quad(&Quad::solid(Rect::new(0.0, 0.0, 32.0, 32.0), Color::RED).with_z(0.2))
         .expect("near red");
     renderer
-        .draw_world_quad(
-            &Quad::solid(Rect::new(0.0, 0.0, 32.0, 32.0), Color::BLUE).with_z(0.8),
-        )
+        .draw_world_quad(&Quad::solid(Rect::new(0.0, 0.0, 32.0, 32.0), Color::BLUE).with_z(0.8))
         .expect("far blue");
     // Far green quad with no nearer pixel: visible.
     renderer
-        .draw_world_quad(
-            &Quad::solid(Rect::new(32.0, 0.0, 32.0, 32.0), Color::GREEN).with_z(0.8),
-        )
+        .draw_world_quad(&Quad::solid(Rect::new(32.0, 0.0, 32.0, 32.0), Color::GREEN).with_z(0.8))
         .expect("far green");
     // UI draw at canvas (0,0,160,120) maps to output (0,0,16,16) and ignores
     // depth, so it draws over the world quad even at z = 0.
@@ -543,7 +577,10 @@ fn draw_deterministic_scene(
         .expect("UI quad");
     renderer.pop_clip_rect().expect("pop clip");
     renderer
-        .draw_screen_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::rgba(0, 255, 255, 48))
+        .draw_screen_rect(
+            Rect::new(0.0, 0.0, 64.0, 64.0),
+            Color::rgba(0, 255, 255, 48),
+        )
         .expect("screen tint");
     renderer.end_frame().expect("end frame")
 }
@@ -628,7 +665,12 @@ fn renderer_texture_release_invalidates_handle_and_reuses_slot() {
 #[test]
 fn renderer_invalid_config_texture_draw_and_frame_errors() {
     // Invalid config is rejected before GPU initialization.
-    for (width, height) in [(0, 64), (64, 0), (MAX_DIMENSION + 1, 64), (64, MAX_DIMENSION + 1)] {
+    for (width, height) in [
+        (0, 64),
+        (64, 0),
+        (MAX_DIMENSION + 1, 64),
+        (64, MAX_DIMENSION + 1),
+    ] {
         let err = Renderer::new(&RenderConfig::headless(width, height)).expect_err("bad config");
         assert!(matches!(err, RendererError::InvalidConfig(_)), "{err}");
     }
@@ -716,15 +758,18 @@ fn renderer_invalid_config_texture_draw_and_frame_errors() {
         Err(RendererError::InvalidDraw(_))
     ));
     assert!(matches!(
-        renderer.draw_world_quad(
-            &Quad::solid(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE).with_z(1.5)
-        ),
+        renderer
+            .draw_world_quad(&Quad::solid(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE).with_z(1.5)),
         Err(RendererError::InvalidDraw(_))
     ));
     assert!(matches!(
         renderer.draw_screen_quad(
-            &Quad::solid(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE)
-                .with_uv(UvRect::new(f32::NAN, 0.0, 1.0, 1.0))
+            &Quad::solid(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE).with_uv(UvRect::new(
+                f32::NAN,
+                0.0,
+                1.0,
+                1.0
+            ))
         ),
         Err(RendererError::InvalidDraw(_))
     ));
@@ -733,7 +778,10 @@ fn renderer_invalid_config_texture_draw_and_frame_errors() {
         Err(RendererError::InvalidDraw(_))
     ));
     assert!(matches!(
-        renderer.draw_world_triangles(&TriangleBatch::new(None, vec![Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, Color::WHITE); 2])),
+        renderer.draw_world_triangles(&TriangleBatch::new(
+            None,
+            vec![Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, Color::WHITE); 2]
+        )),
         Err(RendererError::InvalidDraw(_))
     ));
     assert!(matches!(
@@ -756,7 +804,9 @@ fn renderer_invalid_config_texture_draw_and_frame_errors() {
         Err(RendererError::InvalidConfig(_))
     ));
     assert_eq!(renderer.output_size(), (64, 64));
-    renderer.begin_frame().expect("begin frame after bad resize");
+    renderer
+        .begin_frame()
+        .expect("begin frame after bad resize");
     let frame = renderer.end_frame().expect("frame after bad resize");
     assert_eq!((frame.width(), frame.height()), (64, 64));
 }
@@ -767,14 +817,20 @@ fn renderer_png_capture_to_temp() {
     renderer.begin_frame().expect("begin frame");
     renderer.clear(Color::rgb(0, 0, 64)).expect("clear");
     renderer
-        .draw_screen_rect(Rect::new(8.0, 8.0, 24.0, 16.0), Color::rgba(255, 128, 0, 200))
+        .draw_screen_rect(
+            Rect::new(8.0, 8.0, 24.0, 16.0),
+            Color::rgba(255, 128, 0, 200),
+        )
         .expect("draw rect");
     let frame = renderer.end_frame().expect("end frame");
 
     let path = temp_png_path("capture");
     frame.save_png(&path).expect("save png");
     let bytes = fs::read(&path).expect("read saved png");
-    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(
+        &bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
 
     let decoder = png::Decoder::new(std::io::BufReader::new(
         fs::File::open(&path).expect("open png"),
@@ -815,10 +871,16 @@ fn renderer_sample_png_ignored() {
         )
         .expect("world quad");
     renderer
-        .draw_ui_rect(Rect::new(0.0, 420.0, 640.0, 60.0), Color::rgba(40, 80, 160, 200))
+        .draw_ui_rect(
+            Rect::new(0.0, 420.0, 640.0, 60.0),
+            Color::rgba(40, 80, 160, 200),
+        )
         .expect("UI bar");
     renderer
-        .draw_ui_rect(Rect::new(16.0, 436.0, 200.0, 28.0), Color::rgba(200, 60, 60, 220))
+        .draw_ui_rect(
+            Rect::new(16.0, 436.0, 200.0, 28.0),
+            Color::rgba(200, 60, 60, 220),
+        )
         .expect("UI button");
     let frame = renderer.end_frame().expect("end frame");
 

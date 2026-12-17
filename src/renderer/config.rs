@@ -267,9 +267,11 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("maximum"));
 
-        assert!(RenderConfig::headless(MAX_DIMENSION, MAX_DIMENSION)
-            .validate()
-            .is_ok());
+        assert!(
+            RenderConfig::headless(MAX_DIMENSION, MAX_DIMENSION)
+                .validate()
+                .is_ok()
+        );
         assert!(RenderConfig::headless(1, 1).validate().is_ok());
     }
 

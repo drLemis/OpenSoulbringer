@@ -408,7 +408,9 @@ impl RenderTarget {
         });
         device
             .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|err| RendererError::Device(format!("device poll failed during readback: {err}")))?;
+            .map_err(|err| {
+                RendererError::Device(format!("device poll failed during readback: {err}"))
+            })?;
         let map_result = receiver.try_recv().map_err(|_| {
             RendererError::Device("readback mapping callback did not run".to_owned())
         })?;
@@ -584,7 +586,13 @@ mod tests {
         } else {
             assert_eq!(order, &[BackendKind::Vulkan]);
         }
-        assert_eq!(backend_order(BackendPreference::D3D12), &[BackendKind::D3D12]);
-        assert_eq!(backend_order(BackendPreference::Vulkan), &[BackendKind::Vulkan]);
+        assert_eq!(
+            backend_order(BackendPreference::D3D12),
+            &[BackendKind::D3D12]
+        );
+        assert_eq!(
+            backend_order(BackendPreference::Vulkan),
+            &[BackendKind::Vulkan]
+        );
     }
 }

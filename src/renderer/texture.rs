@@ -78,8 +78,9 @@ pub(crate) fn raw_page_to_rgba(page: &b16::RawPage) -> Result<RgbaImage, Rendere
 
 /// Decode one headerless raw `.b16` page with [`b16::RawPage::from_bytes`].
 pub(crate) fn decode_b16_page(page_bytes: &[u8]) -> Result<RgbaImage, RendererError> {
-    let page = b16::RawPage::from_bytes(page_bytes)
-        .map_err(|message| RendererError::InvalidTexture(format!("invalid .b16 page: {message}")))?;
+    let page = b16::RawPage::from_bytes(page_bytes).map_err(|message| {
+        RendererError::InvalidTexture(format!("invalid .b16 page: {message}"))
+    })?;
     raw_page_to_rgba(&page)
 }
 
@@ -99,9 +100,7 @@ pub(crate) fn decode_b16_pages(bytes: &[u8]) -> Result<Vec<RgbaImage>, RendererE
     let mut images = Vec::with_capacity(container.page_count());
     for index in 0..container.page_count() {
         let page = container.decode_page(index).map_err(|message| {
-            RendererError::InvalidTexture(format!(
-                "invalid .b16 container page {index}: {message}"
-            ))
+            RendererError::InvalidTexture(format!("invalid .b16 container page {index}: {message}"))
         })?;
         images.push(raw_page_to_rgba(&page)?);
     }
@@ -155,10 +154,7 @@ mod tests {
         assert_eq!(&image.pixels[0..4], &[255, 0, 0, 255]);
         assert_eq!(&image.pixels[4..8], &[0, 255, 0, 255]);
         assert_eq!(&image.pixels[8..12], &[255, 255, 255, 0]);
-        assert_eq!(
-            &image.pixels[image.pixels.len() - 4..],
-            &[0, 0, 255, 255]
-        );
+        assert_eq!(&image.pixels[image.pixels.len() - 4..], &[0, 0, 255, 255]);
 
         let err = decode_b16_page(&[0u8; 16]).expect_err("short page");
         assert!(matches!(err, RendererError::InvalidTexture(_)));

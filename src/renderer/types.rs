@@ -446,7 +446,11 @@ mod tests {
         assert!(Rect::new(0.0, 0.0, 1.0, 1.0).validate("test").is_ok());
         assert!(Rect::new(0.0, 0.0, -1.0, 1.0).validate("test").is_err());
         assert!(Rect::new(f32::NAN, 0.0, 1.0, 1.0).validate("test").is_err());
-        assert!(Rect::new(0.0, 0.0, f32::INFINITY, 1.0).validate("test").is_err());
+        assert!(
+            Rect::new(0.0, 0.0, f32::INFINITY, 1.0)
+                .validate("test")
+                .is_err()
+        );
     }
 
     #[test]

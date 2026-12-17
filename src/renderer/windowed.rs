@@ -14,11 +14,11 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+use super::Renderer;
 use super::config::{MAX_DIMENSION, OutputMode, RenderConfig, RendererError};
 use super::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
-use super::Renderer;
 
 const BLIT_SHADER: &str = r#"
 struct VertexOutput {
@@ -193,7 +193,8 @@ impl WindowPresenter {
         }
         self.surface_config.width = width;
         self.surface_config.height = height;
-        self.surface.configure(renderer.device(), &self.surface_config);
+        self.surface
+            .configure(renderer.device(), &self.surface_config);
     }
 
     /// Acquire a surface texture, blit the renderer's latest offscreen frame,
@@ -207,7 +208,8 @@ impl WindowPresenter {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(renderer.device(), &self.surface_config);
+                self.surface
+                    .configure(renderer.device(), &self.surface_config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -220,26 +222,29 @@ impl WindowPresenter {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = renderer.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("renderer-blit-bind-group"),
-            layout: renderer.bind_group_layout(),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(renderer.output_view()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let mut encoder = renderer
+        let bind_group = renderer
             .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("renderer-blit-encoder"),
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("renderer-blit-bind-group"),
+                layout: renderer.bind_group_layout(),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(renderer.output_view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
             });
+
+        let mut encoder =
+            renderer
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("renderer-blit-encoder"),
+                });
         {
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
                 view: &view,
@@ -399,7 +404,12 @@ where
         window.request_redraw();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
         let window = match self.window.as_ref() {
             Some(window) if window.id() == window_id => Arc::clone(window),
             _ => return,
