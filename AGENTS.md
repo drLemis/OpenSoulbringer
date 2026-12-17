@@ -6,6 +6,12 @@ Run independent subagents in parallel when their work does not overlap.
 Keep edits to shared files in the main agent, or give each subagent a separate file set.
 The main agent checks all subagent output before it integrates, commits, or reports results.
 
+## Original game runs
+
+When you start the original game, run it in a window and with sound disabled.
+Record the launcher or configuration settings that enforce these conditions.
+Do not use fullscreen exclusive mode for agent-driven runs.
+
 ## Agent skills
 
 ### Issue tracker
