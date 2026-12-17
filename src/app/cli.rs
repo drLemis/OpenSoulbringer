@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::config::{BackendSetting, LanguageSetting, parse_set_argument};
 
 use super::replay;
+use super::replay_input::ScreenName;
 use super::terrain::CameraPreference;
 use super::window;
 
@@ -58,6 +59,8 @@ pub struct ReplayArgs {
     pub save: Option<PathBuf>,
     pub quiet: bool,
     pub camera: CameraPreference,
+    pub menu: bool,
+    pub menu_screen: Option<ScreenName>,
 }
 
 enum Command {
@@ -128,12 +131,15 @@ Replay options:
   --save-on-exit <DIR> | --save <DIR>  Write save bundle on exit
   --width <N> --height <N>  Captured frame dimensions (default 640x480)
   --camera <save|default|capture>  Scene camera (default: save CAM when loaded, else default)
+  --menu                 Start replay at the main menu with frozen simulation
+  --menu-screen <main|load|save|options|inventory|journal|pause|credits>
+                         Start menu replay with that screen open
   --save-dir <DIR>       Save directory override
   --parity               Reject non-default parity-affecting options
   --quiet                Suppress progress and warnings
 
 Run `opensoulbringer inspect --help` for inspect options.
-Replay input format and output layout: docs/notes/game-loop-implementation.md
+Replay input format and output layout: docs/notes/replay-events.md
 "#,
         crate::VERSION
     )
@@ -279,6 +285,15 @@ fn parse_camera_preference(value: &str) -> Result<CameraPreference, ParseError> 
     })
 }
 
+fn parse_menu_screen(value: &str) -> Result<ScreenName, ParseError> {
+    ScreenName::parse_name(value).ok_or_else(|| {
+        ParseError::usage(format!(
+            "invalid menu screen '{value}' (expected {})",
+            ScreenName::list()
+        ))
+    })
+}
+
 fn parse_set(value: &str) -> Result<(String, String), ParseError> {
     parse_set_argument(value).map_err(|error| ParseError::usage(error.to_string()))
 }
@@ -401,6 +416,14 @@ fn parse_replay(args: &[String]) -> Result<Command, ParseError> {
                 no_inline_value(inline, flag)?;
                 parsed.quiet = true;
             }
+            "--menu" => {
+                no_inline_value(inline, flag)?;
+                parsed.menu = true;
+            }
+            "--menu-screen" => {
+                let value = take_value(args, &mut index, inline, flag)?;
+                parsed.menu_screen = Some(parse_menu_screen(&value)?);
+            }
             "--config" => {
                 let value = take_value(args, &mut index, inline, flag)?;
                 parsed.config = Some(PathBuf::from(value));
@@ -497,6 +520,11 @@ fn parse_replay(args: &[String]) -> Result<Command, ParseError> {
             }
         }
         index += 1;
+    }
+    if (parsed.menu || parsed.menu_screen.is_some()) && parsed.load.is_some() {
+        return Err(ParseError::usage(
+            "--menu/--menu-screen cannot be combined with --load (open Load Game with an event or use --save-dir)",
+        ));
     }
     Ok(Command::Replay(parsed))
 }

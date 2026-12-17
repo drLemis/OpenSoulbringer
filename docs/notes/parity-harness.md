@@ -187,7 +187,7 @@ wait [n]                  # advance the scheduling tick by n (default 1)
 <event> [args]            # schedule an event at the current tick
 ```
 
-Supported events:
+Supported events (`docs/notes/replay-events.md` is the full reference):
 
 | Event | Meaning |
 |---|---|
@@ -199,9 +199,21 @@ Supported events:
 | `skip_speech` | Skip the active speech line. |
 | `skip_dialogue` | Skip/cancel speech and choice menu. |
 | `cancel_choice` | Cancel an active choice menu with result `0`. |
+| `open_screen <name>` | Open `main`, `load`, `save`, `options`, `inventory`, `journal`, `pause`, or `credits`. |
+| `open_inventory` / `open_journal` / `open_options` / `open_load` / `open_save` / `open_pause` / `open_credits` | Screen shortcuts. |
+| `close_screen` | Pop the top open screen. |
+| `screen_move <dx> <dy>`, `screen_next`, `screen_prev` | Navigate the top screen. |
+| `screen_activate` / `screen_confirm`, `screen_back` / `screen_cancel`, `screen_yes`, `screen_no`, `screen_toggle` | Deliver logical input to the top screen. |
+| `menu_move <dx> <dy>`, `menu_activate` / `menu_confirm`, `menu_back` / `menu_cancel` | Navigate/activate the main menu. |
+| `save_slot <slot-or-name>` | Save to a slot (`0..=4`, `save<N>`, or `save.dat` slot name); requires `--save-dir <scratch>`. |
+| `load_slot <slot-or-name>` / `load <target>` | Load a slot, folder name (`save-1`), or directory. |
+| `use_item <id-or-name>` | Use a player backpack item through `GameSession::use_item`. |
+| `equip <id-or-name>` / `equip_item <id-or-name>` | Equip a player backpack item through `GameSession::equip_item`. |
 | `quit` | Stop the replay after events at that tick are applied. |
 
-An event scheduled at tick `n` is applied after `n` completed simulation ticks and before tick `n + 1` advances. Map selection (`--map`), save loading (`--load save-1`), and tick/capture selection (`--ticks`, `--checkpoint-ticks`) are replay CLI arguments and are documented in each script header and checkpoint `setup`. Menu/inventory/journal/combat input events (`open_inventory`, attack, click/key navigation) are not in the replay parser yet; those checkpoint scripts advance dialogue with supported `skip_speech` events and keep pending events commented until the P6.1/P6.4 input layer adds them.
+An event scheduled at tick `n` is applied after `n` completed simulation ticks and before tick `n + 1` advances. Map selection (`--map`), save loading (`--load save-1`), and tick/capture selection (`--ticks`, `--checkpoint-ticks`) are replay CLI arguments and are documented in each script header and checkpoint `setup`. In normal gameplay replay, the simulation pauses while a screen is open; closing the screen resumes ticking.
+
+Menu-mode capture launches the replay directly into the real main menu/screen draw path with the default profile and frozen simulation: `--menu` starts on the main menu (default New Game selection) and `--menu-screen <name>` opens a named screen, with `--parity`, `--checkpoint-ticks`, `--frames-dir`, and `--checkpoint-dir` working as in gameplay replay. `--load` is rejected with `--menu`/`--menu-screen`; `--map` in menu mode is used only if a `menu_confirm` event starts New Game. Unknown or unsupported events are parse errors with the source line number; `attack`, `cast`, and `use_skill` remain unsupported until `GameSession` exposes a deterministic player-action API. `parity/inputs/*.txt` comments that mention `open_inventory`, `open_journal`, or `attack_nearest` stay commented until the owning scripts/manifest are updated.
 
 ## Local oracle workflow
 

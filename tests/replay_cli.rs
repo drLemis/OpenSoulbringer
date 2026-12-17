@@ -116,6 +116,7 @@ fn help_lists_play_and_replay_commands() {
         "stdout: {stdout}"
     );
     assert!(stdout.contains("--checkpoint-ticks"), "stdout: {stdout}");
+    assert!(stdout.contains("--menu-screen"), "stdout: {stdout}");
     assert!(stdout.contains("opensoulbringer inspect [OPTIONS]"));
 }
 

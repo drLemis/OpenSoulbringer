@@ -9,16 +9,24 @@ use serde::Serialize;
 use crate::config::{
     CliOverrides, LanguageSetting, ResolvedConfig, SettingsSnapshot, write_atomic_bytes,
 };
+use crate::inventory::{Inventory, ItemDatabase, ItemId, ItemPool};
 use crate::renderer::{OutputMode, Renderer};
+use crate::save::{SaveDat, configured_save_dat_path};
 use crate::session::{GameSession, GameSnapshot};
+use crate::text::{MainMenuAction, MainMenuState};
 use crate::world::{WorldRenderResources, WorldTilePages};
 
 use super::cli::ReplayArgs;
-use super::common::{
-    AppContext, AppError, AppResult, load_ui_assets_for_language, render_session_frame,
+use super::common::{AppContext, AppError, AppResult, load_ui_assets_for_language};
+use super::inventory_view::InventoryViewOptions;
+use super::replay_input::{ReplayEvent, ReplayScript, ScreenName};
+use super::screens::{
+    CreditsState, InventoryState, JournalState, OptionsState, PauseState, Screen, ScreenInput,
+    ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, inventory_entry_count,
+    list_save_slots, load_save_slot, save_menu_slot,
 };
-use super::replay_input::{ReplayEvent, ReplayScript};
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
+use super::window::{render_menu_frame, render_replay_frame};
 
 /// Canonical replay frame dimensions when `--width`/`--height` are absent.
 pub const DEFAULT_REPLAY_WIDTH: u32 = 640;
@@ -46,6 +54,12 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
     let seed = args.seed.unwrap_or(0);
     let width = args.width.unwrap_or(DEFAULT_REPLAY_WIDTH);
     let height = args.height.unwrap_or(DEFAULT_REPLAY_HEIGHT);
+    let menu_mode = args.menu || args.menu_screen.is_some();
+    if menu_mode && args.load.is_some() {
+        return Err(AppError::usage(
+            "--menu/--menu-screen cannot be combined with --load (open Load Game with an event or use --save-dir)",
+        ));
+    }
 
     let script = match &args.inputs {
         Some(path) => ReplayScript::load(path).map_err(AppError::usage)?,
@@ -124,21 +138,23 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
     }
 
     let mut session = ctx.create_session(seed)?;
-    if let Some(target) = &args.load {
-        ctx.load_save_target(&mut session, target)?;
-        if let Some(map) = &args.map {
-            let loaded = session.map().map(|world| world.entry().level.as_str());
-            if loaded != Some(map.as_str()) {
-                session.load_map(map).map_err(|error| {
-                    AppError::runtime(format!("cannot load map '{map}': {error}"))
-                })?;
+    if !menu_mode {
+        if let Some(target) = &args.load {
+            ctx.load_save_target(&mut session, target)?;
+            if let Some(map) = &args.map {
+                let loaded = session.map().map(|world| world.entry().level.as_str());
+                if loaded != Some(map.as_str()) {
+                    session.load_map(map).map_err(|error| {
+                        AppError::runtime(format!("cannot load map '{map}': {error}"))
+                    })?;
+                }
             }
+        } else {
+            let map = args.map.as_deref().unwrap_or("eriv");
+            session
+                .load_map(map)
+                .map_err(|error| AppError::runtime(format!("cannot load map '{map}': {error}")))?;
         }
-    } else {
-        let map = args.map.as_deref().unwrap_or("eriv");
-        session
-            .load_map(map)
-            .map_err(|error| AppError::runtime(format!("cannot load map '{map}': {error}")))?;
     }
 
     let mut render_config = ctx
@@ -154,18 +170,8 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
     let mut renderer = Renderer::new(&render_config)
         .map_err(|error| AppError::runtime(format!("renderer initialization failed: {error}")))?;
 
-    let mut terrain = prepare_terrain_view(
-        &mut renderer,
-        &ctx.game_root,
-        &session,
-        args.camera,
-        args.quiet,
-    );
-    let mut world_resources = if terrain.is_none() {
-        upload_world_resources(&mut renderer, &session, args.quiet)?
-    } else {
-        None
-    };
+    let mut view = ReplayView::new();
+    view.refresh(&mut renderer, &ctx, &session, args.camera, args.quiet)?;
     let mut ui = match load_ui_assets_for_language(
         &mut renderer,
         &ctx.data_dir,
@@ -180,22 +186,37 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         }
     };
 
+    let mut ui_state = ReplayUi::new(menu_mode, args.map.clone());
+    if let Some(name) = args.menu_screen {
+        ui_state.open_screen(&ctx, &session, name);
+    }
+    let event_env = EventEnv {
+        ctx: &ctx,
+        camera: args.camera,
+        quiet: args.quiet,
+    };
     let mut final_tick = 0u64;
-    let mut quit_requested = false;
     let checkpoint_dir_ref = checkpoint_dir.as_deref();
     let frames_dir_ref = frames_dir.as_deref();
 
     for tick in 0..=stop_tick {
         if let Some(events) = script.by_tick.get(&tick) {
             for scheduled in events {
-                apply_event(&mut session, &scheduled.event).map_err(|message| {
+                apply_event(
+                    &mut session,
+                    &mut ui_state,
+                    &scheduled.event,
+                    &event_env,
+                    &mut renderer,
+                    &mut view,
+                )
+                .map_err(|message| {
                     AppError::runtime(format!(
                         "replay input line {} at tick {tick}: {message}",
                         scheduled.line
                     ))
                 })?;
-                if matches!(scheduled.event, ReplayEvent::Quit) {
-                    quit_requested = true;
+                if ui_state.quit_requested {
                     break;
                 }
             }
@@ -203,20 +224,43 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
 
         if checkpoint_set.contains(&tick) {
             if let Some(dir) = checkpoint_dir_ref {
-                write_checkpoint(dir, tick, seed, width, height, &session)?;
+                write_checkpoint(
+                    dir,
+                    tick,
+                    seed,
+                    width,
+                    height,
+                    &session,
+                    &ui_state.screen_summary(),
+                )?;
             }
         }
         if capture_ticks.contains(&tick) {
             if let Some(dir) = frames_dir_ref {
-                let frame = render_session_frame(
-                    &mut renderer,
-                    &session,
-                    terrain.as_mut(),
-                    world_resources.as_ref(),
-                    ui.as_ref(),
-                    None,
-                    false,
-                )?;
+                let frame = if ui_state.in_game {
+                    render_replay_frame(
+                        &mut renderer,
+                        &session,
+                        view.terrain.as_mut(),
+                        view.world_resources.as_ref(),
+                        ui.as_ref(),
+                        &ui_state.screens,
+                        ui_state.status.as_deref(),
+                        &ui_state.inventory_options,
+                        ui_state.inventory_tooltips,
+                    )?
+                } else {
+                    render_menu_frame(
+                        &mut renderer,
+                        ui.as_ref(),
+                        &ui_state.menu,
+                        &ui_state.screens,
+                        &session,
+                        ui_state.status.as_deref(),
+                        &ui_state.inventory_options,
+                        ui_state.inventory_tooltips,
+                    )?
+                };
                 let path = dir.join(format!("frame_{tick}.png"));
                 frame.save_png(&path).map_err(|error| {
                     AppError::runtime(format!(
@@ -227,12 +271,13 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
             }
         }
 
-        final_tick = session.tick_count();
-        if quit_requested || tick == stop_tick {
+        final_tick = tick;
+        if ui_state.quit_requested || tick == stop_tick {
             break;
         }
-        session.tick();
-        final_tick = session.tick_count();
+        if ui_state.in_game && ui_state.screens.is_empty() {
+            session.tick();
+        }
     }
 
     let save_path = args.save_on_exit.as_ref().or(args.save.as_ref());
@@ -263,18 +308,14 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
             height,
             &checkpoints,
             &session,
+            menu_mode,
         )?;
     }
 
     if let Some(assets) = ui.take() {
         assets.release(&mut renderer);
     }
-    if let Some(mut view) = terrain.take() {
-        view.release(&mut renderer);
-    }
-    if let Some(mut resources) = world_resources.take() {
-        resources.release(&mut renderer);
-    }
+    view.release(&mut renderer);
     if !args.quiet {
         let map = session
             .map()
@@ -357,7 +398,416 @@ fn upload_world_resources(
         .map_err(|error| AppError::runtime(format!("world texture upload failed: {error}")))
 }
 
-fn apply_event(session: &mut GameSession, event: &ReplayEvent) -> Result<(), String> {
+struct ReplayView {
+    terrain: Option<TerrainView>,
+    world_resources: Option<WorldRenderResources>,
+}
+
+impl ReplayView {
+    fn new() -> Self {
+        Self {
+            terrain: None,
+            world_resources: None,
+        }
+    }
+
+    fn refresh(
+        &mut self,
+        renderer: &mut Renderer,
+        ctx: &AppContext,
+        session: &GameSession,
+        camera: CameraPreference,
+        quiet: bool,
+    ) -> AppResult<()> {
+        self.release(renderer);
+        if session.map().is_none() {
+            return Ok(());
+        }
+        self.terrain = prepare_terrain_view(renderer, &ctx.game_root, session, camera, quiet);
+        if self.terrain.is_none() {
+            self.world_resources = upload_world_resources(renderer, session, quiet)?;
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, renderer: &mut Renderer) {
+        if let Some(mut view) = self.terrain.take() {
+            view.release(renderer);
+        }
+        if let Some(mut resources) = self.world_resources.take() {
+            resources.release(renderer);
+        }
+    }
+}
+
+struct EventEnv<'a> {
+    ctx: &'a AppContext,
+    camera: CameraPreference,
+    quiet: bool,
+}
+
+struct ReplayUi {
+    menu: MainMenuState,
+    screens: ScreenStack,
+    in_game: bool,
+    status: Option<String>,
+    inventory_options: InventoryViewOptions,
+    inventory_tooltips: bool,
+    quit_requested: bool,
+    new_game_map: Option<String>,
+}
+
+impl ReplayUi {
+    fn new(menu_mode: bool, map: Option<String>) -> Self {
+        Self {
+            menu: if menu_mode {
+                MainMenuState::with_selected(0)
+            } else {
+                MainMenuState::new()
+            },
+            screens: ScreenStack::new(),
+            in_game: !menu_mode,
+            status: None,
+            inventory_options: InventoryViewOptions::default(),
+            inventory_tooltips: false,
+            quit_requested: false,
+            new_game_map: map,
+        }
+    }
+
+    fn enter_game(&mut self) {
+        self.in_game = true;
+        self.screens.clear();
+        self.status = None;
+    }
+
+    fn open_screen(&mut self, ctx: &AppContext, session: &GameSession, name: ScreenName) {
+        self.status = None;
+        match name {
+            ScreenName::Main => self.screens.clear(),
+            ScreenName::LoadGame => {
+                let slots = list_save_slots(ctx, SlotListPurpose::LoadGame);
+                self.screens
+                    .push(Screen::LoadGame(SlotListState::for_load(slots)));
+            }
+            ScreenName::SaveGame => {
+                let slots = list_save_slots(ctx, SlotListPurpose::SaveGame);
+                self.screens
+                    .push(Screen::SaveGame(SlotListState::for_save(slots)));
+            }
+            ScreenName::Options => {
+                self.screens
+                    .push(Screen::Options(OptionsState::from_settings(
+                        &ctx.resolved.effective,
+                    )));
+            }
+            ScreenName::Inventory => {
+                let mut state = InventoryState::new(self.inventory_options.filter.category, 0);
+                let row_count = inventory_entry_count(session, &state, &self.inventory_options);
+                state.set_row_count(row_count);
+                self.screens.push(Screen::Inventory(state));
+            }
+            ScreenName::Journal => {
+                let entry_count = session.quest_log().len();
+                self.screens
+                    .push(Screen::Journal(JournalState::new(entry_count)));
+            }
+            ScreenName::Pause => self.screens.push(Screen::Pause(PauseState::new())),
+            ScreenName::Credits => {
+                let state = CreditsState::from_context(&ctx.resolved.effective, &ctx.game_root);
+                self.screens.push(Screen::Credits(state));
+            }
+        }
+    }
+
+    fn sync_inventory_screen(&mut self, session: &GameSession) {
+        let Some(Screen::Inventory(state)) = self.screens.top() else {
+            return;
+        };
+        let snapshot = state.clone();
+        let row_count = inventory_entry_count(session, &snapshot, &self.inventory_options);
+        if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
+            state.set_row_count(row_count);
+        }
+    }
+
+    fn handle_screen_input(
+        &mut self,
+        input: ScreenInput,
+        env: &EventEnv<'_>,
+        session: &mut GameSession,
+        renderer: &mut Renderer,
+        view: &mut ReplayView,
+    ) -> Result<(), String> {
+        if self.screens.is_empty() {
+            return Err("no screen is open".to_owned());
+        }
+        let outcome = self.screens.handle_input(input);
+        self.handle_screen_outcome(outcome, env, session, renderer, view)
+    }
+
+    fn handle_screen_outcome(
+        &mut self,
+        outcome: ScreenOutcome,
+        env: &EventEnv<'_>,
+        session: &mut GameSession,
+        renderer: &mut Renderer,
+        view: &mut ReplayView,
+    ) -> Result<(), String> {
+        match outcome {
+            ScreenOutcome::None | ScreenOutcome::Closed => {}
+            ScreenOutcome::LoadSlot(slot) => match load_save_slot(env.ctx, session, slot) {
+                Ok(_) => {
+                    view.refresh(renderer, env.ctx, session, env.camera, env.quiet)
+                        .map_err(|error| error.message)?;
+                    self.enter_game();
+                }
+                Err(error) => {
+                    self.screens.push_message("Error loading game!", error);
+                }
+            },
+            ScreenOutcome::SaveSlot(slot) => self.save_screen_slot(env.ctx, session, slot),
+            ScreenOutcome::OpenScreen(kind) => {
+                self.open_screen(env.ctx, session, screen_name_for_open(kind));
+            }
+            ScreenOutcome::QuitConfirmed => self.quit_requested = true,
+        }
+        Ok(())
+    }
+
+    fn save_screen_slot(&mut self, ctx: &AppContext, session: &mut GameSession, slot: i32) {
+        match replay_save_slot(ctx, session, slot) {
+            Ok(dir) => {
+                let slots = list_save_slots(ctx, SlotListPurpose::SaveGame);
+                if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
+                    state.refresh(slots);
+                    state.clear_overwrite();
+                    state.set_status(Some(format!(
+                        "Saved to slot {} ({})",
+                        slot + 1,
+                        dir.display()
+                    )));
+                }
+            }
+            Err(error) => {
+                if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
+                    state.clear_overwrite();
+                }
+                self.screens.push_message("Error saving game!", error);
+            }
+        }
+    }
+
+    fn apply_menu_action(
+        &mut self,
+        action: Option<MainMenuAction>,
+        env: &EventEnv<'_>,
+        session: &mut GameSession,
+        renderer: &mut Renderer,
+        view: &mut ReplayView,
+    ) -> Result<(), String> {
+        let Some(action) = action else {
+            return Ok(());
+        };
+        match action {
+            MainMenuAction::NewGame => {
+                let map = self
+                    .new_game_map
+                    .clone()
+                    .unwrap_or_else(|| "eriv".to_owned());
+                match session.load_map(&map) {
+                    Ok(_) => {
+                        view.refresh(renderer, env.ctx, session, env.camera, env.quiet)
+                            .map_err(|error| error.message)?;
+                        self.enter_game();
+                    }
+                    Err(error) => {
+                        self.in_game = false;
+                        self.status = Some(format!("New Game failed for map '{map}': {error}"));
+                    }
+                }
+            }
+            MainMenuAction::LoadGame => {
+                self.open_screen(env.ctx, session, ScreenName::LoadGame);
+            }
+            MainMenuAction::Options => {
+                self.open_screen(env.ctx, session, ScreenName::Options);
+            }
+            MainMenuAction::Credits => {
+                self.open_screen(env.ctx, session, ScreenName::Credits);
+            }
+            MainMenuAction::Quit => self.quit_requested = true,
+        }
+        Ok(())
+    }
+
+    fn screen_summary(&self) -> ScreenSummary {
+        let top_selection = match self.screens.top() {
+            Some(Screen::LoadGame(state)) | Some(Screen::SaveGame(state)) => Some(state.selected),
+            Some(Screen::Options(state)) => Some(state.selected_line),
+            Some(Screen::Inventory(state)) => Some(state.selected),
+            Some(Screen::Journal(state)) => Some(state.selected),
+            Some(Screen::Pause(state)) => Some(state.selected),
+            _ => None,
+        };
+        ScreenSummary {
+            in_game: self.in_game,
+            menu_selection: self.menu.selected_index(),
+            menu_quit_confirm: self.menu.quit_confirm_open(),
+            open_screens: self.screens.stack().iter().map(screen_label).collect(),
+            top_selection,
+            status: self.status.clone(),
+        }
+    }
+}
+
+fn screen_name_for_open(kind: ScreenOpen) -> ScreenName {
+    match kind {
+        ScreenOpen::LoadGame => ScreenName::LoadGame,
+        ScreenOpen::SaveGame => ScreenName::SaveGame,
+        ScreenOpen::Options => ScreenName::Options,
+        ScreenOpen::Credits => ScreenName::Credits,
+    }
+}
+
+fn screen_label(screen: &Screen) -> String {
+    match screen {
+        Screen::LoadGame(_) => "load",
+        Screen::SaveGame(_) => "save",
+        Screen::Options(_) => "options",
+        Screen::Inventory(_) => "inventory",
+        Screen::Journal(_) => "journal",
+        Screen::Pause(_) => "pause",
+        Screen::Credits(_) => "credits",
+        Screen::Message(_) => "message",
+    }
+    .to_owned()
+}
+
+fn replay_save_slot(
+    ctx: &AppContext,
+    session: &mut GameSession,
+    slot: i32,
+) -> Result<PathBuf, String> {
+    if ctx.save_dir_override().is_none() {
+        return Err(
+            "replay save requires --save-dir <scratch> to avoid writing the game root".to_owned(),
+        );
+    }
+    if (0..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
+        save_menu_slot(ctx, session, slot, None, Some(0))
+    } else if (-2..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
+        ctx.save_session_slot(session, slot, None)
+            .map_err(|error| error.message)
+    } else {
+        Err(format!("invalid save slot {slot} (expected -2..=4)"))
+    }
+}
+
+fn resolve_save_slot_target(ctx: &AppContext, token: &str) -> Result<i32, String> {
+    let trimmed = token.trim();
+    if trimmed.eq_ignore_ascii_case("quicksave") || trimmed.eq_ignore_ascii_case("quick") {
+        return Err(
+            "quicksave slot is not supported in replay (its metadata uses wall-clock time)"
+                .to_owned(),
+        );
+    }
+    let numeric = trimmed.parse::<i32>().ok().or_else(|| {
+        trimmed
+            .strip_prefix("save")
+            .and_then(|rest| rest.parse::<i32>().ok())
+    });
+    if let Some(slot) = numeric {
+        if (-2..=4).contains(&slot) {
+            return Ok(slot);
+        }
+        return Err(format!(
+            "save slot {slot} is outside the supported range -2..=4"
+        ));
+    }
+    let dat_path = configured_save_dat_path(&ctx.game_root, ctx.save_dir_override());
+    if let Ok(table) = SaveDat::read(&dat_path) {
+        for (index, record) in table.slots.iter().enumerate() {
+            if !record.is_empty() && record.name().trim().eq_ignore_ascii_case(trimmed) {
+                return Ok(index as i32);
+            }
+        }
+    }
+    Err(format!(
+        "invalid save slot target '{token}' (expected a slot number, save<N> name, or save.dat slot name)"
+    ))
+}
+
+fn screen_step(
+    ui: &mut ReplayUi,
+    input: ScreenInput,
+    env: &EventEnv<'_>,
+    session: &mut GameSession,
+    renderer: &mut Renderer,
+    view: &mut ReplayView,
+) -> Result<(), String> {
+    ui.handle_screen_input(input, env, session, renderer, view)
+}
+
+fn player_character_name(session: &GameSession) -> String {
+    if session.character_inventory("P").is_some() {
+        return "P".to_owned();
+    }
+    session
+        .game_snapshot()
+        .inventory
+        .characters
+        .first()
+        .map(|character| character.name.clone())
+        .unwrap_or_else(|| "P".to_owned())
+}
+
+fn find_item_recursive(
+    inventory: &Inventory,
+    pool: &ItemPool,
+    db: &ItemDatabase,
+    token: &str,
+) -> Option<(ItemId, String)> {
+    for slot in inventory.slots() {
+        let Some(id) = slot else {
+            continue;
+        };
+        let Ok(instance) = pool.get_active(*id) else {
+            continue;
+        };
+        let object_id = instance.object_id(db).unwrap_or("").to_owned();
+        if object_id.eq_ignore_ascii_case(token) || instance.name.eq_ignore_ascii_case(token) {
+            return Some((*id, object_id));
+        }
+        if let Some(found) = find_item_recursive(&instance.children, pool, db, token) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_player_item(
+    session: &GameSession,
+    character: &str,
+    token: &str,
+) -> Option<(ItemId, String)> {
+    let inventory = session.character_inventory(character)?;
+    find_item_recursive(
+        &inventory.backpack,
+        session.items(),
+        session.item_db(),
+        token,
+    )
+}
+
+fn apply_event(
+    session: &mut GameSession,
+    ui: &mut ReplayUi,
+    event: &ReplayEvent,
+    env: &EventEnv<'_>,
+    renderer: &mut Renderer,
+    view: &mut ReplayView,
+) -> Result<(), String> {
     match event {
         ReplayEvent::ChooseRow(row) => session
             .choose_row(*row)
@@ -384,7 +834,142 @@ fn apply_event(session: &mut GameSession, event: &ReplayEvent) -> Result<(), Str
             let _ = session.cancel_choice();
             Ok(())
         }
-        ReplayEvent::Quit => Ok(()),
+        ReplayEvent::Quit => {
+            ui.quit_requested = true;
+            Ok(())
+        }
+        ReplayEvent::OpenScreen(name) => {
+            ui.open_screen(env.ctx, session, *name);
+            Ok(())
+        }
+        ReplayEvent::CloseScreen => {
+            if ui.screens.is_empty() {
+                return Err("close_screen: no screen is open".to_owned());
+            }
+            ui.screens.pop();
+            Ok(())
+        }
+        ReplayEvent::ScreenMove { dx, dy } => {
+            if ui.screens.is_empty() {
+                return Err("screen_move: no screen is open".to_owned());
+            }
+            let mut x = *dx;
+            while x != 0 {
+                let input = if x < 0 {
+                    ScreenInput::Left
+                } else {
+                    ScreenInput::Right
+                };
+                screen_step(ui, input, env, session, renderer, view)?;
+                x -= x.signum();
+            }
+            let mut y = *dy;
+            while y != 0 {
+                let input = if y < 0 {
+                    ScreenInput::Up
+                } else {
+                    ScreenInput::Down
+                };
+                screen_step(ui, input, env, session, renderer, view)?;
+                y -= y.signum();
+            }
+            Ok(())
+        }
+        ReplayEvent::ScreenConfirm => {
+            screen_step(ui, ScreenInput::Confirm, env, session, renderer, view)
+                .map_err(|error| format!("screen_confirm: {error}"))
+        }
+        ReplayEvent::ScreenBack => screen_step(ui, ScreenInput::Back, env, session, renderer, view)
+            .map_err(|error| format!("screen_back: {error}")),
+        ReplayEvent::ScreenYes => screen_step(ui, ScreenInput::Yes, env, session, renderer, view)
+            .map_err(|error| format!("screen_yes: {error}")),
+        ReplayEvent::ScreenNo => screen_step(ui, ScreenInput::No, env, session, renderer, view)
+            .map_err(|error| format!("screen_no: {error}")),
+        ReplayEvent::ScreenToggle => {
+            screen_step(ui, ScreenInput::Toggle, env, session, renderer, view)
+                .map_err(|error| format!("screen_toggle: {error}"))
+        }
+        ReplayEvent::MenuMove { dx, dy } => {
+            if ui.in_game || !ui.screens.is_empty() {
+                return Err("menu_move requires the main menu with no screen open".to_owned());
+            }
+            let steps_y = dy.unsigned_abs();
+            for _ in 0..steps_y {
+                if *dy > 0 {
+                    ui.menu.key_down();
+                } else {
+                    ui.menu.key_up();
+                }
+            }
+            if *dx != 0 && ui.menu.quit_confirm_open() {
+                for _ in 0..dx.unsigned_abs() {
+                    ui.menu.key_left_right();
+                }
+            }
+            Ok(())
+        }
+        ReplayEvent::MenuConfirm => {
+            if ui.in_game || !ui.screens.is_empty() {
+                return Err("menu_confirm requires the main menu with no screen open".to_owned());
+            }
+            let action = ui.menu.key_enter();
+            ui.apply_menu_action(action, env, session, renderer, view)
+        }
+        ReplayEvent::MenuBack => {
+            if ui.in_game || !ui.screens.is_empty() {
+                return Err("menu_back requires the main menu with no screen open".to_owned());
+            }
+            ui.menu.cancel_quit();
+            ui.status = None;
+            Ok(())
+        }
+        ReplayEvent::SaveSlot(target) => {
+            let slot = resolve_save_slot_target(env.ctx, target)?;
+            replay_save_slot(env.ctx, session, slot)?;
+            Ok(())
+        }
+        ReplayEvent::LoadSlot(target) => {
+            env.ctx
+                .load_save_target(session, target)
+                .map_err(|error| error.message)?;
+            view.refresh(renderer, env.ctx, session, env.camera, env.quiet)
+                .map_err(|error| error.message)?;
+            ui.enter_game();
+            Ok(())
+        }
+        ReplayEvent::UseItem(token) => {
+            let character = player_character_name(session);
+            let found = find_player_item(session, &character, token);
+            let object_id = found
+                .as_ref()
+                .map(|(_, object_id)| object_id.clone())
+                .unwrap_or_else(|| token.clone());
+            match session
+                .use_item(&character, &object_id)
+                .map_err(|error| format!("use_item '{token}' failed: {error}"))?
+            {
+                Some(_) => {
+                    ui.sync_inventory_screen(session);
+                    Ok(())
+                }
+                None => Err(format!(
+                    "use_item '{token}' had no effect (item '{object_id}' is not in {character}'s backpack or has no item-use action)"
+                )),
+            }
+        }
+        ReplayEvent::EquipItem(token) => {
+            let character = player_character_name(session);
+            let Some((item_id, _)) = find_player_item(session, &character, token) else {
+                return Err(format!(
+                    "equip '{token}': item not found in {character}'s backpack"
+                ));
+            };
+            session
+                .equip_item(&character, item_id)
+                .map_err(|error| format!("equip '{token}' failed: {error}"))?;
+            ui.sync_inventory_screen(session);
+            Ok(())
+        }
     }
 }
 
@@ -464,6 +1049,16 @@ struct ScriptSummary {
     level_setups_run: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ScreenSummary {
+    in_game: bool,
+    menu_selection: Option<usize>,
+    menu_quit_confirm: bool,
+    open_screens: Vec<String>,
+    top_selection: Option<usize>,
+    status: Option<String>,
+}
+
 /// One checkpoint JSON document written at a requested tick.
 #[derive(Debug, Clone, Serialize)]
 struct CheckpointDocument {
@@ -495,6 +1090,8 @@ struct CheckpointDocument {
     flags: BTreeMap<String, i16>,
     /// Script engine summary.
     scripts: ScriptSummary,
+    /// Replay menu/screen stack summary.
+    screens: ScreenSummary,
 }
 
 /// Build a checkpoint document from the live session.
@@ -504,6 +1101,7 @@ fn build_checkpoint(
     width: u32,
     height: u32,
     session: &GameSession,
+    screens: ScreenSummary,
 ) -> CheckpointDocument {
     let snapshot = session.game_snapshot();
     let persistent = snapshot.persistent_snapshot();
@@ -516,6 +1114,7 @@ fn build_checkpoint(
         height,
         &snapshot,
         persistent_snapshot_sha256,
+        screens,
     )
 }
 
@@ -526,6 +1125,7 @@ fn checkpoint_from_snapshot(
     height: u32,
     snapshot: &GameSnapshot,
     persistent_snapshot_sha256: String,
+    screens: ScreenSummary,
 ) -> CheckpointDocument {
     let map_id = snapshot
         .map
@@ -638,6 +1238,7 @@ fn checkpoint_from_snapshot(
         dialogue,
         flags: snapshot.flags.clone(),
         scripts,
+        screens,
     }
 }
 
@@ -648,8 +1249,9 @@ fn write_checkpoint(
     width: u32,
     height: u32,
     session: &GameSession,
+    screens: &ScreenSummary,
 ) -> AppResult<PathBuf> {
-    let document = build_checkpoint(tick, seed, width, height, session);
+    let document = build_checkpoint(tick, seed, width, height, session, screens.clone());
     let mut text = serde_json::to_string_pretty(&document)
         .map_err(|error| AppError::runtime(format!("cannot serialize checkpoint: {error}")))?;
     text.push('\n');
@@ -750,6 +1352,8 @@ fn normalized_path_echo(path: &Option<PathBuf>) -> Option<String> {
 #[derive(Debug, Clone, Serialize)]
 struct ReplayMeta {
     mode: &'static str,
+    profile: String,
+    menu_mode: bool,
     snapshot: SettingsSnapshot,
     seed: u64,
     map: Option<String>,
@@ -771,6 +1375,7 @@ fn write_replay_meta(
     height: u32,
     checkpoints: &[u64],
     session: &GameSession,
+    menu_mode: bool,
 ) -> AppResult<()> {
     fs::create_dir_all(dir).map_err(|error| {
         AppError::runtime(format!(
@@ -786,8 +1391,11 @@ fn write_replay_meta(
     let mut snapshot = resolved.snapshot();
     // Keep the stable config identity hash but drop the run-specific path.
     snapshot.config_path = "<config>".to_owned();
+    let profile = snapshot.profile.clone();
     let meta = ReplayMeta {
         mode: "replay",
+        profile,
+        menu_mode,
         snapshot,
         seed,
         map: session.map().map(|world| world.entry().level.clone()),

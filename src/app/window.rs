@@ -14,12 +14,13 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::config::{CliOverrides, DisplayMode};
 use crate::inventory::ItemCategory;
+use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
 use crate::renderer::{
-    Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, TextureId,
-    WindowPresenter,
+    Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
+    TextureId, WindowPresenter,
 };
 use crate::session::GameSession;
 use crate::text::{
@@ -29,7 +30,8 @@ use crate::text::{
     draw_pause_screen, draw_role_text, draw_slot_list_screen,
 };
 use crate::world::{
-    WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot_view,
+    WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
+    draw_world_snapshot_view,
 };
 
 use super::cli::PlayArgs;
@@ -38,7 +40,7 @@ use super::common::{
     configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
     dialogue_view_from_session, draw_session_dialogue_overlay_with_options,
     draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
-    present_options_from_display, present_rgba_frame, resolve_intro_path,
+    present_options_from_display, present_rgba_frame, render_session_frame, resolve_intro_path,
 };
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
 use super::inventory_view::InventoryViewOptions;
@@ -1966,4 +1968,132 @@ fn draw_game_frame(
 /// path for a configured save directory and slot.
 pub fn default_save_dir_for_tests(ctx: &AppContext, slot: i32) -> PathBuf {
     ctx.slot_paths(slot).slot_dir
+}
+
+/// Render one headless replay frame through the same world/overlay/screen path
+/// as the windowed loop. When no screen or status is present this delegates to
+/// [`render_session_frame`] so existing replay frames stay byte-identical.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_replay_frame(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    terrain: Option<&mut TerrainView>,
+    world_resources: Option<&WorldRenderResources>,
+    ui: Option<&TextUiAssets>,
+    screens: &ScreenStack,
+    status: Option<&str>,
+    inventory_options: &InventoryViewOptions,
+    inventory_tooltips: bool,
+) -> AppResult<RgbaFrame> {
+    if screens.is_empty() && status.is_none() {
+        return render_session_frame(renderer, session, terrain, world_resources, ui, None, false);
+    }
+    let mut terrain_scene = false;
+    renderer
+        .begin_frame()
+        .map_err(|error| AppError::runtime(format!("renderer begin_frame failed: {error}")))?;
+    match terrain {
+        Some(terrain) => {
+            terrain_scene = true;
+            renderer
+                .clear(Color::BLACK)
+                .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+            terrain
+                .draw_scene(renderer, session, Some(CURSOR_DEST))
+                .map_err(AppError::runtime)?;
+            if terrain.render3d_hud_enabled() {
+                draw_session_dialogue_overlay_with_options(
+                    renderer,
+                    session,
+                    ui,
+                    None,
+                    false,
+                    DialogueRenderOptions::default(),
+                )
+                .map_err(AppError::runtime)?;
+            } else {
+                draw_session_overlays_with_options(
+                    renderer,
+                    session,
+                    ui,
+                    None,
+                    false,
+                    DialogueRenderOptions::default(),
+                )
+                .map_err(AppError::runtime)?;
+            }
+        }
+        None => {
+            let snapshot = session.map_snapshot().map_err(|error| {
+                AppError::runtime(format!("cannot snapshot active map: {error}"))
+            })?;
+            renderer
+                .clear(Color::rgb(12, 14, 20))
+                .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+            draw_world_snapshot(renderer, &snapshot, world_resources)
+                .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
+            draw_session_overlays_with_options(
+                renderer,
+                session,
+                ui,
+                None,
+                false,
+                DialogueRenderOptions::default(),
+            )
+            .map_err(AppError::runtime)?;
+        }
+    }
+    draw_status_line(renderer, ui, status).map_err(AppError::runtime)?;
+    draw_screen_stack(
+        renderer,
+        ui,
+        session,
+        screens,
+        inventory_options,
+        inventory_tooltips,
+    )
+    .map_err(AppError::runtime)?;
+    let frame = renderer
+        .end_frame()
+        .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;
+    if terrain_scene {
+        let pixels = quantize_rgb565_buffer(frame.pixels());
+        RgbaFrame::new(frame.width(), frame.height(), pixels)
+            .map_err(|error| AppError::runtime(format!("frame quantization failed: {error}")))
+    } else {
+        Ok(frame)
+    }
+}
+
+/// Render one headless menu-mode replay frame (main menu plus any open screen).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_menu_frame(
+    renderer: &mut Renderer,
+    ui: Option<&TextUiAssets>,
+    menu: &MainMenuState,
+    screens: &ScreenStack,
+    session: &GameSession,
+    status: Option<&str>,
+    inventory_options: &InventoryViewOptions,
+    inventory_tooltips: bool,
+) -> AppResult<RgbaFrame> {
+    renderer
+        .begin_frame()
+        .map_err(|error| AppError::runtime(format!("renderer begin_frame failed: {error}")))?;
+    renderer
+        .clear(Color::rgb(8, 8, 12))
+        .map_err(|error| AppError::runtime(format!("renderer clear failed: {error}")))?;
+    draw_menu_frame(renderer, ui, menu, status).map_err(AppError::runtime)?;
+    draw_screen_stack(
+        renderer,
+        ui,
+        session,
+        screens,
+        inventory_options,
+        inventory_tooltips,
+    )
+    .map_err(AppError::runtime)?;
+    renderer
+        .end_frame()
+        .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
 }

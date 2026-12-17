@@ -20,6 +20,20 @@
 //! - `move_fixed <dx> <dy>`: move player `P` by raw 24.8 fixed-point units.
 //! - `skip_speech`, `skip_dialogue`, `cancel_choice`: dialogue skip inputs.
 //! - `quit`: stop the replay after events at that tick are applied.
+//! - `open_screen <name>`: open `main`, `load`, `save`, `options`, `inventory`,
+//!   `journal`, `pause`, or `credits` (`open_inventory`, `open_journal`,
+//!   `open_options`, `open_load`, `open_save`, `open_pause`, `open_credits`
+//!   are shortcuts).
+//! - `close_screen`: pop the top open screen.
+//! - `screen_move <dx> <dy>`, `screen_next`, `screen_prev`: navigate the top
+//!   screen; `screen_activate`/`screen_confirm`, `screen_back`/`screen_cancel`,
+//!   `screen_yes`, `screen_no`, `screen_toggle` deliver logical screen input.
+//! - `menu_move <dx> <dy>`, `menu_activate`/`menu_confirm`, `menu_back`/
+//!   `menu_cancel`: navigate/activate the main menu.
+//! - `save_slot <slot-or-name>`, `load_slot <slot-or-name>` / `load <target>`:
+//!   save or load through the configured save layout.
+//! - `use_item <id-or-name>`, `equip <id-or-name>`: use/equip a player item
+//!   through `GameSession`.
 //!
 //! An event scheduled at tick `n` is applied after `n` completed simulation
 //! ticks and before tick `n + 1` advances. Tick `0` events run before the first
@@ -28,6 +42,79 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+/// Named app screen that replay events can open or show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenName {
+    /// Main menu (`main`).
+    Main,
+    /// Load Game slot list (`load`).
+    LoadGame,
+    /// Save Game slot list (`save`).
+    SaveGame,
+    /// Options settings summary (`options`).
+    Options,
+    /// View-only inventory (`inventory`).
+    Inventory,
+    /// Read-only quest journal (`journal`).
+    Journal,
+    /// In-game pause menu (`pause`).
+    Pause,
+    /// Credits / About (`credits`).
+    Credits,
+}
+
+impl ScreenName {
+    /// Parse a screen name accepted by `open_screen` / `--menu-screen`.
+    pub fn parse_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "main" | "main_menu" | "menu" => Some(Self::Main),
+            "load" | "load_game" => Some(Self::LoadGame),
+            "save" | "save_game" => Some(Self::SaveGame),
+            "options" => Some(Self::Options),
+            "inventory" => Some(Self::Inventory),
+            "journal" | "quest_log" => Some(Self::Journal),
+            "pause" => Some(Self::Pause),
+            "credits" | "about" => Some(Self::Credits),
+            _ => None,
+        }
+    }
+
+    /// Stable lowercase name used in checkpoints and errors.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::LoadGame => "load",
+            Self::SaveGame => "save",
+            Self::Options => "options",
+            Self::Inventory => "inventory",
+            Self::Journal => "journal",
+            Self::Pause => "pause",
+            Self::Credits => "credits",
+        }
+    }
+
+    /// Names accepted by `parse_name`.
+    pub const ALL: [Self; 8] = [
+        Self::Main,
+        Self::LoadGame,
+        Self::SaveGame,
+        Self::Options,
+        Self::Inventory,
+        Self::Journal,
+        Self::Pause,
+        Self::Credits,
+    ];
+
+    /// Comma-separated list of supported names for error messages.
+    pub fn list() -> String {
+        Self::ALL
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
 
 /// One input event supported by deterministic replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +135,36 @@ pub enum ReplayEvent {
     CancelChoice,
     /// Stop replay execution after this tick.
     Quit,
+    /// Open a named app screen (or clear to the main menu/game view).
+    OpenScreen(ScreenName),
+    /// Close the top screen in the screen stack.
+    CloseScreen,
+    /// Navigate the top screen by signed row/column deltas.
+    ScreenMove { dx: i32, dy: i32 },
+    /// Confirm/activate the selected row on the top screen.
+    ScreenConfirm,
+    /// Cancel/back out of the top screen or prompt.
+    ScreenBack,
+    /// Deliver a Yes answer to the top screen prompt.
+    ScreenYes,
+    /// Deliver a No answer to the top screen prompt.
+    ScreenNo,
+    /// Toggle the top screen prompt.
+    ScreenToggle,
+    /// Navigate the main menu by signed row/column deltas.
+    MenuMove { dx: i32, dy: i32 },
+    /// Activate the selected main-menu item.
+    MenuConfirm,
+    /// Cancel the main-menu quit prompt or clear status.
+    MenuBack,
+    /// Save to a menu slot number, `save<N>` folder, or `save.dat` slot name.
+    SaveSlot(String),
+    /// Load a save slot number, folder name (`save-1`), or directory.
+    LoadSlot(String),
+    /// Use a player backpack item by object id or display name.
+    UseItem(String),
+    /// Equip a player backpack item by object id or display name.
+    EquipItem(String),
 }
 
 /// One scheduled replay event with its source line for error messages.
@@ -277,10 +394,179 @@ fn parse_event(tokens: &[&str], line: usize) -> Result<ReplayEvent, String> {
             }
             Ok(ReplayEvent::Quit)
         }
+        "open_screen" => {
+            if args.len() != 1 {
+                return Err(format!(
+                    "line {line}: 'open_screen <name>' expects one screen name ({})",
+                    ScreenName::list()
+                ));
+            }
+            let name = ScreenName::parse_name(args[0]).ok_or_else(|| {
+                format!(
+                    "line {line}: unknown screen '{}' (expected {})",
+                    args[0],
+                    ScreenName::list()
+                )
+            })?;
+            Ok(ReplayEvent::OpenScreen(name))
+        }
+        "open_inventory" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Inventory))
+        }
+        "open_journal" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Journal))
+        }
+        "open_options" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Options))
+        }
+        "open_load" | "open_load_game" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::LoadGame))
+        }
+        "open_save" | "open_save_game" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::SaveGame))
+        }
+        "open_pause" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Pause))
+        }
+        "open_credits" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Credits))
+        }
+        "close_screen" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::CloseScreen)
+        }
+        "screen_move" => {
+            let (dx, dy) = parse_delta_pair(command, args, line)?;
+            Ok(ReplayEvent::ScreenMove { dx, dy })
+        }
+        "screen_next" | "screen_down" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenMove { dx: 0, dy: 1 })
+        }
+        "screen_prev" | "screen_up" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenMove { dx: 0, dy: -1 })
+        }
+        "screen_activate" | "screen_confirm" | "screen_enter" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenConfirm)
+        }
+        "screen_back" | "screen_cancel" | "screen_escape" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenBack)
+        }
+        "screen_yes" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenYes)
+        }
+        "screen_no" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenNo)
+        }
+        "screen_toggle" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenToggle)
+        }
+        "menu_move" => {
+            let (dx, dy) = parse_delta_pair(command, args, line)?;
+            Ok(ReplayEvent::MenuMove { dx, dy })
+        }
+        "menu_next" | "menu_down" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::MenuMove { dx: 0, dy: 1 })
+        }
+        "menu_prev" | "menu_up" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::MenuMove { dx: 0, dy: -1 })
+        }
+        "menu_activate" | "menu_confirm" | "menu_enter" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::MenuConfirm)
+        }
+        "menu_back" | "menu_cancel" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::MenuBack)
+        }
+        "save_slot" => {
+            if args.len() != 1 {
+                return Err(format!(
+                    "line {line}: 'save_slot <slot-or-name>' expects one slot or name"
+                ));
+            }
+            let target = unquote(args[0]);
+            if target.trim().is_empty() {
+                return Err(format!("line {line}: 'save_slot' target is empty"));
+            }
+            Ok(ReplayEvent::SaveSlot(target))
+        }
+        "load_slot" | "load" => {
+            if args.len() != 1 {
+                return Err(format!(
+                    "line {line}: '{command} <slot-or-name>' expects one slot, name, or directory"
+                ));
+            }
+            let target = unquote(args[0]);
+            if target.trim().is_empty() {
+                return Err(format!("line {line}: '{command}' target is empty"));
+            }
+            Ok(ReplayEvent::LoadSlot(target))
+        }
+        "use_item" => {
+            if args.is_empty() {
+                return Err(format!(
+                    "line {line}: 'use_item <id-or-name>' expects an item id or name"
+                ));
+            }
+            Ok(ReplayEvent::UseItem(unquote(&args.join(" "))))
+        }
+        "equip" | "equip_item" => {
+            if args.is_empty() {
+                return Err(format!(
+                    "line {line}: '{command} <id-or-name>' expects an item id or name"
+                ));
+            }
+            Ok(ReplayEvent::EquipItem(unquote(&args.join(" "))))
+        }
         other => Err(format!(
-            "line {line}: unknown replay event '{other}' (expected choose, choose_declared, post_message, move, skip_speech, skip_dialogue, cancel_choice, or quit)"
+            "line {line}: unknown or unsupported replay event '{other}' (expected choose, choose_declared, post_message, move, move_fixed, skip_speech, skip_dialogue, cancel_choice, open_screen, close_screen, screen_move, screen_next, screen_prev, screen_activate, screen_confirm, screen_back, screen_cancel, screen_yes, screen_no, screen_toggle, menu_move, menu_activate, menu_confirm, menu_back, menu_cancel, save_slot, load_slot, load, use_item, equip, or quit)"
         )),
     }
+}
+
+fn no_args(command: &str, args: &[&str], line: usize) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err(format!("line {line}: '{command}' takes no arguments"));
+    }
+    Ok(())
+}
+
+fn parse_i32(value: &str, line: usize, label: &str) -> Result<i32, String> {
+    value
+        .parse::<i32>()
+        .map_err(|_| format!("line {line}: invalid {label} value '{value}'"))
+}
+
+fn parse_delta_pair(command: &str, args: &[&str], line: usize) -> Result<(i32, i32), String> {
+    if args.len() != 2 {
+        return Err(format!(
+            "line {line}: '{command} <dx> <dy>' expects two integers"
+        ));
+    }
+    let dx = parse_i32(args[0], line, "dx")?;
+    let dy = parse_i32(args[1], line, "dy")?;
+    if dx.unsigned_abs() > 1024 || dy.unsigned_abs() > 1024 {
+        return Err(format!(
+            "line {line}: '{command}' delta magnitude is too large (maximum 1024)"
+        ));
+    }
+    Ok((dx, dy))
 }
 
 #[cfg(test)]
