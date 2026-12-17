@@ -35,6 +35,9 @@ pub const COLLISION_FLAG_FACING_LIMITER: u32 = 0x10;
 /// `0x41` low-byte pair value that skips collision when the other side has
 /// bit `0x80`.
 pub const COLLISION_FLAG_LOW_PAIR_VALUE: u32 = 0x41;
+/// Bit cleared on moving objects attached to a cell during the `AI+0x2c`
+/// special-cell pass (`FUN_10003f20`: `flags &= ~0x2000`).
+pub const COLLISION_FLAG_SPECIAL_CELL_CLEAR: u32 = 0x2000;
 
 /// Four bounding extents (`+0x34..+0x40`) used as the broad-phase AABB.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -296,4 +299,99 @@ pub fn dispatch_collision(
 /// True when the proxy has the facing/turn limiter bit `0x10` (`1001ba00`).
 pub const fn has_facing_limiter(flags: u32) -> bool {
     flags & COLLISION_FLAG_FACING_LIMITER != 0
+}
+
+/// Apply the `FUN_10003f20` special-cell pass (`invis != 0`, `hcoll != 0`, or
+/// slope threshold `< 350`) to one moving object's `+0x58` flags: clear bit
+/// `0x2000`.
+pub const fn clear_special_cell_flag(flags: u32) -> u32 {
+    flags & !COLLISION_FLAG_SPECIAL_CELL_CLEAR
+}
+
+/// Segment versus axis-aligned bounding box (slab test).
+pub fn segment_intersects_extents(
+    from: WorldPoint,
+    to: WorldPoint,
+    extents: &BoundingExtents,
+) -> bool {
+    if !from.is_finite() || !to.is_finite() {
+        return false;
+    }
+    let mut t_min = 0.0f32;
+    let mut t_max = 1.0f32;
+    let axes = [
+        (from.x, to.x - from.x, extents.min_x, extents.max_x),
+        (from.y, to.y - from.y, extents.min_y, extents.max_y),
+    ];
+    for (origin, delta, min, max) in axes {
+        if delta.abs() <= f32::EPSILON {
+            if origin < min || origin > max {
+                return false;
+            }
+            continue;
+        }
+        let mut t1 = (min - origin) / delta;
+        let mut t2 = (max - origin) / delta;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_min = t_min.max(t1);
+        t_max = t_max.min(t2);
+        if t_min > t_max {
+            return false;
+        }
+    }
+    true
+}
+
+fn point_segment_distance_sq(point: WorldPoint, from: WorldPoint, to: WorldPoint) -> f32 {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq <= f32::EPSILON {
+        return point.distance_sq(from);
+    }
+    let t = (((point.x - from.x) * dx + (point.y - from.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let closest = WorldPoint::new(from.x + dx * t, from.y + dy * t);
+    point.distance_sq(closest)
+}
+
+/// True when a segment intersects the proxy's narrow-phase shape (`+0x50`).
+pub fn segment_intersects_proxy(from: WorldPoint, to: WorldPoint, proxy: &CollisionProxy) -> bool {
+    if !segment_intersects_extents(from, to, &proxy.extents) {
+        return false;
+    }
+    match proxy.shape {
+        CollisionShape::Aabb => segment_intersects_extents(from, to, &proxy.extents),
+        CollisionShape::Circle { radius } => {
+            point_segment_distance_sq(proxy.position, from, to) <= radius * radius
+        }
+    }
+}
+
+/// Direct-segment query modelled on `FUN_1001b1b0`:
+///
+/// - `FUN_1001ba90` filter rules are the same masks/groups implemented by
+///   [`collision_filters_allow`].
+/// - `FUN_1001bb10` broad-phase AABB then narrow-phase `+0x50` is modelled by
+///   [`segment_intersects_proxy`].
+///
+/// Returns the first blocking candidate id in slice order. The original walks
+/// a spatial-hash cell list; a caller with a spatial index supplies candidates
+/// in its own deterministic order.
+pub fn direct_segment_hit(
+    from: WorldPoint,
+    to: WorldPoint,
+    self_proxy: &CollisionProxy,
+    candidates: &[CollisionProxy],
+) -> Option<u32> {
+    for candidate in candidates {
+        if !collision_filters_allow(self_proxy, candidate) {
+            continue;
+        }
+        if segment_intersects_proxy(from, to, candidate) {
+            return Some(candidate.id);
+        }
+    }
+    None
 }

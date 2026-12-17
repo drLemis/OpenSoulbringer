@@ -31,7 +31,8 @@ use super::actor::{ActorId, ActorKind, ActorSpawn, AiActor, CharacterRef, WalkMo
 use super::controller::{
     AttackController, AttackPhase, AttackStyle, Controller, ControllerKind, ControllerLabel,
     EngageController, EngageTarget, FollowController, LookAtController, LookAtTarget,
-    MoveToController, MovementState, WanderController, WanderPhase,
+    MoveToController, MovementState, RESTRICTED_WANDER_LEASH_DISTANCE,
+    RESTRICTED_WANDER_RETURN_DISTANCE, WanderController, WanderPhase,
 };
 use super::error::AiError;
 use super::geometry::{GridCoord, WORLD_UNITS_PER_CELL, WorldPoint, angle_to, normalize_angle};
@@ -53,10 +54,20 @@ pub const DEFAULT_MAX_INNER_SUBSTEPS: u32 = 64;
 const WAYPOINT_EPSILON: f32 = 0.25;
 const ARRIVAL_EPSILON: f32 = 0.01;
 
-/// Exact `AI+0xb4` busy guard formula (`0x100046e0`):
-/// `if actor[0x114] == 0 { return 0 } else { return actor[0x98] == 0 }`.
+/// Exact `AI+0xb4` busy guard formula (`FUN_100046e0` / `0x100046e0`):
+/// `if actor[0x114] == 0 { return actor[0] } else { return actor[0x98] == 0 }`.
+pub const fn original_busy_guard_with_root(field_0: u32, field_114: u32, field_98: u32) -> bool {
+    if field_114 == 0 {
+        field_0 != 0
+    } else {
+        field_98 == 0
+    }
+}
+
+/// Two-field convenience wrapper preserved for public API compatibility;
+/// equivalent to `original_busy_guard_with_root(0, field_114, field_98)`.
 pub const fn original_busy_guard(field_114: u32, field_98: u32) -> bool {
-    if field_114 == 0 { false } else { field_98 == 0 }
+    original_busy_guard_with_root(0, field_114, field_98)
 }
 
 /// Tunable AI parameters. Defaults match constants confirmed in
@@ -607,6 +618,7 @@ impl AiEngine {
     pub fn set_busy_guard(&mut self, actor_id: ActorId, busy: bool) -> Result<(), AiError> {
         let actor = self.actor_required_mut(actor_id)?;
         actor.busy_guard = busy;
+        actor.busy_guard_root = 0;
         actor.busy_guard_114 = u32::from(busy);
         actor.busy_guard_98 = 0;
         Ok(())
@@ -614,7 +626,7 @@ impl AiEngine {
 
     /// Set the two preserved original busy-guard fields (`actor[0x114]` and
     /// `actor[0x98]`) and derive [`AiActor::busy_guard`] with the exact
-    /// `0x100046e0` rule: `if 0x114 == 0 { 0 } else { 0x98 == 0 }`.
+    /// `0x100046e0` rule using the actor root field (`actor[0]`, default 0).
     pub fn set_busy_guard_fields(
         &mut self,
         actor_id: ActorId,
@@ -624,7 +636,25 @@ impl AiEngine {
         let actor = self.actor_required_mut(actor_id)?;
         actor.busy_guard_114 = field_114;
         actor.busy_guard_98 = field_98;
-        actor.busy_guard = original_busy_guard(field_114, field_98);
+        actor.busy_guard =
+            original_busy_guard_with_root(actor.busy_guard_root, field_114, field_98);
+        Ok(actor.busy_guard)
+    }
+
+    /// Set all three fields used by `FUN_100046e0` (`actor[0]`, `actor[0x114]`,
+    /// `actor[0x98]`) and derive [`AiActor::busy_guard`].
+    pub fn set_busy_guard_fields_with_root(
+        &mut self,
+        actor_id: ActorId,
+        field_root: u32,
+        field_114: u32,
+        field_98: u32,
+    ) -> Result<bool, AiError> {
+        let actor = self.actor_required_mut(actor_id)?;
+        actor.busy_guard_root = field_root;
+        actor.busy_guard_114 = field_114;
+        actor.busy_guard_98 = field_98;
+        actor.busy_guard = original_busy_guard_with_root(field_root, field_114, field_98);
         Ok(actor.busy_guard)
     }
 
@@ -816,6 +846,25 @@ fn update_engage(
     ctx: &mut SubstepContext,
     dt: f32,
 ) -> ControllerAction {
+    // FUN_10020cf0: `+0x88` path-failed flag clears and returns 2 (complete);
+    // `+0x8c` wait flag clears and returns 1 (skip the base update).
+    if controller.path_failed_flag {
+        controller.path_failed_flag = false;
+        controller.movement.reset();
+        actor.velocity = WorldPoint::ZERO;
+        return ControllerAction::Complete;
+    }
+    if controller.movement.path_failed {
+        controller.path_failed_flag = true;
+        controller.movement.reset();
+        actor.velocity = WorldPoint::ZERO;
+        return ControllerAction::Continue;
+    }
+    if controller.wait_flag {
+        controller.wait_flag = false;
+        actor.velocity = WorldPoint::ZERO;
+        return ControllerAction::Continue;
+    }
     let (point, live_target) = match &mut controller.target {
         EngageTarget::Point(point) => (*point, None),
         EngageTarget::Actor {
@@ -838,10 +887,17 @@ fn update_engage(
         }
     }
     let radius = controller.radius.max(0.0);
+    // Constructor clamps the destination cell against the map dimensions
+    // (`FUN_10020890` uses `FUN_100429f0`/`FUN_10042a00`).
     controller.destination_cell = point.to_cell().map(|cell| {
+        let (max_x, max_y) = ctx
+            .nav
+            .and_then(|nav| nav.grid_bounds())
+            .map(|(w, h)| (w.saturating_sub(1), h.saturating_sub(1)))
+            .unwrap_or((u16::MAX as u32, u16::MAX as u32));
         (
-            cell.x.min(u16::MAX as u32) as u16,
-            cell.y.min(u16::MAX as u32) as u16,
+            cell.x.min(max_x).min(u16::MAX as u32) as u16,
+            cell.y.min(max_y).min(u16::MAX as u32) as u16,
         )
     });
     controller.path_distance = actor.position.distance(point);
@@ -875,6 +931,10 @@ fn update_engage(
         }
         MoveOutcome::Blocked => {
             actor.velocity = WorldPoint::ZERO;
+            if controller.movement.path_failed {
+                controller.path_failed_flag = true;
+                controller.movement.reset();
+            }
             ControllerAction::Continue
         }
         MoveOutcome::Moving => ControllerAction::Continue,
@@ -890,7 +950,11 @@ fn update_wander(
     if controller.attack_on_sight {
         if let Some(target_id) = actor.target {
             if let Some(view) = ctx.views.get(&target_id) {
+                let line_of_sight = ctx
+                    .nav
+                    .is_none_or(|nav| nav.direct_segment_clear(actor.position, view.position));
                 if view.alive
+                    && line_of_sight
                     && (!controller.attack_if_provoked_only || actor.provoked)
                     && actor.position.distance(view.position) <= ctx.config.sight_range
                 {
@@ -907,6 +971,18 @@ fn update_wander(
             }
         }
     }
+    // Restricted wrappers (`RestrictedWander...`, `BrigandControl6`) install
+    // the 1007c54c wrapper around Wander with enter `2800.0` / exit `350.0`
+    // (`0x43af0000`, `0x452f0000`): straying past the trigger spawns an Engage
+    // back to the wrapper origin until inside the return distance.
+    if controller.restricted
+        && controller.phase != WanderPhase::ReturningHome
+        && actor.position.distance(controller.home) > RESTRICTED_WANDER_LEASH_DISTANCE
+    {
+        controller.phase = WanderPhase::ReturningHome;
+        controller.destination = Some(controller.home);
+        controller.movement.reset();
+    }
     match controller.phase {
         WanderPhase::MovingToTarget | WanderPhase::ReturningHome => {
             let Some(destination) = controller.destination else {
@@ -914,16 +990,31 @@ fn update_wander(
                 controller.wait_remaining = 0.0;
                 return ControllerAction::Continue;
             };
+            let returning_with_leash = controller.restricted
+                && controller.phase == WanderPhase::ReturningHome
+                && destination.distance(controller.home) <= ARRIVAL_EPSILON;
+            let stop_distance = if returning_with_leash {
+                RESTRICTED_WANDER_RETURN_DISTANCE
+            } else {
+                ctx.config.arrival_radius
+            };
             let outcome = steer_toward(
                 actor,
                 destination,
-                ctx.config.arrival_radius,
+                stop_distance,
                 None,
                 &mut controller.movement,
                 ctx.config,
                 ctx.nav,
                 dt,
             );
+            if controller.movement.goal.is_some() {
+                let distance =
+                    movement_remaining_distance(actor.position, destination, &controller.movement);
+                controller.path_distance = distance;
+                let speed = ctx.config.run_speed * ctx.config.speed_scale;
+                controller.path_length_threshold = if distance > speed { speed } else { 0.0 };
+            }
             match outcome {
                 MoveOutcome::Arrived => {
                     actor.velocity = WorldPoint::ZERO;
@@ -955,6 +1046,14 @@ fn update_wander(
                 }
                 MoveOutcome::Blocked => {
                     actor.velocity = WorldPoint::ZERO;
+                    if controller.movement.path_failed {
+                        // FUN_10021220 sets `+0x80 = 1` (done) when no path
+                        // points can be built; FUN_100215c0 clears it and
+                        // returns 2, removing the controller.
+                        controller.destination = None;
+                        controller.movement.reset();
+                        return ControllerAction::Complete;
+                    }
                     controller.phase = WanderPhase::Blocked;
                     controller.destination = None;
                     controller.wait_remaining = controller.pause_seconds.max(0.0);
@@ -998,6 +1097,20 @@ fn update_wander(
         }
     }
     ControllerAction::Continue
+}
+
+/// Remaining polyline length from `from` through pending waypoints to `to`.
+fn movement_remaining_distance(from: WorldPoint, to: WorldPoint, movement: &MovementState) -> f32 {
+    let Some(path) = movement.path.as_ref() else {
+        return from.distance(to);
+    };
+    let mut total = 0.0;
+    let mut previous = from;
+    for waypoint in path.waypoints.iter().skip(movement.next_waypoint) {
+        total += previous.distance(*waypoint);
+        previous = *waypoint;
+    }
+    total + previous.distance(to)
 }
 
 fn choose_wander_destination(
@@ -1334,9 +1447,15 @@ fn steer_toward(
         movement.next_waypoint = 0;
         movement.path_failed = false;
         if let Some(nav) = nav {
-            match nav.find_path(actor.position, target) {
-                Ok(path) => movement.path = Some(path),
-                Err(_) => movement.path_failed = true,
+            // FUN_10020a40 / FUN_10021220 try direct-segment queries before
+            // falling back to the grid/graph path search.
+            if let Some(direct) = nav.find_direct_path(actor.position, target) {
+                movement.path = Some(direct);
+            } else {
+                match nav.find_path(actor.position, target) {
+                    Ok(path) => movement.path = Some(path),
+                    Err(_) => movement.path_failed = true,
+                }
             }
         }
     }

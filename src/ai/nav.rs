@@ -23,42 +23,81 @@ use std::fmt;
 use super::geometry::angle_to;
 use super::geometry::{GridCoord, WORLD_UNITS_PER_CELL, WorldPoint, normalize_angle};
 
+/// Original `AI+0x24` surface-category remap table at `0x1007c0e0`
+/// (`[9, 1, 2, 3, 4, 8, 5, 6, 7, 0]`).
+///
+/// `FUN_10003cc0` indexes this table by the incoming raw category `0..=9` and
+/// stores the mapped value at `map+0x60[cell]`; values `>= 10` map to `0`.
+pub const AI_SURFACE_CATEGORY_REMAP: [u8; 10] = [9, 1, 2, 3, 4, 8, 5, 6, 7, 0];
+
+/// Inverse of [`AI_SURFACE_CATEGORY_REMAP`], mapping a stored category back to
+/// the raw loader category passed by the EXE.
+pub const AI_SURFACE_RAW_CATEGORY: [u8; 10] = [9, 1, 2, 3, 4, 6, 7, 8, 5, 0];
+
+/// Apply the confirmed `0x10003cc0` category remap (`>= 10` maps to `0`).
+pub const fn remap_surface_category(raw: u8) -> u8 {
+    if (raw as usize) < AI_SURFACE_CATEGORY_REMAP.len() {
+        AI_SURFACE_CATEGORY_REMAP[raw as usize]
+    } else {
+        0
+    }
+}
+
 /// Surface category and two parameters passed to the original AI map
 /// (`AI+0x24(map, x, y, category, paramA, paramB)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AiSurface {
-    /// Category clamped to `0..=9`.
+    /// Stored category (`map+0x60[cell]`): the raw loader category remapped by
+    /// [`AI_SURFACE_CATEGORY_REMAP`] (`0..=9`).
     pub category: u8,
-    /// Parameter A, at least `2` in the original loader.
+    /// Parameter A (`map+0x68[cell]`), at least `2` in the EXE loader.
     pub param_a: u16,
-    /// Parameter B, at least `2` in the original loader.
+    /// Parameter B (`map+0x64[cell]`), at least `2` in the EXE loader.
     pub param_b: u16,
 }
 
 impl AiSurface {
-    /// Build a normalized surface value: category clamped to `0..=9`, both
-    /// parameters clamped to at least `2`.
+    /// Build a surface from the raw loader values passed to `AI+0x24`.
+    ///
+    /// `FUN_10003cc0` remaps `category` through `0x1007c0e0` and stores the raw
+    /// parameters; the EXE loader (`0x0058f810`) already clamps both parameters
+    /// to at least `2`, which this constructor also enforces for standalone
+    /// callers.
     pub const fn new(category: u8, param_a: u16, param_b: u16) -> Self {
         Self {
-            category: if category > 9 { 9 } else { category },
+            category: remap_surface_category(category),
             param_a: if param_a < 2 { 2 } else { param_a },
             param_b: if param_b < 2 { 2 } else { param_b },
         }
     }
 
-    /// Flat passable surface (`hcoll == 0` flat cell in the EXE loader).
-    pub const PASSABLE_FLAT: Self = Self {
-        category: 9,
-        param_a: 2,
-        param_b: 2,
-    };
+    /// Raw loader category that maps to [`AiSurface::category`].
+    pub const fn raw_category(self) -> u8 {
+        if self.category < 10 {
+            AI_SURFACE_RAW_CATEGORY[self.category as usize]
+        } else {
+            self.category
+        }
+    }
 
-    /// Flat hard-collision surface (`hcoll != 0` flat cell in the EXE loader).
-    pub const HARD_COLLISION_FLAT: Self = Self {
-        category: 0,
-        param_a: 2,
-        param_b: 2,
-    };
+    /// Build a surface from an already-remapped stored category (for example
+    /// from a parsed `.tyy` header/grid value). Values `>= 10` are kept out of
+    /// range by mapping to stored category `0`.
+    pub const fn from_stored_category(category: u8, param_a: u16, param_b: u16) -> Self {
+        Self {
+            category: if category < 10 { category } else { 0 },
+            param_a: if param_a < 2 { 2 } else { param_a },
+            param_b: if param_b < 2 { 2 } else { param_b },
+        }
+    }
+
+    /// Flat passable surface (`hcoll == 0` flat cell in the EXE loader passes
+    /// raw category `9`, stored as mapped category `0`).
+    pub const PASSABLE_FLAT: Self = Self::new(9, 2, 2);
+
+    /// Flat hard-collision surface (`hcoll != 0` flat cell passes raw category
+    /// `0`, stored as mapped category `9`).
+    pub const HARD_COLLISION_FLAT: Self = Self::new(0, 2, 2);
 }
 
 impl Default for AiSurface {
@@ -374,6 +413,92 @@ impl NavGrid {
         Ok(self.build_path(cells))
     }
 
+    /// Find a path from `from` to `to` using deterministic A* restricted to a
+    /// clamped search window.
+    ///
+    /// The window is derived from the goal cell using [`NavGrid::path_search_window`],
+    /// matching the window-clamp shape of `FUN_10062030`. The start cell must
+    /// also lie inside the window, otherwise the query returns
+    /// [`PathError::Unreachable`].
+    pub fn find_path_astar_in_window(
+        &self,
+        from: WorldPoint,
+        to: WorldPoint,
+        margin_cells: u32,
+    ) -> Result<Path, PathError> {
+        let start = self.resolve_endpoint(from, PathEnd::Start)?;
+        let goal = self.resolve_endpoint(to, PathEnd::Goal)?;
+        let window = self.path_search_window(goal, margin_cells);
+        if !window.contains(start) {
+            return Err(PathError::Unreachable {
+                from: start,
+                to: goal,
+            });
+        }
+        let cells = self.search_astar_windowed(start, goal, Some(window))?;
+        Ok(self.build_path(cells))
+    }
+
+    /// Clamped inclusive cell window around `target`, mirroring the
+    /// `FUN_10062030` pre-clamp:
+    /// lower bound `max(0, target - margin)`, upper bound
+    /// `min(extent - 1, target + margin)`.
+    ///
+    /// The original computes these bounds in its internal coordinate units
+    /// (`target >> 6`, with the `100.0` margin passed by Engage/Wander path
+    /// requests); this helper takes the equivalent cell margin.
+    pub fn path_search_window(&self, target: GridCoord, margin_cells: u32) -> GridSearchWindow {
+        let tx = target.x.min(self.width.saturating_sub(1));
+        let ty = target.y.min(self.height.saturating_sub(1));
+        GridSearchWindow {
+            min_x: tx.saturating_sub(margin_cells),
+            min_y: ty.saturating_sub(margin_cells),
+            max_x: tx.saturating_add(margin_cells).min(self.width - 1),
+            max_y: ty.saturating_add(margin_cells).min(self.height - 1),
+        }
+    }
+
+    /// Direct-segment test (`FUN_1001b1b0` analogue) over grid cell walkability.
+    ///
+    /// Returns the deterministic supercover cell sequence from `from` to `to`
+    /// when every touched cell is in bounds and passable. This replaces the
+    /// original collision-proxy sweep where no collision world is attached;
+    /// callers with proxies can use [`super::collision::direct_segment_hit`].
+    pub fn direct_segment_cells(&self, from: WorldPoint, to: WorldPoint) -> Option<Vec<GridCoord>> {
+        if !from.is_finite() || !to.is_finite() {
+            return None;
+        }
+        let (fx, fy) = from.cell_f64()?;
+        let (tx, ty) = to.cell_f64()?;
+        if fx < 0.0 || fy < 0.0 || tx < 0.0 || ty < 0.0 {
+            return None;
+        }
+        if fx >= self.width as f64
+            || fy >= self.height as f64
+            || tx >= self.width as f64
+            || ty >= self.height as f64
+        {
+            return None;
+        }
+        let start = GridCoord::new(fx as u32, fy as u32);
+        let goal = GridCoord::new(tx as u32, ty as u32);
+        if !self.walkable_coord(start) || !self.walkable_coord(goal) {
+            return None;
+        }
+        let cells = supercover_cells(from, to, start, goal)?;
+        if cells.iter().all(|cell| self.walkable_coord(*cell)) {
+            Some(cells)
+        } else {
+            None
+        }
+    }
+
+    /// True when a direct segment from `from` to `to` only touches walkable
+    /// cells.
+    pub fn direct_segment_clear(&self, from: WorldPoint, to: WorldPoint) -> bool {
+        self.direct_segment_cells(from, to).is_some()
+    }
+
     /// Find a path using deterministic breadth-first search.
     pub fn find_path_bfs(&self, from: WorldPoint, to: WorldPoint) -> Result<Path, PathError> {
         let start = self.resolve_endpoint(from, PathEnd::Start)?;
@@ -412,6 +537,15 @@ impl NavGrid {
     }
 
     fn search_astar(&self, start: GridCoord, goal: GridCoord) -> Result<Vec<GridCoord>, PathError> {
+        self.search_astar_windowed(start, goal, None)
+    }
+
+    fn search_astar_windowed(
+        &self,
+        start: GridCoord,
+        goal: GridCoord,
+        window: Option<GridSearchWindow>,
+    ) -> Result<Vec<GridCoord>, PathError> {
         if start == goal {
             return Ok(vec![start]);
         }
@@ -454,6 +588,11 @@ impl NavGrid {
                 }
                 let nx_u = nx as u32;
                 let ny_u = ny as u32;
+                if let Some(window) = window {
+                    if !window.contains(GridCoord::new(nx_u, ny_u)) {
+                        continue;
+                    }
+                }
                 if !self.walkable(nx_u, ny_u) {
                     continue;
                 }
@@ -551,8 +690,118 @@ impl NavGrid {
     }
 }
 
+/// Inclusive clamped grid window for a path search (`FUN_10062030`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSearchWindow {
+    pub min_x: u32,
+    pub min_y: u32,
+    pub max_x: u32,
+    pub max_y: u32,
+}
+
+impl GridSearchWindow {
+    #[inline]
+    pub fn contains(&self, cell: GridCoord) -> bool {
+        cell.x >= self.min_x && cell.x <= self.max_x && cell.y >= self.min_y && cell.y <= self.max_y
+    }
+}
+
 /// Fixed neighbor order used by both A* and BFS for deterministic paths.
 const NEIGHBOR_ORDER: [(i64, i64); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+
+/// Deterministic supercover cell traversal for a line segment between two
+/// world points. Both cells must be in the same non-negative grid space.
+fn supercover_cells(
+    from: WorldPoint,
+    to: WorldPoint,
+    start: GridCoord,
+    goal: GridCoord,
+) -> Option<Vec<GridCoord>> {
+    let mut cells = vec![start];
+    if start == goal {
+        return Some(cells);
+    }
+    let cell_size = WORLD_UNITS_PER_CELL as f64;
+    let dx = to.x as f64 - from.x as f64;
+    let dy = to.y as f64 - from.y as f64;
+    let mut cx = start.x as i64;
+    let mut cy = start.y as i64;
+    let gx = goal.x as i64;
+    let gy = goal.y as i64;
+    let step_x = if dx > 0.0 {
+        1
+    } else if dx < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let step_y = if dy > 0.0 {
+        1
+    } else if dy < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let mut t_max_x = if step_x > 0 {
+        ((cx + 1) as f64 * cell_size - from.x as f64) / dx
+    } else if step_x < 0 {
+        (cx as f64 * cell_size - from.x as f64) / dx
+    } else {
+        f64::INFINITY
+    };
+    let mut t_max_y = if step_y > 0 {
+        ((cy + 1) as f64 * cell_size - from.y as f64) / dy
+    } else if step_y < 0 {
+        (cy as f64 * cell_size - from.y as f64) / dy
+    } else {
+        f64::INFINITY
+    };
+    let t_delta_x = if step_x == 0 {
+        f64::INFINITY
+    } else {
+        cell_size / dx.abs()
+    };
+    let t_delta_y = if step_y == 0 {
+        f64::INFINITY
+    } else {
+        cell_size / dy.abs()
+    };
+    let max_steps = (gx - start.x as i64).unsigned_abs() + (gy - start.y as i64).unsigned_abs() + 4;
+    for _ in 0..max_steps {
+        if cx == gx && cy == gy {
+            return Some(cells);
+        }
+        if (t_max_x - t_max_y).abs() <= f64::EPSILON {
+            // Exact corner crossing: include both side cells plus the diagonal
+            // cell so a diagonal gap cannot cut a blocked corner.
+            let nx = cx + step_x;
+            let ny = cy + step_y;
+            if step_x != 0 {
+                cells.push(GridCoord::new(nx as u32, cy as u32));
+            }
+            if step_y != 0 {
+                cells.push(GridCoord::new(cx as u32, ny as u32));
+            }
+            cells.push(GridCoord::new(nx as u32, ny as u32));
+            cx = nx;
+            cy = ny;
+            t_max_x += t_delta_x;
+            t_max_y += t_delta_y;
+        } else if t_max_x < t_max_y {
+            cx += step_x;
+            cells.push(GridCoord::new(cx as u32, cy as u32));
+            t_max_x += t_delta_x;
+        } else {
+            cy += step_y;
+            cells.push(GridCoord::new(cx as u32, cy as u32));
+            t_max_y += t_delta_y;
+        }
+        if cx < 0 || cy < 0 {
+            return None;
+        }
+    }
+    None
+}
 
 fn cell_count(width: u32, height: u32) -> Result<usize, PathError> {
     if width == 0 || height == 0 {
@@ -570,6 +819,20 @@ fn cell_count(width: u32, height: u32) -> Result<usize, PathError> {
 impl PathProvider for NavGrid {
     fn find_path(&self, from: WorldPoint, to: WorldPoint) -> Result<Path, PathError> {
         self.find_path_astar(from, to)
+    }
+
+    fn find_direct_path(&self, from: WorldPoint, to: WorldPoint) -> Option<Path> {
+        let cells = self.direct_segment_cells(from, to)?;
+        let waypoints = if from.distance_sq(to) > 1.0e-12 {
+            vec![to]
+        } else {
+            Vec::new()
+        };
+        Some(Path { cells, waypoints })
+    }
+
+    fn direct_segment_clear(&self, from: WorldPoint, to: WorldPoint) -> bool {
+        NavGrid::direct_segment_clear(self, from, to)
     }
 
     fn is_walkable_cell(&self, cell: GridCoord) -> bool {
@@ -686,6 +949,22 @@ pub trait PathProvider {
     /// Compute a path from `from` to `to` in world coordinates.
     fn find_path(&self, from: WorldPoint, to: WorldPoint) -> Result<Path, PathError>;
 
+    /// Try the direct-segment query first (`FUN_1001b1b0` analogue).
+    ///
+    /// Returning `Some(path)` tells controllers to use the direct segment
+    /// without a graph/A* fallback. The default returns `None`, preserving
+    /// existing provider behavior.
+    fn find_direct_path(&self, _from: WorldPoint, _to: WorldPoint) -> Option<Path> {
+        None
+    }
+
+    /// Whether a direct segment is clear of obstructions on this provider.
+    /// The default is `true` for providers without collision data; `NavGrid`
+    /// overrides it with a supercover cell traversal.
+    fn direct_segment_clear(&self, _from: WorldPoint, _to: WorldPoint) -> bool {
+        true
+    }
+
     /// Whether a grid cell is walkable; default assumes all cells are walkable.
     fn is_walkable_cell(&self, _cell: GridCoord) -> bool {
         true
@@ -722,6 +1001,17 @@ impl PathProvider for DirectPathProvider {
             Vec::new()
         };
         Ok(Path { cells, waypoints })
+    }
+
+    fn find_direct_path(&self, from: WorldPoint, to: WorldPoint) -> Option<Path> {
+        let cells = match (from.to_cell(), to.to_cell()) {
+            (Some(start), Some(goal)) => vec![start, goal],
+            _ => Vec::new(),
+        };
+        Some(Path {
+            cells,
+            waypoints: vec![to],
+        })
     }
 }
 

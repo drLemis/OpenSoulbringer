@@ -50,20 +50,25 @@ pub use actor::{ActorAnimation, ActorId, ActorKind, ActorSpawn, AiActor, Charact
 pub use collision::{
     BoundingExtents, COLLISION_FLAG_BLOCKER_80, COLLISION_FLAG_FACING_LIMITER,
     COLLISION_FLAG_LOW_PAIR_MASK, COLLISION_FLAG_LOW_PAIR_VALUE, COLLISION_FLAG_OTHER_SKIP_300,
-    COLLISION_FLAG_OTHER_SKIP_800, COLLISION_FLAG_SELF_SKIP_MASK, CollisionContactCallback,
-    CollisionProxy, CollisionShape, collision_filters_allow, dispatch_collision,
-    has_facing_limiter,
+    COLLISION_FLAG_OTHER_SKIP_800, COLLISION_FLAG_SELF_SKIP_MASK,
+    COLLISION_FLAG_SPECIAL_CELL_CLEAR, CollisionContactCallback, CollisionProxy, CollisionShape,
+    clear_special_cell_flag, collision_filters_allow, direct_segment_hit, dispatch_collision,
+    has_facing_limiter, segment_intersects_extents, segment_intersects_proxy,
 };
 pub use controller::{
-    AttackController, AttackPhase, AttackStyle, Controller, ControllerKind, ControllerLabel,
-    ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, EngageController, EngageTarget, FOLLOW_RANGE_LONG,
-    FOLLOW_RANGE_NORMAL, FollowController, LookAtController, LookAtTarget, MoveToController,
-    MovementState, WANDER_MAX_REFILL_WAYPOINTS, WANDER_PATH_MARGIN, WanderController, WanderPhase,
+    ATTACK_APPROACH_EXIT_DISTANCE, ATTACK_APPROACH_START_DISTANCE, ATTACK_COOLDOWN_BASE,
+    ATTACK_COOLDOWN_JITTER, AttackController, AttackPhase, AttackStyle, Controller, ControllerKind,
+    ControllerLabel, ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, EngageController, EngageTarget,
+    FOLLOW_RANGE_LONG, FOLLOW_RANGE_NORMAL, FollowController, LookAtController, LookAtTarget,
+    MoveToController, MovementState, RESTRICTED_ATTACK_LEASH_DISTANCE,
+    RESTRICTED_WANDER_LEASH_DISTANCE, RESTRICTED_WANDER_RETURN_DISTANCE,
+    WANDER_MAX_REFILL_WAYPOINTS, WANDER_PATH_MARGIN, WanderController, WanderPhase,
 };
 pub use engine::{
     ACP_SUBSTEP_CONSTANT, ACP_SUBSTEP_RATE, AiClock, AiConfig, AiEngine, AiRng, AttackRequest,
     CombatRequestHook, DEFAULT_CONTEXT_0X24, DEFAULT_MAX_INNER_SUBSTEPS,
-    DEFAULT_MAX_OUTER_SUBSTEPS, SubstepPlan, original_busy_guard, plan_substeps,
+    DEFAULT_MAX_OUTER_SUBSTEPS, SubstepPlan, original_busy_guard, original_busy_guard_with_root,
+    plan_substeps,
 };
 pub use error::AiError;
 pub use geometry::{
@@ -71,12 +76,14 @@ pub use geometry::{
     normalize_angle,
 };
 pub use nav::{
-    AiMapSource, AiSurface, DirectPathProvider, NavCell, NavGrid, Path, PathEnd, PathError,
-    PathProvider,
+    AI_SURFACE_CATEGORY_REMAP, AI_SURFACE_RAW_CATEGORY, AiMapSource, AiSurface, DirectPathProvider,
+    GridSearchWindow, NavCell, NavGrid, Path, PathEnd, PathError, PathProvider,
+    remap_surface_category,
 };
 pub use pathfind::{
     PATHFIND_TYY_HEADER_LEN, PATHFIND_TYZ_HEADER_LEN, PathfindError, PathfindTyy,
-    PathfindTyyHeader, PathfindTyz, load_pathfind_tyy, load_pathfind_tyz,
+    PathfindTyyBRecord, PathfindTyyCRecord, PathfindTyyHeader, PathfindTyz, load_pathfind_tyy,
+    load_pathfind_tyz,
 };
 pub use script::{
     AI_PREDICATE_PREFIXES, CommandOutcome, CommandRejectReason, NamedPositions, ScriptWorld,

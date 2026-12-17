@@ -112,6 +112,21 @@ pub const WANDER_PATH_MARGIN: f32 = 100.0;
 pub const WANDER_MAX_REFILL_WAYPOINTS: u32 = 10;
 pub const FOLLOW_RANGE_NORMAL: f32 = 750.0;
 pub const FOLLOW_RANGE_LONG: f32 = 1000.0;
+/// Restricted-wander wrapper thresholds from EXE `0x5cafa0` / `0x5cac20`
+/// (`AI+0x1b8` with `350.0` and `2800.0`, or `3938.0` for the attack arm).
+/// The wrapper spawns an Engage back toward the stored origin when farther
+/// than the trigger and releases it inside the return radius.
+pub const RESTRICTED_WANDER_RETURN_DISTANCE: f32 = 350.0;
+pub const RESTRICTED_WANDER_LEASH_DISTANCE: f32 = 2800.0;
+pub const RESTRICTED_ATTACK_LEASH_DISTANCE: f32 = 3938.0;
+/// Attack wrapper `0x1007c54c` (`FUN_1002b550`) thresholds installed by
+/// `FUN_10004940` and the other attack commands: `+0x10 = 1200.0f`,
+/// `+0x14 = 2500.0f`, `+0x18 = 2500.0f`; the cooldown timer is reset to
+/// `FUN_1005c5f0(1100.0) + 2500.0`.
+pub const ATTACK_APPROACH_EXIT_DISTANCE: f32 = 1200.0;
+pub const ATTACK_APPROACH_START_DISTANCE: f32 = 2500.0;
+pub const ATTACK_COOLDOWN_BASE: f32 = 2500.0;
+pub const ATTACK_COOLDOWN_JITTER: f32 = 1100.0;
 
 /// Engage/approach controller (`0xa0` bytes, constructor `0x10020890`).
 ///

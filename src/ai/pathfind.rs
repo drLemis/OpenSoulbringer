@@ -60,6 +60,73 @@ pub struct PathfindTyyHeader {
     pub height: u32,
 }
 
+/// Decoded view of one `pathfind.tyy` `b` record (10 bytes).
+///
+/// Layout confirmed from `FUN_10036180` (`0x10036180`): byte `0` is the cached
+/// orientation flag/type (`bit 0` = orientation already computed), byte `1` is
+/// the orientation code (`0..15`), and bytes `2..10` are four little-endian
+/// `u16` endpoint coordinates (`x1, y1, x2, y2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathfindTyyBRecord {
+    pub raw: [u8; PATHFIND_TYY_RECORD_B_LEN],
+    pub cache_valid: bool,
+    pub orientation: u8,
+    pub x1: u16,
+    pub y1: u16,
+    pub x2: u16,
+    pub y2: u16,
+}
+
+impl PathfindTyyBRecord {
+    pub fn decode(raw: [u8; PATHFIND_TYY_RECORD_B_LEN]) -> Self {
+        Self {
+            cache_valid: raw[0] & 1 != 0,
+            orientation: raw[1],
+            x1: u16::from_le_bytes([raw[2], raw[3]]),
+            y1: u16::from_le_bytes([raw[4], raw[5]]),
+            x2: u16::from_le_bytes([raw[6], raw[7]]),
+            y2: u16::from_le_bytes([raw[8], raw[9]]),
+            raw,
+        }
+    }
+}
+
+/// Decoded view of one `pathfind.tyy` `c` record source fields.
+///
+/// `FUN_100363f0` reads the low byte at `+0x18` (`0x10` = bounded/active,
+/// low nibble = direction `0..7`), and `FUN_10036480`/`FUN_100365b0` read the
+/// `u16` words at `+0x1a` and `+0x1c`. Bytes `+0x00..+0x14` are overwritten
+/// by the runtime decode cache (`FUN_100333e0` stamps `[+0x00] = 0x43`) and
+/// are preserved raw here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathfindTyyCRecord {
+    pub raw: [u8; PATHFIND_TYY_RECORD_C_LEN],
+    pub flags_0x18: u16,
+    pub field_0x1a: u16,
+    pub field_0x1c: u16,
+}
+
+impl PathfindTyyCRecord {
+    pub fn decode(raw: [u8; PATHFIND_TYY_RECORD_C_LEN]) -> Self {
+        Self {
+            flags_0x18: u16::from_le_bytes([raw[0x18], raw[0x19]]),
+            field_0x1a: u16::from_le_bytes([raw[0x1a], raw[0x1b]]),
+            field_0x1c: u16::from_le_bytes([raw[0x1c], raw[0x1d]]),
+            raw,
+        }
+    }
+
+    /// Direction nibble (`flags_0x18 & 0x0f`).
+    pub fn direction(&self) -> u8 {
+        (self.flags_0x18 as u8) & 0x0f
+    }
+
+    /// True when bit `0x10` of `+0x18` is set (`100363f0` bounded flag).
+    pub fn bounded(&self) -> bool {
+        (self.flags_0x18 as u8) & 0x10 != 0
+    }
+}
+
 /// Parsed complete `pathfind.tyy` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathfindTyy {
@@ -80,6 +147,39 @@ pub struct PathfindTyy {
 }
 
 impl PathfindTyy {
+    /// Decode every 10-byte `b` record.
+    pub fn decoded_b_records(&self) -> Vec<PathfindTyyBRecord> {
+        self.records_b
+            .iter()
+            .copied()
+            .map(PathfindTyyBRecord::decode)
+            .collect()
+    }
+
+    /// Decode one 10-byte `b` record.
+    pub fn b_record(&self, index: usize) -> Option<PathfindTyyBRecord> {
+        self.records_b
+            .get(index)
+            .copied()
+            .map(PathfindTyyBRecord::decode)
+    }
+
+    /// Decode every 48-byte `c` record's verified source fields.
+    pub fn decoded_c_records(&self) -> Vec<PathfindTyyCRecord> {
+        self.records_c
+            .iter()
+            .copied()
+            .map(PathfindTyyCRecord::decode)
+            .collect()
+    }
+
+    /// Decode one 48-byte `c` record's verified source fields.
+    pub fn c_record(&self, index: usize) -> Option<PathfindTyyCRecord> {
+        self.records_c
+            .get(index)
+            .copied()
+            .map(PathfindTyyCRecord::decode)
+    }
     /// Parse a complete `pathfind.tyy` byte image.
     pub fn parse(bytes: &[u8]) -> Result<Self, PathfindError> {
         parse_tyy_bytes(bytes)
@@ -186,6 +286,25 @@ impl PathfindTyz {
     /// Edge count `E`.
     pub fn edge_count(&self) -> u32 {
         self.second
+    }
+
+    /// Neighbor node index and weight for edge `index`.
+    pub fn edge(&self, index: usize) -> Option<(u16, u32)> {
+        Some((*self.neighbors.get(index)?, *self.weights.get(index)?))
+    }
+
+    /// All edges in file order as `(neighbor_node, weight)` pairs.
+    pub fn edges(&self) -> Vec<(u16, u32)> {
+        self.neighbors
+            .iter()
+            .copied()
+            .zip(self.weights.iter().copied())
+            .collect()
+    }
+
+    /// Raw `4 * N - 4` section-boundary table entry.
+    pub fn table_entry(&self, index: usize) -> Option<u16> {
+        self.table.get(index).copied()
     }
 
     /// Total file size reconstructed from the parsed sections.
