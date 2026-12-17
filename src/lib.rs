@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod audio;
 pub mod combat;
+pub mod d3d7;
 pub mod data;
 pub mod dialogue;
 pub mod entity;

@@ -66,7 +66,8 @@ pub use config::{
 };
 pub use frame::RgbaFrame;
 pub use types::{
-    Color, FilterMode, Quad, Rect, TextureId, TriangleBatch, UvRect, Vertex, WorldDraw,
+    AlphaTest, BlendFactor, BlendState, Color, CompareFunction, DrawState, FilterMode, Quad, Rect,
+    TextureId, TriangleBatch, UvRect, Vertex, WorldDraw,
 };
 pub use windowed::{WindowFrame, WindowedOptions, run_windowed};
 
@@ -76,8 +77,9 @@ use crate::data::b16;
 
 use config::validate_output_size;
 use gpu::{
-    GpuVertex, RenderTarget, SceneResources, TextureGpu, backend_kind_from_wgpu, backend_order,
-    block_on, create_device, create_texture_gpu, instance_for_backend, quad_vertices,
+    ALPHA_UNIFORM_STRIDE, GpuVertex, PipelineKey, RenderTarget, SceneResources, TextureGpu,
+    backend_kind_from_wgpu, backend_order, block_on, create_device, create_texture_gpu,
+    instance_for_backend, quad_vertices,
 };
 use texture::{decode_b16_page, decode_b16_pages, raw_page_to_rgba, validate_rgba};
 use types::{ScissorRect, pixel_to_ndc, scissor_rect, ui_to_output_point};
@@ -91,7 +93,7 @@ enum DrawKind {
 }
 
 struct DrawCommand {
-    kind: DrawKind,
+    state: DrawState,
     scissor: ScissorRect,
     texture: Arc<TextureGpu>,
     filter: FilterMode,
@@ -120,6 +122,8 @@ pub struct Renderer {
     free_texture_slots: Vec<u32>,
     in_frame: bool,
     clear_color: Color,
+    clear_skip: bool,
+    target_initialized: bool,
     clip_stack: Vec<Rect>,
     commands: Vec<DrawCommand>,
     last_frame: Option<RgbaFrame>,
@@ -216,6 +220,8 @@ impl Renderer {
             free_texture_slots: Vec::new(),
             in_frame: false,
             clear_color: Color::BLACK,
+            clear_skip: false,
+            target_initialized: false,
             clip_stack: Vec::new(),
             commands: Vec::new(),
             last_frame: None,
@@ -277,6 +283,7 @@ impl Renderer {
         self.target = RenderTarget::new(&self.device, width, height);
         self.config.width = width;
         self.config.height = height;
+        self.target_initialized = false;
         self.clip_stack.clear();
         self.last_frame = None;
         Ok(())
@@ -298,6 +305,7 @@ impl Renderer {
         }
         self.in_frame = true;
         self.clear_color = Color::BLACK;
+        self.clear_skip = false;
         self.clip_stack.clear();
         self.clip_stack.push(Rect::new(
             0.0,
@@ -313,6 +321,20 @@ impl Renderer {
     pub fn clear(&mut self, color: Color) -> Result<(), RendererError> {
         self.ensure_in_frame()?;
         self.clear_color = color;
+        self.clear_skip = false;
+        Ok(())
+    }
+
+    /// Skip the color and depth clear for this frame.
+    ///
+    /// The first frame on a new target clears to opaque black and depth 1.0 so
+    /// the result is deterministic. Later frames load the previous target
+    /// contents, matching a D3D7 frame with clear flags 0 on a persistent
+    /// back buffer. This is an adapter extension; existing [`Renderer`] calls
+    /// keep clearing to the configured clear color.
+    pub fn skip_clear(&mut self) -> Result<(), RendererError> {
+        self.ensure_in_frame()?;
+        self.clear_skip = true;
         Ok(())
     }
 
@@ -329,6 +351,15 @@ impl Renderer {
             ));
         }
         self.in_frame = false;
+
+        let keys: Vec<PipelineKey> = self
+            .commands
+            .iter()
+            .map(|command| PipelineKey::from_state(command.state))
+            .collect();
+        for key in keys {
+            self.scene.ensure_pipeline(&self.device, key);
+        }
 
         let mut vertices: Vec<GpuVertex> = Vec::new();
         let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(self.commands.len());
@@ -353,12 +384,64 @@ impl Renderer {
             Some(buffer)
         };
 
+        let alpha_stride = ALPHA_UNIFORM_STRIDE as usize;
+        let alpha_buffer = if self.commands.is_empty() {
+            None
+        } else {
+            let mut data = vec![0u8; self.commands.len() * alpha_stride];
+            for (index, command) in self.commands.iter().enumerate() {
+                let alpha_test = command.state.alpha_test;
+                let params: [f32; 4] = [
+                    alpha_test.compare.shader_code(),
+                    alpha_test.reference as f32,
+                    if alpha_test.enabled { 1.0 } else { 0.0 },
+                    0.0,
+                ];
+                let bytes = bytemuck::cast_slice(&params);
+                let start = index * alpha_stride;
+                data[start..start + 16].copy_from_slice(bytes);
+            }
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("renderer-frame-alpha-params"),
+                size: data.len() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, &data);
+            Some(buffer)
+        };
+        let alpha_bind_group = alpha_buffer.as_ref().map(|buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("renderer-frame-alpha-bind-group"),
+                layout: &self.scene.alpha_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(16),
+                    }),
+                }],
+            })
+        });
+
         let clear = self.clear_color;
         let clear_color = wgpu::Color {
             r: clear.r as f64 / 255.0,
             g: clear.g as f64 / 255.0,
             b: clear.b as f64 / 255.0,
             a: clear.a as f64 / 255.0,
+        };
+        let preserve = self.clear_skip && self.target_initialized;
+        let color_load = if preserve {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(clear_color)
+        };
+        let depth_load = if preserve {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(1.0)
         };
         let mut encoder = self
             .device
@@ -371,14 +454,14 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_color),
+                    load: color_load,
                     store: wgpu::StoreOp::Store,
                 },
             });
             let depth_attachment = Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.target.depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: depth_load,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -394,17 +477,19 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&pass_descriptor);
             if let Some(buffer) = &vertex_buffer {
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                let mut current_pipeline: Option<DrawKind> = None;
-                for (command, &(first, count)) in self.commands.iter().zip(ranges.iter()) {
-                    if current_pipeline != Some(command.kind) {
-                        let pipeline = match command.kind {
-                            DrawKind::Flat => &self.scene.pipeline_flat,
-                            DrawKind::World => &self.scene.pipeline_world,
-                        };
-                        pass.set_pipeline(pipeline);
-                        current_pipeline = Some(command.kind);
+                let mut current_pipeline: Option<PipelineKey> = None;
+                for (index, (command, &(first, count))) in
+                    self.commands.iter().zip(ranges.iter()).enumerate()
+                {
+                    let key = PipelineKey::from_state(command.state);
+                    if current_pipeline != Some(key) {
+                        pass.set_pipeline(self.scene.pipeline(key));
+                        current_pipeline = Some(key);
                     }
                     pass.set_bind_group(0, command.texture.bind_group(command.filter), &[]);
+                    if let Some(group) = &alpha_bind_group {
+                        pass.set_bind_group(1, group, &[(index as u32) * ALPHA_UNIFORM_STRIDE]);
+                    }
                     pass.set_scissor_rect(
                         command.scissor.x,
                         command.scissor.y,
@@ -416,6 +501,7 @@ impl Renderer {
             }
         }
         self.queue.submit(Some(encoder.finish()));
+        self.target_initialized = true;
         let pixels = self.target.read_pixels(&self.device, &self.queue)?;
         self.commands.clear();
         let frame = RgbaFrame::new(self.target.width, self.target.height, pixels)?;
@@ -558,6 +644,31 @@ impl Renderer {
         Ok(self.insert_texture(Arc::new(gpu)))
     }
 
+    /// Replace the contents of an existing texture in place.
+    ///
+    /// The new data must be tightly packed RGBA8 and have the same dimensions
+    /// as the existing texture. Existing handles remain valid and already
+    /// recorded draws see the updated contents. This is the adapter extension
+    /// used by `OverWriteTexture` refresh semantics.
+    pub fn update_texture_rgba(
+        &mut self,
+        texture: TextureId,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), RendererError> {
+        validate_rgba(width, height, rgba.len())?;
+        let gpu = self.lookup_texture(texture)?;
+        if gpu.width != width || gpu.height != height {
+            return Err(RendererError::InvalidTexture(format!(
+                "texture {texture:?} is {}x{}, cannot update it with {}x{} data",
+                gpu.width, gpu.height, width, height
+            )));
+        }
+        gpu.update_rgba(&self.queue, rgba);
+        Ok(())
+    }
+
     /// Decode one headerless raw `.b16` page (131,072 bytes) through
     /// [`crate::data::b16`] and upload it as a 256x256 texture.
     pub fn create_texture_b16_page(
@@ -682,6 +793,7 @@ impl Renderer {
         quad: &Quad,
         kind: DrawKind,
         ui_space: bool,
+        state: DrawState,
     ) -> Result<(), RendererError> {
         self.ensure_in_frame()?;
         quad.dest.validate("quad destination rectangle")?;
@@ -720,7 +832,7 @@ impl Renderer {
         )
         .to_vec();
         self.commands.push(DrawCommand {
-            kind,
+            state,
             scissor,
             texture,
             filter: quad.filter,
@@ -729,7 +841,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn record_triangles(&mut self, batch: &TriangleBatch) -> Result<(), RendererError> {
+    fn record_triangles(
+        &mut self,
+        batch: &TriangleBatch,
+        state: DrawState,
+    ) -> Result<(), RendererError> {
         self.ensure_in_frame()?;
         let texture = match batch.texture {
             Some(id) => self.lookup_texture(id)?,
@@ -782,7 +898,7 @@ impl Renderer {
             })
             .collect();
         self.commands.push(DrawCommand {
-            kind: DrawKind::World,
+            state,
             scissor,
             texture,
             filter: batch.filter,
@@ -793,12 +909,30 @@ impl Renderer {
 
     /// Record a depth-tested world quad in output-frame pixels.
     pub fn draw_world_quad(&mut self, quad: &Quad) -> Result<(), RendererError> {
-        self.record_quad(quad, DrawKind::World, false)
+        self.record_quad(quad, DrawKind::World, false, DrawState::WORLD)
+    }
+
+    /// Record a depth-tested world quad with explicit blend, depth, and alpha-test state.
+    pub fn draw_world_quad_with_state(
+        &mut self,
+        quad: &Quad,
+        state: DrawState,
+    ) -> Result<(), RendererError> {
+        self.record_quad(quad, DrawKind::World, false, state)
     }
 
     /// Record a depth-tested world triangle list in output-frame pixels.
     pub fn draw_world_triangles(&mut self, batch: &TriangleBatch) -> Result<(), RendererError> {
-        self.record_triangles(batch)
+        self.record_triangles(batch, DrawState::WORLD)
+    }
+
+    /// Record a triangle list with explicit blend, depth, and alpha-test state.
+    pub fn draw_world_triangles_with_state(
+        &mut self,
+        batch: &TriangleBatch,
+        state: DrawState,
+    ) -> Result<(), RendererError> {
+        self.record_triangles(batch, state)
     }
 
     /// Record a list of depth-tested world draws in order.
@@ -819,7 +953,16 @@ impl Renderer {
     /// `y * H / 480`. Depth is ignored; UI draws are flat and blend over
     /// earlier draws.
     pub fn draw_ui_quad(&mut self, quad: &Quad) -> Result<(), RendererError> {
-        self.record_quad(quad, DrawKind::Flat, true)
+        self.record_quad(quad, DrawKind::Flat, true, DrawState::FLAT)
+    }
+
+    /// Record a UI quad in 640x480 canvas units with explicit draw state.
+    pub fn draw_ui_quad_with_state(
+        &mut self,
+        quad: &Quad,
+        state: DrawState,
+    ) -> Result<(), RendererError> {
+        self.record_quad(quad, DrawKind::Flat, true, state)
     }
 
     /// Record a list of UI quads in 640x480 canvas units, in order.
@@ -838,7 +981,16 @@ impl Renderer {
 
     /// Record a flat, non-depth-tested quad in output-frame pixels.
     pub fn draw_screen_quad(&mut self, quad: &Quad) -> Result<(), RendererError> {
-        self.record_quad(quad, DrawKind::Flat, false)
+        self.record_quad(quad, DrawKind::Flat, false, DrawState::FLAT)
+    }
+
+    /// Record a flat screen quad in output-frame pixels with explicit draw state.
+    pub fn draw_screen_quad_with_state(
+        &mut self,
+        quad: &Quad,
+        state: DrawState,
+    ) -> Result<(), RendererError> {
+        self.record_quad(quad, DrawKind::Flat, false, state)
     }
 
     /// Record a flat, non-depth-tested solid rectangle in output-frame pixels.

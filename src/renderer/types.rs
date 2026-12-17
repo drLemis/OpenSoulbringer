@@ -226,6 +226,258 @@ pub enum FilterMode {
     Linear,
 }
 
+/// Comparison function shared by depth tests and alpha tests.
+///
+/// The numbering matches the D3D7 `D3DCMP_*` order shifted by one:
+/// `Never = 0`, `Less = 1`, ..., `Always = 7`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompareFunction {
+    Never,
+    Less,
+    Equal,
+    LessEqual,
+    Greater,
+    NotEqual,
+    GreaterEqual,
+    Always,
+}
+
+impl CompareFunction {
+    pub(crate) fn to_wgpu(self) -> wgpu::CompareFunction {
+        match self {
+            Self::Never => wgpu::CompareFunction::Never,
+            Self::Less => wgpu::CompareFunction::Less,
+            Self::Equal => wgpu::CompareFunction::Equal,
+            Self::LessEqual => wgpu::CompareFunction::LessEqual,
+            Self::Greater => wgpu::CompareFunction::Greater,
+            Self::NotEqual => wgpu::CompareFunction::NotEqual,
+            Self::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
+            Self::Always => wgpu::CompareFunction::Always,
+        }
+    }
+
+    pub(crate) fn shader_code(self) -> f32 {
+        match self {
+            Self::Never => 0.0,
+            Self::Less => 1.0,
+            Self::Equal => 2.0,
+            Self::LessEqual => 3.0,
+            Self::Greater => 4.0,
+            Self::NotEqual => 5.0,
+            Self::GreaterEqual => 6.0,
+            Self::Always => 7.0,
+        }
+    }
+}
+
+/// Blend factor for a per-draw [`BlendState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlendFactor {
+    Zero,
+    One,
+    SrcColor,
+    OneMinusSrcColor,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    DstColor,
+    OneMinusDstColor,
+    DstAlpha,
+    OneMinusDstAlpha,
+    SrcAlphaSaturated,
+}
+
+impl BlendFactor {
+    pub(crate) fn to_wgpu(self) -> wgpu::BlendFactor {
+        match self {
+            Self::Zero => wgpu::BlendFactor::Zero,
+            Self::One => wgpu::BlendFactor::One,
+            Self::SrcColor => wgpu::BlendFactor::Src,
+            Self::OneMinusSrcColor => wgpu::BlendFactor::OneMinusSrc,
+            Self::SrcAlpha => wgpu::BlendFactor::SrcAlpha,
+            Self::OneMinusSrcAlpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+            Self::DstColor => wgpu::BlendFactor::Dst,
+            Self::OneMinusDstColor => wgpu::BlendFactor::OneMinusDst,
+            Self::DstAlpha => wgpu::BlendFactor::DstAlpha,
+            Self::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+            Self::SrcAlphaSaturated => wgpu::BlendFactor::SrcAlphaSaturated,
+        }
+    }
+}
+
+/// Per-draw color/alpha blend configuration.
+///
+/// [`BlendState::STRAIGHT_ALPHA`] is the Phase 3.2 default. It uses
+/// `SrcAlpha / OneMinusSrcAlpha` for color and `One / OneMinusSrcAlpha` for
+/// alpha, which preserves the opaque target alpha expected by existing tests.
+/// [`BlendState::ADDITIVE`] implements `ONE / ONE` for both color and alpha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlendState {
+    pub enabled: bool,
+    pub color_src: BlendFactor,
+    pub color_dst: BlendFactor,
+    pub alpha_src: BlendFactor,
+    pub alpha_dst: BlendFactor,
+}
+
+impl BlendState {
+    /// Blending disabled; source replaces destination.
+    pub const NONE: Self = Self {
+        enabled: false,
+        color_src: BlendFactor::One,
+        color_dst: BlendFactor::Zero,
+        alpha_src: BlendFactor::One,
+        alpha_dst: BlendFactor::Zero,
+    };
+
+    /// Straight-alpha source-over blending.
+    pub const STRAIGHT_ALPHA: Self = Self {
+        enabled: true,
+        color_src: BlendFactor::SrcAlpha,
+        color_dst: BlendFactor::OneMinusSrcAlpha,
+        alpha_src: BlendFactor::One,
+        alpha_dst: BlendFactor::OneMinusSrcAlpha,
+    };
+
+    /// Additive `ONE / ONE` blending.
+    pub const ADDITIVE: Self = Self {
+        enabled: true,
+        color_src: BlendFactor::One,
+        color_dst: BlendFactor::One,
+        alpha_src: BlendFactor::One,
+        alpha_dst: BlendFactor::One,
+    };
+
+    /// Construct an explicit blend state.
+    pub const fn new(
+        enabled: bool,
+        color_src: BlendFactor,
+        color_dst: BlendFactor,
+        alpha_src: BlendFactor,
+        alpha_dst: BlendFactor,
+    ) -> Self {
+        Self {
+            enabled,
+            color_src,
+            color_dst,
+            alpha_src,
+            alpha_dst,
+        }
+    }
+
+    pub(crate) fn to_wgpu(self) -> wgpu::BlendState {
+        if !self.enabled {
+            return wgpu::BlendState::REPLACE;
+        }
+        wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: self.color_src.to_wgpu(),
+                dst_factor: self.color_dst.to_wgpu(),
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: self.alpha_src.to_wgpu(),
+                dst_factor: self.alpha_dst.to_wgpu(),
+                operation: wgpu::BlendOperation::Add,
+            },
+        }
+    }
+}
+
+impl Default for BlendState {
+    fn default() -> Self {
+        Self::STRAIGHT_ALPHA
+    }
+}
+
+/// Per-draw alpha-test configuration (shader discard).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AlphaTest {
+    pub enabled: bool,
+    pub compare: CompareFunction,
+    pub reference: u8,
+}
+
+impl AlphaTest {
+    /// Disabled: every fragment passes.
+    pub const DISABLED: Self = Self {
+        enabled: false,
+        compare: CompareFunction::Always,
+        reference: 0,
+    };
+
+    /// D3D7 default: enabled, `GREATER`, reference 0 (1-bit cutout at alpha > 0).
+    pub const GREATER_ZERO: Self = Self {
+        enabled: true,
+        compare: CompareFunction::Greater,
+        reference: 0,
+    };
+
+    pub const fn new(enabled: bool, compare: CompareFunction, reference: u8) -> Self {
+        Self {
+            enabled,
+            compare,
+            reference,
+        }
+    }
+}
+
+impl Default for AlphaTest {
+    fn default() -> Self {
+        Self::DISABLED
+    }
+}
+
+/// Per-draw depth, blend, and alpha-test state.
+///
+/// Existing Phase 3.2 methods keep their fixed behavior by using
+/// [`DrawState::WORLD`] or [`DrawState::FLAT`]. The extended `*_with_state`
+/// methods accept an explicit state for adapter and replay use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DrawState {
+    pub blend: BlendState,
+    pub depth_compare: CompareFunction,
+    pub depth_write: bool,
+    pub alpha_test: AlphaTest,
+}
+
+impl DrawState {
+    /// Depth-tested world draw: `LessEqual`, depth write on, straight alpha.
+    pub const WORLD: Self = Self {
+        blend: BlendState::STRAIGHT_ALPHA,
+        depth_compare: CompareFunction::LessEqual,
+        depth_write: true,
+        alpha_test: AlphaTest::DISABLED,
+    };
+
+    /// Flat UI/screen draw: `Always`, depth write off, straight alpha.
+    pub const FLAT: Self = Self {
+        blend: BlendState::STRAIGHT_ALPHA,
+        depth_compare: CompareFunction::Always,
+        depth_write: false,
+        alpha_test: AlphaTest::DISABLED,
+    };
+
+    pub const fn new(
+        blend: BlendState,
+        depth_compare: CompareFunction,
+        depth_write: bool,
+        alpha_test: AlphaTest,
+    ) -> Self {
+        Self {
+            blend,
+            depth_compare,
+            depth_write,
+            alpha_test,
+        }
+    }
+}
+
+impl Default for DrawState {
+    fn default() -> Self {
+        Self::WORLD
+    }
+}
+
 /// One textured or solid-color quad in screen pixels or UI canvas units.
 ///
 /// For world draws and screen draws, `dest` is in output-frame pixels. For UI

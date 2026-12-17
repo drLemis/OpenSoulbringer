@@ -1,6 +1,7 @@
 //! Internal wgpu setup: backend selection, pipelines, textures, offscreen
 //! target, and readback.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -8,10 +9,15 @@ use std::task::{Context, Poll, Wake, Waker};
 use bytemuck::{Pod, Zeroable};
 
 use super::config::{BackendKind, BackendPreference, RendererError};
-use super::types::{Color, FilterMode, Rect, UvRect, pixel_to_ndc};
+use super::types::{
+    BlendState, Color, CompareFunction, DrawState, FilterMode, Rect, UvRect, pixel_to_ndc,
+};
 
 pub(crate) const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Stride between per-draw alpha-test uniform records. Matches the 256-byte
+/// dynamic uniform buffer offset alignment required by D3D12 and Vulkan.
+pub(crate) const ALPHA_UNIFORM_STRIDE: u32 = 256;
 
 const SCENE_SHADER: &str = r#"
 struct VertexInput {
@@ -39,9 +45,38 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 @group(0) @binding(0) var scene_texture: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
 
+struct AlphaParams {
+    compare: f32,
+    reference: f32,
+    enabled: f32,
+    _padding: f32,
+}
+
+@group(1) @binding(0) var<uniform> alpha_params: AlphaParams;
+
+fn alpha_passes(value: f32) -> bool {
+    let func = alpha_params.compare;
+    let reference = alpha_params.reference;
+    if (func < 0.5) { return false; }
+    if (func < 1.5) { return value < reference; }
+    if (func < 2.5) { return abs(value - reference) < 0.5; }
+    if (func < 3.5) { return value <= reference; }
+    if (func < 4.5) { return value > reference; }
+    if (func < 5.5) { return abs(value - reference) >= 0.5; }
+    if (func < 6.5) { return value >= reference; }
+    return true;
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(scene_texture, scene_sampler, input.uv) * input.color;
+    let sampled = textureSample(scene_texture, scene_sampler, input.uv) * input.color;
+    if (alpha_params.enabled > 0.5) {
+        let alpha255 = sampled.a * 255.0;
+        if (!alpha_passes(alpha255)) {
+            discard;
+        }
+    }
+    return sampled;
 }
 "#;
 
@@ -61,6 +96,7 @@ pub(crate) struct TextureGpu {
     pub height: u32,
     nearest: wgpu::BindGroup,
     linear: wgpu::BindGroup,
+    texture: wgpu::Texture,
     // Keeps the view alive alongside the bind groups for clarity.
     _view: wgpu::TextureView,
 }
@@ -72,16 +108,61 @@ impl TextureGpu {
             FilterMode::Linear => &self.linear,
         }
     }
+
+    /// Replace the full texture contents in place. The caller validates that
+    /// `rgba` matches `width * height * 4` and the texture dimensions.
+    pub(crate) fn update_rgba(&self, queue: &wgpu::Queue, rgba: &[u8]) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.width * 4),
+                rows_per_image: Some(self.height),
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
-/// Pipelines, layout, samplers, and the 1x1 white fallback texture.
+/// Pipeline cache key: depth and blend state only. Alpha test is driven by a
+/// dynamic uniform buffer so it does not multiply the pipeline count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PipelineKey {
+    pub depth_compare: CompareFunction,
+    pub depth_write: bool,
+    pub blend: BlendState,
+}
+
+impl PipelineKey {
+    pub(crate) fn from_state(state: DrawState) -> Self {
+        Self {
+            depth_compare: state.depth_compare,
+            depth_write: state.depth_write,
+            blend: state.blend,
+        }
+    }
+}
+
+/// Pipelines, layouts, samplers, and the 1x1 white fallback texture.
 pub(crate) struct SceneResources {
     pub bind_group_layout: wgpu::BindGroupLayout,
+    pub alpha_bind_group_layout: wgpu::BindGroupLayout,
     pub sampler_nearest: wgpu::Sampler,
     pub sampler_linear: wgpu::Sampler,
     pub default_texture: Arc<TextureGpu>,
-    pub pipeline_flat: wgpu::RenderPipeline,
-    pub pipeline_world: wgpu::RenderPipeline,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
 }
 
 impl SceneResources {
@@ -107,6 +188,20 @@ impl SceneResources {
                 },
             ],
         });
+        let alpha_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("renderer-alpha-binding-layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(16),
+                    },
+                    count: None,
+                }],
+            });
 
         let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("renderer-sampler-nearest"),
@@ -141,7 +236,7 @@ impl SceneResources {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("renderer-scene-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&alpha_bind_group_layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -149,7 +244,26 @@ impl SceneResources {
             source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
         });
 
-        const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        let mut resources = Self {
+            bind_group_layout,
+            alpha_bind_group_layout,
+            sampler_nearest,
+            sampler_linear,
+            default_texture,
+            shader,
+            pipeline_layout,
+            pipelines: HashMap::new(),
+        };
+        resources.ensure_pipeline(device, PipelineKey::from_state(DrawState::FLAT));
+        resources.ensure_pipeline(device, PipelineKey::from_state(DrawState::WORLD));
+        resources
+    }
+
+    pub(crate) fn ensure_pipeline(&mut self, device: &wgpu::Device, key: PipelineKey) {
+        if self.pipelines.contains_key(&key) {
+            return;
+        }
+        let attributes: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
             0 => Float32x2,
             1 => Float32,
             2 => Float32x2,
@@ -158,71 +272,50 @@ impl SceneResources {
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &VERTEX_ATTRIBUTES,
+            attributes: &attributes,
         };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("renderer-scene-pipeline"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout)],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(key.depth_write),
+                depth_compare: Some(key.depth_compare.to_wgpu()),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: Some(key.blend.to_wgpu()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.insert(key, pipeline);
+    }
 
-        let create_pipeline = |label: &'static str,
-                               depth_write: Option<bool>,
-                               depth_compare: wgpu::CompareFunction| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(vertex_layout.clone())],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: depth_write,
-                    depth_compare: Some(depth_compare),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: TARGET_FORMAT,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        // Flat UI/screen draws ignore the depth buffer but still use the same
-        // depth attachment format as the render pass.
-        let pipeline_flat = create_pipeline(
-            "renderer-flat-pipeline",
-            Some(false),
-            wgpu::CompareFunction::Always,
-        );
-        // World draws test and write depth, with lower z values nearer.
-        let pipeline_world = create_pipeline(
-            "renderer-world-pipeline",
-            Some(true),
-            wgpu::CompareFunction::LessEqual,
-        );
-
-        Self {
-            bind_group_layout,
-            sampler_nearest,
-            sampler_linear,
-            default_texture,
-            pipeline_flat,
-            pipeline_world,
-        }
+    pub(crate) fn pipeline(&self, key: PipelineKey) -> &wgpu::RenderPipeline {
+        self.pipelines
+            .get(&key)
+            .expect("pipeline must be ensured before rendering")
     }
 }
 
@@ -298,6 +391,7 @@ pub(crate) fn create_texture_gpu(
         height,
         nearest: create_binding(&format!("{label}-nearest"), sampler_nearest),
         linear: create_binding(&format!("{label}-linear"), sampler_linear),
+        texture,
         _view: view,
     }
 }
