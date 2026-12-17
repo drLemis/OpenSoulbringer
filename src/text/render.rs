@@ -272,13 +272,28 @@ fn compose_main_menu_background(data_dir: &Path) -> Result<Option<Vec<u8>>, Text
                 rgba[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]);
                 continue;
             }
+            // Source-page texels are expanded to 8-bit, pass through the
+            // measured 8-bit scaling stage (factor 256/255 with rounding, as
+            // from the original 0x80 diffuse modulate-2x path), and then are
+            // quantized to the RGB565 output surface with truncation before
+            // the screenshot bit-replication expansion. This reproduces the
+            // +1-step bright-channel variants seen in the original capture.
             let r5 = pixel.r5();
             let g5 = pixel.g5();
             let b5 = pixel.b5();
-            let g6 = ((g5 << 1) | (g5 >> 4)).min(63);
-            rgba[offset] = (r5 << 3) | (r5 >> 2);
-            rgba[offset + 1] = (g6 << 2) | (g6 >> 4);
-            rgba[offset + 2] = (b5 << 3) | (b5 >> 2);
+            let expand5 = |v: u8| ((v << 3) | (v >> 2)) as u32;
+            let expand6 = |v: u8| ((v << 2) | (v >> 4)) as u32;
+            let scale8 = |v: u32| ((v * 256 + 127) / 255).min(255);
+            let g6_src = ((g5 << 1) | (g5 >> 4)) as u8;
+            let r8 = scale8(expand5(r5));
+            let g8 = scale8(expand6(g6_src));
+            let b8 = scale8(expand5(b5));
+            let r5_out = (r8 >> 3) as u8;
+            let g6_out = (g8 >> 2) as u8;
+            let b5_out = (b8 >> 3) as u8;
+            rgba[offset] = (r5_out << 3) | (r5_out >> 2);
+            rgba[offset + 1] = (g6_out << 2) | (g6_out >> 4);
+            rgba[offset + 2] = (b5_out << 3) | (b5_out >> 2);
             rgba[offset + 3] = 255;
         }
     }

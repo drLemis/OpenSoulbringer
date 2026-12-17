@@ -586,3 +586,47 @@ synthetic assets have no pre-composed background), `tests/text_real_data.rs`
 (17 textures while assets live: 4 atlas + 12 UI pages + pre-composed menu
 background), and `tests/replay_cli.rs` (two runs with different staging
 directories must write byte-identical `meta.json` with no staging paths).
+
+## Second main-menu parity iteration (2026-12-17)
+
+The `main-menu` comparison at tolerance 2 / threshold 2% fell from
+**35.0312%** (107,616 / 307,200) to **33.9951%** (104,433 / 307,200) after
+the measured 8-bit scaling and RGB565 truncation step was added to
+`compose_main_menu_background` in `src/text/render.rs`.
+
+Background colour path now:
+
+1. Expands each `A1R5G5B5` source texel to 8-bit. Red and blue use bit
+   replication `(v << 3) | (v >> 2)`. Green is first replicated from 5 to
+   6 bits `(g5 << 1) | (g5 >> 4)` and then expanded from 6 to 8 bits
+   `(g6 << 2) | (g6 >> 4)`.
+2. Applies the measured 8-bit scaling stage
+   `((v * 256 + 127) / 255).min(255)`, consistent with a 0x80
+   modulate-2x path, and rounds to 8-bit.
+3. Truncates to the original RGB565 16-bit output surface
+   (`>> 3` red, `>> 2` green, `>> 3` blue) and expands back to 8-bit with
+   bit replication. This reproduces the +1-step bright-channel variants
+   (for example source `(247, 247, 255)` appears as
+   `(255, 251, 255)` in the original capture).
+
+The mapping constants are unchanged: `floor(local_x * 1.1972)` and
+`floor(local_y * 1.0625)` inside the fractional 213.33 x 240 cells.
+
+Measured result: exact pixels 66.0049%; delta 3-4 2.5641%; delta 5-8
+13.0026%; delta 9-16 5.8158%; delta 17-64 10.1361%; delta >64 2.4766%.
+Region diffs: buttons column 41.2298%, labels band 27.2019%, left
+background 30.4180%, right background 32.1265%, top band 26.5398%, bottom
+band 27.8188%, copyright band 31.4792%, copyright crop 36.4316%, left
+medallion 45.2604%, right medallion 44.6667%.
+
+Remaining cause (detailed in `docs/notes/main-menu-parity.md`): about one
+third of background pixels still differ by 1-2 5-bit steps along gradients
+and edges. Diagnostics show the original capture is point-like rather than
+bilinear/bicubic: a transformed point-sampled source model matches about
+64.5% of background pixels and beats bilinear (~59%), bicubic/Lanczos,
+wider box/Gaussian kernels, mip blending, and quadratic/homography warps.
+No affine or per-tile mapping reaches the residual, and the remaining
+difference is attributed to an unmodeled per-pixel resampling/filter phase
+in the original 640x480 windowed capture path. Text glyph colour variance
+also remains (`P6-BUG-004`). Tests stay green:
+`cargo test --test text` 16 passed; `cargo test --test text_real_data -- --ignored` 2 passed.

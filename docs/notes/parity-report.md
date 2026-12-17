@@ -37,7 +37,7 @@ Legend: `pending` = capture not staged or replay not available. `FAIL` = measure
 
 | Checkpoint | Part | Category | Original path and recipe | Reimpl command | Tick | Dimensions | Frame diff (threshold 2%, tolerance 2) | Gate result | Bug IDs / status |
 |---|---|---|---|---|---|---|---|---|---|
-| `main-menu` | P6.1 | menu | `captures/parity/main-menu/original/frame_0.png`: 640x480 crop `(8,31,648,511)` of `captures/original/main-menu-windowed.png` (656x519 window grab, windowed/soundless recipe) | `cargo run --example text_demo -- --data 'E:\SteamLibrary\steamapps\common\Soulbringer\data' --out captures/text`, then copy `captures/text/main_menu.png` to `captures/parity/main-menu/reimpl/frame_0.png` (interim example capture) | 0 | 640x480 RGB original, 640x480 RGBA reimpl | **35.0312%** (107,616 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/main-menu/diff/frame_0.png` | `P6-BUG-004` open (text, improved), `P6-BUG-005` open (background/button art, improved), `P6-BUG-003` verified (launch CLI) |
+| `main-menu` | P6.1 | menu | `captures/parity/main-menu/original/frame_0.png`: 640x480 crop `(8,31,648,511)` of `captures/original/main-menu-windowed.png` (656x519 window grab, windowed/soundless recipe) | `cargo run --example text_demo -- --data 'E:\SteamLibrary\steamapps\common\Soulbringer\data' --out captures/text`, then copy `captures/text/main_menu.png` to `captures/parity/main-menu/reimpl/frame_0.png` (interim example capture) | 0 | 640x480 RGB original, 640x480 RGBA reimpl | **33.9951%** (104,433 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/main-menu/diff/frame_0.png` | `P6-BUG-004` open (text, improved), `P6-BUG-005` open (background/button art, improved), `P6-BUG-003` verified (launch CLI) |
 | `eriv-arrival` | P6.3 | world | `captures/parity/eriv-arrival/original/frame_100.png`: copy of `captures/original/map-eriv.png`, 640x480 client crop after the `ER_JETTY` ferryman arrival dialogue. No original tick clock exists. Tick 100 is the alignment approximation. | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'`<br>`target\debug\opensoulbringer.exe replay --inputs parity/inputs/eriv-arrival.txt --load save-1 --checkpoint-dir <dir> --frames-dir <dir> --checkpoint-ticks 100 --parity --seed 0 --ticks 100` | 100 (approx.) | 640x480 RGB original, 640x480 RGBA reimpl | **81.0137%** (248,874 / 307,200) | **FAIL** (>= 2%). Diff image: `captures/parity/eriv-arrival/diff/frame_100.png` | `P6-BUG-001` open (world), `P6-BUG-006` open (HUD), `P6-BUG-002` fixed, `P6-BUG-007` fixed (meta normalized; determinism passes) |
 | `tpalace-preview` | P6.3 | world | Pending. `captures/parity/tpalace-preview/original/frame_0.png` is intentionally missing. No original tpalace capture exists locally. | `$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'`<br>`target\debug\opensoulbringer.exe replay --inputs parity/inputs/tpalace-preview.txt --map tpalace --checkpoint-dir <dir> --frames-dir <dir> --checkpoint-ticks 0 --parity --seed 0 --ticks 0` (staged reimpl frame_0.png, checkpoint_0.json, meta.json) | 0 | 640x480 RGBA reimpl; original missing | Not measured; original missing | **FAIL** on missing original capture (not fabricated) | None. Full P6.3 world renderer required. Diagnostic preview `captures/world/tpalace.png` is not staged as parity. |
 | `hud-static` | P6.1 | hud | Pending original 640x480 gameplay HUD crop. | Pending replay. `captures/text/hud.png` is a mock only. | 60 | 640x480 target | Not measured | Pending (missing capture fails gate) | Replay capture pending P6.1 UI/replay events. |
@@ -50,29 +50,29 @@ Legend: `pending` = capture not staged or replay not available. `FAIL` = measure
 
 ## Measured baseline details
 
-### `main-menu` (2026-12-17, updated after P6-BUG-004/005 fixes)
+### `main-menu` (2026-12-17, updated after the second P6-BUG-004/005 parity iteration)
 
 - **Pair:** `captures/parity/main-menu/original/frame_0.png` (640x480 RGB, client crop of the 656x519 window grab) against `captures/parity/main-menu/reimpl/frame_0.png` (640x480 RGBA, `examples/text_demo.rs` main-menu frame with the pre-composed RGB565 background and stretched glyph path).
-- **Result:** 107,616 differing pixels of 307,200 = **35.0312%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). Previous baseline was 41.7256% (128,181 / 307,200), so the fixes removed 20,565 differing pixels (-6.6944 percentage points). Diff image: `captures/parity/main-menu/diff/frame_0.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480).
+- **Result:** 104,433 differing pixels of 307,200 = **33.9951%** at tolerance 2 and threshold 2%, exit 1 (**FAIL**). Previous baseline was 35.0312% (107,616 / 307,200) and 41.7256% (128,181 / 307,200), so the latest colour-path fix removed 3,183 differing pixels (-1.0361 percentage points). Diff image: `captures/parity/main-menu/diff/frame_0.png`. Metadata check passed (profile `default`, `parity_affecting []`, 640x480).
 - **Region breakdown (updated):**
 
 | Region | Rect | Differing / total | % of region | % of frame |
 |---|---|---:|---:|---:|
-| Full frame | `(0,0)-(640,480)` | 107,616 / 307,200 | 35.0312% | 35.0312% |
-| Buttons column | `(160,55)-(500,430)` | 53,694 / 127,500 | 42.1129% | 17.4785% |
-| Button labels band | `(255,65)-(405,425)` | 15,175 / 54,000 | 28.1019% | 4.9398% |
-| Left background | `(0,0)-(160,480)` | 24,204 / 76,800 | 31.5156% | 7.8789% |
-| Right background | `(500,0)-(640,480)` | 22,510 / 67,200 | 33.4970% | 7.3275% |
-| Top band | `(0,0)-(640,55)` | 10,519 / 35,200 | 29.8835% | 3.4242% |
-| Bottom band | `(0,430)-(640,480)` | 8,902 / 32,000 | 27.8187% | 2.8978% |
+| Full frame | `(0,0)-(640,480)` | 104,433 / 307,200 | 33.9951% | 33.9951% |
+| Buttons column | `(160,55)-(500,430)` | 52,568 / 127,500 | 41.2298% | 17.1120% |
+| Button labels band | `(255,65)-(405,425)` | 14,689 / 54,000 | 27.2019% | 4.7816% |
+| Left background | `(0,0)-(160,480)` | 23,361 / 76,800 | 30.4180% | 7.6045% |
+| Right background | `(500,0)-(640,480)` | 21,589 / 67,200 | 32.1265% | 7.0277% |
+| Top band | `(0,0)-(640,55)` | 9,342 / 35,200 | 26.5398% | 3.0410% |
+| Bottom band | `(0,430)-(640,480)` | 8,902 / 32,000 | 27.8188% | 2.8978% |
 | Copyright band | `(0,450)-(640,480)` | 6,044 / 19,200 | 31.4792% | 1.9674% |
 | Copyright text crop | `(240,455)-(620,480)` | 3,461 / 9,500 | 36.4316% | 1.1266% |
-| Left medallion | `(0,180)-(160,300)` | 8,798 / 19,200 | 45.8229% | 2.8639% |
-| Right medallion | `(480,180)-(640,300)` | 8,700 / 19,200 | 45.3125% | 2.8320% |
+| Left medallion | `(0,180)-(160,300)` | 8,690 / 19,200 | 45.2604% | 2.8288% |
+| Right medallion | `(480,180)-(640,300)` | 8,576 / 19,200 | 44.6667% | 2.7917% |
 
-- **Tolerance detail:** 64.9688% of pixels are exact-equal, 22.3359% differ by channel delta 3-16, 10.1449% differ by delta 17-64, and 3.0153% differ by delta >64.
-- **What changed:** (1) Main-menu tile background is pre-composed on the CPU from the six `.b16` pages using the measured vertex-anchored nearest texel mapping (`floor(local_x * 1.1972)`, `floor(local_y * 1.0625)` inside fractional 213.33 x 240 cells) and RGB565 green expansion, replacing the renderer's fractional-center nearest quads (`P6-BUG-005` partial). (2) Main-menu glyphs now cover `width+1` by `height+1` pixels with first/last texel-centre alignment and RGB565-rounded palette colours; material-0 spaces advance without the `+1` step; the copyright rect is `(220,460,420,19)` right-aligned to x=640. Label and copyright ink boxes now match the original (`New Game` `(282,92)-(356,103)`, copyright `(274,463)-(639,477)`) (`P6-BUG-004` partial).
-- **Where mismatches remain:** Background edges still differ where the original D3D7 rasterizer selects a neighboring 5-bit texel at slightly different positions; an affine nearest model matches 77.6% of pixels exactly and 97.9% within +/-2 5-bit levels, and per-cell/per-row affine fitting does not remove the residual (`P6-BUG-005` open). Text still differs in per-pixel bright/antialiased colour levels: the original 16-bit capture shows both `rgb(239,235,41)` and `rgb(247,235,41)` variants while the flat-colour glyph path emits one colour (`P6-BUG-004` open).
+- **Tolerance detail:** 66.0049% of pixels are exact-equal, 2.5641% differ by delta 3-4, 13.0026% by delta 5-8, 5.8158% by delta 9-16, 10.1361% by delta 17-64, and 2.4766% by delta >64.
+- **What changed:** The pre-composed main-menu background now expands each A1R5G5B5 source texel to 8-bit (green through 5-to-6-bit and 6-to-8-bit bit replication), applies the measured 8-bit scaling stage `((v * 256 + 127) / 255).min(255)`, truncates to the RGB565 output surface (`>> 3`, `>> 2`, `>> 3`), and bit-replicates back to 8-bit. This reproduces the bright-channel +1-step variants in the original capture and is implemented in `src/text/render.rs::compose_main_menu_background`. The earlier glyph geometry/space/copyright changes from the first pass are unchanged (`P6-BUG-004` partial).
+- **Where mismatches remain:** Residual differences are dominated by per-pixel sampling/filter differences along gradients, rings, medallions, and button frames; the original is point-like rather than bilinear/bicubic and matches the transformed source at ~64.5% of background pixels under the best affine mapping. Per-tile/global affine shifts, single-axis/two-axis bilinear, bicubic/Lanczos, wider box/Gaussian kernels, mip blending, and quadratic/homography warps did not lower the residual below the point-sampled model. Text colour variance remains (`P6-BUG-004` open); see `docs/notes/main-menu-parity.md` for the full diagnostic evidence.
 - **Scope note:** The reimplementation frame is still an interim `text_demo` example, not a launcher or replay capture. Menu-mode replay capture is pending.
 
 ### `eriv-arrival` (2026-12-17)
