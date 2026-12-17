@@ -317,8 +317,9 @@ GUI flags (need `--features launcher`):
 The GUI uses eframe 0.38 (`glow` backend) and rfd 0.18 for native folder picking. It is a thin
 layer over `config` and `launcher`:
 
-- **Left navigation:** brand/version, seven tabs, config source, parity status, schema version,
-  read-only note.
+- **Left navigation:** fixed 216 px sidebar with the brand/version, seven tabs, config
+  source, parity status, schema version, and read-only note. The width keeps every label
+  and value on one line.
 - **Status bar:** active profile, save state/errors, install flavor + game root, parity gate
   summary.
 - **Play:** profile selector, validation-ready card with flavor/root/evidence, Launch and
@@ -376,11 +377,32 @@ Generated sample images (gitignored under `captures/` like other capture artifac
 - `captures/launcher/08-setup.png` (first-run wizard captured with an empty isolated APPDATA
   and no config file)
 
-The sample run used an explicit temp config pointing at
-`E:\SteamLibrary\steamapps\common\Soulbringer` and `--engine` set to
-`target\debug\opensoulbringer.exe`; validation and reference reads only. The install was not
-modified. A one-tab run can be done with `--tab graphics --screenshot-dir ... --screenshot-exit`
-(produces `01-graphics.png`).
+The sample run used the temp config
+`C:\Users\Lemis\AppData\Local\Temp\opencode\launcher-demo\config.toml` with
+`[data] root = 'E:\SteamLibrary\steamapps\common\Soulbringer'` and `--engine` set to
+`E:\Code\OpenSoulbringer\target\debug\opensoulbringer.exe`. Validation and reference reads
+only. The install was not modified.
+
+Latest screenshot regeneration (2026-12-17, after the 216 px sidebar change):
+
+```powershell
+cargo build --bin opensoulbringer-launcher --features launcher
+$env:SOULBRINGER_GAME_DIR = 'E:\SteamLibrary\steamapps\common\Soulbringer'
+target\debug\opensoulbringer-launcher.exe `
+  --config C:\Users\Lemis\AppData\Local\Temp\opencode\launcher-demo\config.toml `
+  --engine E:\Code\OpenSoulbringer\target\debug\opensoulbringer.exe `
+  --screenshot-dir captures\launcher --screenshot-exit
+# Setup wizard: temporary APPDATA with no config, --tab play, then copy 01-play.png
+target\debug\opensoulbringer-launcher.exe `
+  --tab play --screenshot-dir <temp>\wizard\shots --screenshot-exit
+Copy-Item <temp>\wizard\shots\01-play.png captures\launcher\08-setup.png
+```
+
+The seven-tab run exited 0 and printed `launcher: captured ...` for `01-play.png` through
+`07-about.png`. The wizard run exited 0 and wrote the same 94264-byte setup image. All
+eight PNGs are 1140x820. The sidebar now shows `Config` / `cli` and `Original files are
+read-only.` on single lines. A one-tab run can be done with
+`--tab graphics --screenshot-dir ... --screenshot-exit` (produces `01-graphics.png`).
 
 ## Tests and verification
 
@@ -394,6 +416,10 @@ Executed on this machine (Windows, MSVC, cargo 1.100.0, rustc 1.100.0):
 | `cargo test --test config_root -- --ignored --nocapture` with `SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer` | passed: root valid, maps.dat resolves `eriv` and `tpalace`, `nwobj.dat` has `tpalace` placements |
 | `cargo build --bin opensoulbringer-launcher --features launcher` (isolated target dir) | succeeded, no warnings |
 | GUI screenshot run `--config <temp> --engine <target\debug\opensoulbringer.exe> --screenshot-dir captures\launcher --screenshot-exit` | exit 0; all 7 tab PNGs 1140x820; setup PNG captured separately |
+| `rustfmt --edition 2024 --check src/launcher/ui.rs` (2026-12-17 sidebar change) | clean |
+| `cargo test --test launcher --test launcher_cli` (2026-12-17 sidebar change) | 12 + 6 passed; 0 failed |
+| `cargo test --features launcher --test launcher --test launcher_cli` (2026-12-17 sidebar change) | 12 + 6 passed; 0 failed |
+| Launcher `--print-command` to engine `play` headless acceptance (2026-12-17) | see "Engine CLI integration" below; exit 0 |
 | Full `cargo test` default features (isolated target dir to avoid shared build locks) | all targets passed, 0 failed; only data-dependent `#[ignore]` tests skipped (including the 1 ignored original-data root test); doctest passed |
 
 Test coverage by area:
@@ -423,50 +449,81 @@ Test coverage by area:
   0/1; combined headless conflict; no-feature build hint; feature-gated screenshot flag usage
   error.
 
-## Engine CLI integration (remaining work)
+## Engine CLI integration (verified against Phase 5.1)
 
-`src/lib.rs` only added `pub mod config; pub mod launcher;` and `src/bin/` added the launcher
-binary. The engine `run()` path still implements only `--help`, `--version`, and `inspect`.
-The Phase 5.1 game-loop integration should:
+Phase 5.1 (commit `f239e21`) added `src/app/cli.rs`. The engine now parses
+`opensoulbringer [play] ...`. The launcher command
+`--config <abs config> --data-root <game root> --profile <profile>` and the forwarded override
+flags use the same spellings as the engine parser. No launcher-side flag mismatch was found.
+No engine-side change was required.
 
-1. Parse the engine launch options listed in `docs/notes/launcher-design.md` section 6.1 and
-   build `CliOverrides` + `ResolveRequest` (`Config::resolve` / `Config::load_effective`).
-   Print each `ConfigError` to stderr and exit 2; reject `--parity` when `parity_affecting` is
-   non-empty before loading GPU/data.
-2. Wire `ResolvedConfig`:
-   - `SessionConfig::new(game_root).with_seed(seed)` (`ResolvedConfig::effective.data.root`
-     normalized); keep `ScriptToggles` defaults.
-   - `RenderConfig` via `to_render_config()` (default config maps to windowed 640x480 Auto).
-   - `WindowedOptions` + display mode/width/height/present-pass QoL fields from `display`.
-   - `AudioEngineConfig::from_flags(&FlagsFile)` with `volumes = to_audio_volumes()` and
-     `voice_language` from `language.current` when not `auto`.
-   - Language selection via `data::lang`/Localizer without editing `data\lang.dat`.
-   - Save location: keep `src/save/paths.rs` defaults and add a non-empty `[save] dir`
-     resolver (`<dir>\save.dat` + `<dir>\save\save<slot>`) as an additive API; default output
-     stays `<game>\data\save`, atomic/backups honored only by save writes.
-   - QoL options are data for the hooks named in `src/config/registry.rs`; no hook exists yet
-     in the engine and headless `Renderer::end_frame` must not read present/QoL options.
-3. Accept the launcher command:
-   `opensoulbringer --config <abs config path> --data-root <normalized game root> --profile
-   <profile> [forwarded override flags]`. Until that wiring lands, the launcher prints the
-   exact command it would run (`--print-command`) but the engine binary will reject those
-   arguments with exit 2. GUI launch fails at engine argument parsing rather than starting a
-   game until Phase 5.1 lands.
-4. Capture/parity metadata: write `SettingsSnapshot` beside captures (reuse
-   `ResolvedConfig::snapshot()`), include CLI overrides/seed/tick options, and fail parity
-   captures before data load if `parity_affecting` is non-empty.
+Verification commands (PowerShell, 2026-12-17, working directory `E:\Code\OpenSoulbringer`):
+
+```powershell
+$env:SOULBRINGER_GAME_DIR = 'E:\SteamLibrary\steamapps\common\Soulbringer'
+$verify = Join-Path $env:TEMP 'opencode\launcher-verify'
+# config.toml contains schema_version = 1 and [data] root = 'E:\SteamLibrary\steamapps\common\Soulbringer'
+target\debug\opensoulbringer-launcher.exe --print-command `
+  --config $verify\config.toml --engine target\debug\opensoulbringer.exe
+# Printed args: --config <config> --data-root <game root> --profile default
+target\debug\opensoulbringer.exe --config $verify\config.toml `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer --profile default `
+  --headless --auto-quit-after-ticks 2 --save-dir $verify\save
+target\debug\opensoulbringer-launcher.exe --print-command --config $verify\config.toml `
+  --engine target\debug\opensoulbringer.exe --set qol.dialogue_log=false `
+  --width 800 --height 600 --backend auto --language english --save-dir $verify\save-overrides
+# Engine run with the printed args plus --headless --auto-quit-after-ticks 2
+target\debug\opensoulbringer-launcher.exe --print-command --config $verify\config.toml `
+  --engine target\debug\opensoulbringer.exe --parity
+# Engine run with the printed args plus --headless --auto-quit-after-ticks 2 --save-dir $verify\save-parity
+target\debug\opensoulbringer-launcher.exe --validate-root E:\SteamLibrary\steamapps\common\Soulbringer
+```
+
+Results:
+
+- Plain launch command: launcher exit 0. Engine exit 0 and printed
+  `play(headless): map=eriv ticks=2 slot=-1 saved=...\save\save\save-1`. It wrote
+  `s_main.sav`, `s_script.sav`, and `s_ai.sav` under the temporary save directory.
+- Override launch command: launcher exit 0. Engine accepted `--set`, `--backend`, `--width`,
+  `--height`, `--save-dir`, and `--language`, then exited 0.
+- `--parity` launch command: launcher exit 0. Engine accepted `--parity` with the clean
+  config and exited 0.
+- `--validate-root`: exit 0, `blocking = false`, `flavor = "gog"`, and
+  `resolved.game_root = E:\SteamLibrary\steamapps\common\Soulbringer`.
+- No file under the original game folder changed. A recursive `LastWriteTime` check on
+  `E:\SteamLibrary\steamapps\common\Soulbringer` found no files modified in the previous
+  20 minutes.
+
+Remaining engine-side gaps (from `docs/notes/game-loop-implementation.md`):
+
+- `[qol]` options (`dialogue_log`, `key_rebinding`, `mouse_sensitivity`, `invert_y`,
+  `pointer_capture`, `subtitle_contrast`, `inventory_sort`, `inventory_filter`,
+  `item_tooltips`) are parsed, validated, persisted, and `--parity` guarded, but their
+  engine hooks are not implemented. `qol.number_choices` is read by the windowed overlay
+  only.
+- Present-pass display options (`keep_aspect`, `integer_scale`, `sharp_bilinear`,
+  `window_persist`) have no presenter hook yet.
+- `[save] atomic` and `[save] backups` are parsed and validated, but engine save writes do
+  not honor them yet.
+- The engine writes saves under `<data-root>\data\save` when `[save] dir` is empty. The
+  verification runs passed `--save-dir` (or a config save directory) in `%TEMP%`. The
+  launcher GUI Launch passes no `--save-dir` by default, so set `[save] dir` to a writable
+  non-install directory before a real GUI launch.
+- The Phase 6 parity work (real menu/UI layout, oblique world renderer, audio device, save
+  hardening) remains open. See `game-loop-implementation.md`.
 
 Other intentional gaps:
 
 - Migration chain has only the missing-version -> v1 path because current schema is 1;
   future schema bumps must add `migrate_table` arms.
-- `[qol]` keys are modeled and persisted with metadata/descriptions, but their engine hooks
+- `[qol]` keys are modeled and persisted with metadata/descriptions. Their engine hooks
   (input layer, dialogue overlay, inventory views, present shader, window persistence) are
-  not implemented in this issue. The UI only edits configuration, not game state.
+  not implemented yet. The UI only edits configuration, not game state.
 - `--screenshot-dir` captures tabs; the first-run wizard is captured only as the single
   current wizard view (when the config is invalid/missing) and does not auto-advance wizard
   steps.
 - `--set data.root` does not unescape TOML escapes in quoted paths; prefer `--data-root` or
   unquoted paths.
-- No engine-side reading of config exists yet (see list above). No original install files
-  were modified or tested in the game.
+- The launcher GUI Launch spawns the engine and reports its PID, but it does not monitor the
+  engine process or capture its output. No original install files were modified or tested
+  in the game.

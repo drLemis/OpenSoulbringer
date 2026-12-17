@@ -31,6 +31,10 @@ pub(super) const WARN: Color32 = Color32::from_rgb(242, 186, 96);
 pub(super) const BAD: Color32 = Color32::from_rgb(240, 116, 116);
 pub(super) const MUTED: Color32 = Color32::from_rgb(150, 158, 170);
 
+/// Fixed width of the left navigation sidebar. Wide enough that the brand
+/// title, config source labels, parity lines, and footer note stay on one line.
+const SIDEBAR_WIDTH: f32 = 216.0;
+
 /// Run the launcher GUI. Returns the process exit code.
 pub fn run(args: LauncherArgs) -> i32 {
     let env = ConfigEnv::from_process();
@@ -672,9 +676,9 @@ impl eframe::App for LauncherApp {
         } else {
             egui::Panel::left("launcher-nav")
                 .resizable(false)
-                .default_size(184.0)
-                .min_size(184.0)
-                .max_size(184.0)
+                .default_size(SIDEBAR_WIDTH)
+                .min_size(SIDEBAR_WIDTH)
+                .max_size(SIDEBAR_WIDTH)
                 .show(ui, |ui| {
                     self.ui_nav(ui);
                 });
