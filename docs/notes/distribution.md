@@ -4,6 +4,29 @@ Status: implementation note, 2026-12-17. This note records the first ready
 preview distribution of OpenSoulbringer 0.1.0 for Windows x64, the repeatable
 build script, and the release verification results.
 
+## Current playable preview build (2026-12-18)
+
+- Built from clean commit `06899cd` with `pwsh -NoProfile -File scripts\build_dist.ps1`
+  (static CRT, exit 0, `version.json` `git_dirty: false`).
+- Folder: `dist\opensoulbringer-0.1.0-windows-x64\` (11 files including
+  `PLAY_GUIDE.md`, `version.json`, `SHA256SUMS.txt`).
+- Zip: `dist\opensoulbringer-0.1.0-windows-x64.zip` (8,537,470 bytes,
+  SHA-256 `514893C6A828EEFDC93210AFD0B55B44B99631A2564B0B4DF81E964D521948B1`).
+- Binaries: `opensoulbringer.exe` 12,192,768 bytes
+  (`A1EE848E...6263EB`); `opensoulbringer-launcher.exe` 8,591,360 bytes
+  (`56AD5379...AD9B`).
+- Smoke-tested from the extracted zip with a clean temp profile and temp save
+  dirs: versions, `--validate-root`, `--print-command`, headless play (wrote
+  `s_live.json`), `--parity` replay of `save-1`, and a windowed run
+  (`play --load save-1 --windowed --skip-intro --auto-quit-after-ticks 3`)
+  that opened the 640x480 window, loaded `save-1`, saved on exit, and exited 0.
+- Original install hashes unchanged. Playable features and controls are in
+  `docs/PLAY_GUIDE.md`; live-state save sidecar is in
+  `docs/notes/save-live-state.md`.
+
+The earlier detailed file lists, sizes, and hashes below describe the initial
+preview build and are kept as history.
+
 Follow-up from issue #53 (release metadata, diagnostics, setup tests, and
 release checklist): see the section at the end of this file. The distribution
 folder was staged with the updated script in `-StageOnly -SkipZip` mode against
