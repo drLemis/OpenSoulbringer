@@ -101,6 +101,56 @@ impl SavePaths {
     }
 }
 
+/// Resolve the save directory root for an optional `[save] dir` override.
+///
+/// An empty or absent override keeps the original `<data>\save.dat` and
+/// `<data>\save\save<slot>` layout. A non-empty override places `save.dat` at
+/// `<dir>\save.dat` and slot directories at `<dir>\save\save<slot>`.
+pub fn configured_save_root(data_root: &Path, configured_dir: Option<&Path>) -> PathBuf {
+    match configured_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => dir.to_path_buf(),
+        None => resolve_data_dir(data_root),
+    }
+}
+
+/// Path to `save.dat` for an optional `[save] dir` override.
+pub fn configured_save_dat_path(data_root: &Path, configured_dir: Option<&Path>) -> PathBuf {
+    match configured_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => dir.join("save.dat"),
+        None => save_dat_path(data_root),
+    }
+}
+
+/// Resolved paths for one slot under an optional `[save] dir` override.
+pub fn configured_slot_paths(
+    data_root: &Path,
+    configured_dir: Option<&Path>,
+    slot: i32,
+) -> SavePaths {
+    match configured_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => {
+            let folder = find_child_ci(dir, "save").unwrap_or_else(|| dir.join("save"));
+            let wanted = format!("save{slot}");
+            let slot_dir = find_child_ci(&folder, &wanted).unwrap_or_else(|| folder.join(&wanted));
+            let main = find_child_ci(&slot_dir, "s_main.sav")
+                .unwrap_or_else(|| slot_dir.join("s_main.sav"));
+            let script = find_child_ci(&slot_dir, "s_script.sav")
+                .unwrap_or_else(|| slot_dir.join("s_script.sav"));
+            let ai =
+                find_child_ci(&slot_dir, "s_ai.sav").unwrap_or_else(|| slot_dir.join("s_ai.sav"));
+            SavePaths {
+                slot,
+                data_dir: dir.to_path_buf(),
+                slot_dir,
+                main,
+                script,
+                ai,
+            }
+        }
+        None => SavePaths::new(data_root, slot),
+    }
+}
+
 /// Convenience alias for [`SavePaths::new`].
 pub fn slot_paths(data_root: &Path, slot: i32) -> SavePaths {
     SavePaths::new(data_root, slot)

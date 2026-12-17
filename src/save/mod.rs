@@ -43,8 +43,9 @@ pub use main_save::{
     SaveHeader, ShopRecord, parse_main_save, read_main_save, write_main_save,
 };
 pub use paths::{
-    SavePaths, ai_save_path, main_save_path, resolve_data_dir, save_dat_path, save_folder,
-    script_save_path, slot_dir, slot_paths,
+    SavePaths, ai_save_path, configured_save_dat_path, configured_save_root, configured_slot_paths,
+    main_save_path, resolve_data_dir, save_dat_path, save_folder, script_save_path, slot_dir,
+    slot_paths,
 };
 pub use save_dat::{
     SAVE_DAT_RECORD_SIZE, SAVE_DAT_SLOT_COUNT, SLOT_EMPTY, SLOT_NAME_WCHARS, SaveDat, SlotRecord,

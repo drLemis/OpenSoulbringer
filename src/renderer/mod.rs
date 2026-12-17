@@ -55,7 +55,7 @@
 
 mod config;
 mod frame;
-mod gpu;
+pub(crate) mod gpu;
 mod texture;
 mod types;
 pub mod windowed;
@@ -69,7 +69,7 @@ pub use types::{
     AlphaTest, BlendFactor, BlendState, Color, CompareFunction, DrawState, FilterMode, Quad, Rect,
     TextureId, TriangleBatch, UvRect, Vertex, WorldDraw,
 };
-pub use windowed::{WindowFrame, WindowedOptions, run_windowed};
+pub use windowed::{WindowFrame, WindowPresenter, WindowedOptions, run_windowed};
 
 use std::sync::Arc;
 

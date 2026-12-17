@@ -1,0 +1,562 @@
+# Game Loop Implementation (Phase 5.1, Issue #34)
+
+Status: implemented, 2026-12-17. The `opensoulbringer` binary is now a
+runnable engine front end with:
+
+- a shared-config CLI (`play`, `replay`, `inspect`, help/version);
+- a deterministic headless replay mode with input scripts, checkpoint JSON,
+  PNG frames, `meta.json`, and save-on-exit;
+- a windowed `winit` + `wgpu` game loop with a main menu, top-down world view,
+  HUD/dialogue overlays, movement, dialogue selection, pause/quit confirm, and
+  save-on-exit;
+- a headless `play --headless` mode and a `NullSoundBackend` audio runtime.
+
+The original game was not launched and no original installation file was
+modified. Tests that use the original data root are `#[ignore]`d and gated on
+`SOULBRINGER_GAME_DIR`; manual window runs used a temporary `--save-dir`.
+
+## Files
+
+| Path | Role |
+|---|---|
+| `src/app/mod.rs` | Module exports and `run` entry point used by `src/lib.rs` |
+| `src/app/cli.rs` | Engine CLI parser, usage text, `play`/`replay` argument structs, dispatch |
+| `src/app/common.rs` | Config/root resolution, session creation, save-target loading/writing, UI asset fallback, HUD/dialogue view builders, audio runtime, headless frame renderer |
+| `src/app/replay.rs` | Headless replay loop, checkpoints, PNG capture, `meta.json`, save-on-exit |
+| `src/app/replay_input.rs` | Line-based replay input script parser and unit tests |
+| `src/app/window.rs` | `winit` application handler, window/GPU bootstrap, menu/game render paths, input, fixed-tick loop, pause/quit, save-on-exit |
+| `src/lib.rs` | Declares `pub mod app;` and delegates `run`/`usage` |
+| `src/session/mod.rs` | Added `GameSession::move_player(dx, dy)` with walkability/height checks and AI sync |
+| `src/world/render.rs` | Added `draw_world_snapshot_view` for caller-supplied `WorldView`; `draw_world_snapshot` delegates to it |
+| `src/world/mod.rs` | Re-exports `draw_world_snapshot_view` |
+| `src/save/paths.rs`, `src/save/mod.rs` | Added `configured_save_root`, `configured_save_dat_path`, `configured_slot_paths` for non-empty `[save] dir` |
+| `src/renderer/mod.rs`, `src/renderer/windowed.rs` | Exposed `gpu` to the crate; added `WindowPresenter::new_with_vsync` (FIFO vs `AutoNoVsync`) |
+| `tests/replay_cli.rs` | 4 default tests: synthetic replay determinism/artifacts/save reload, move/collision replay input, CLI/error matrix, help |
+| `tests/app_cli.rs` | 2 default tests: headless play save-on-exit, play option/startup errors |
+| `tests/app_window.rs` | 1 ignored manual window smoke test (synthetic fixture, `--auto-quit-after-ticks`) |
+| `tests/replay_real_data.rs` | 2 ignored original-data tests (`eriv` 60 ticks + `save-1` load) |
+
+Existing `tests/cli.rs` and `tests/inspect_cli.rs` remain unchanged and green.
+`examples/app_*` was not needed; the existing `text_demo` and `render_world`
+examples remain valid.
+
+## CLI reference
+
+### Commands
+
+```powershell
+opensoulbringer --help
+opensoulbringer --version
+opensoulbringer inspect [OPTIONS]
+opensoulbringer [play] [OPTIONS]
+opensoulbringer replay [OPTIONS]
+```
+
+`opensoulbringer` with no arguments still prints usage and exits 0.
+`opensoulbringer inspect` is unchanged. `--help`, `--version`, and unknown
+arguments keep the existing behavior (`unknown argument: ...` plus usage on
+stderr, exit 2).
+
+### Shared launch/config flags (`play` and `replay`)
+
+| Flag | Effect |
+|---|---|
+| `--config <PATH>` | Explicit config TOML. A missing explicit config is an error. |
+| `--portable` | Use `<exe_dir>\config.toml`. Mutually exclusive with `--config`. |
+| `--profile <NAME>` | Active config profile. |
+| `--data-root <DIR>` | Game root or `data` folder. Normalized with `config::normalize_root`. Overrides config/env. |
+| `--set <key=value>` | Repeatable dotted setting override (validated by `config::apply_set`). |
+| `--backend <auto|d3d12|vulkan>` | Renderer backend preference. |
+| `--width <N>` / `--height <N>` | Play: initial window/render size. Replay: captured frame size (default 640x480). |
+| `--save-dir <DIR>` | Overrides `[save] dir`. Layout is `<dir>\save.dat` and `<dir>\save\save<slot>`. |
+| `--parity` | Rejects any non-default parity-affecting option before data load/GPU init. |
+
+`play` also accepts `--windowed`, `--headless`, `--language`, `--map <ID>`,
+`--load <SLOT|DIR>`, `--seed <N>`, and `--auto-quit-after-ticks <N>`.
+
+`replay` also accepts `--map <ID>`, `--load <SLOT|DIR>`, `--seed <N>`,
+`--ticks <N>`, `--checkpoint-ticks <t1,t2,...>`, `--checkpoint-dir <DIR>`,
+`--frames-dir <DIR>`, `--render`, `--inputs <FILE>`,
+`--save-on-exit <DIR>`, `--save <DIR>`, and `--quiet`.
+
+Settings resolution uses `Config::resolve(ResolveRequest { cli, env: ConfigEnv::from_process() })`.
+Value precedence is defaults < base config < active profile < environment
+(`SOULBRINGER_GAME_DIR`, `OPENSOULBRINGER_CONFIG`) < CLI typed flags/`--set`.
+`--parity` returns `ConfigError::ParityBlocked` listing active `key=value`
+entries. The resolved `EffectiveSettings` drives backend, render/display
+dimensions, output mode, VSync/frame limit, audio volumes, save directory,
+language/voice selection, and `[qol]` values.
+
+Exit codes:
+
+- `0`: success.
+- `2`: CLI/parse error, missing/invalid config/root, invalid option, or
+  `--parity` rejection.
+- `1`: runtime failure (unknown map, bad script/session startup, renderer
+  failure, bad save target, replay/save I/O failure).
+
+All errors print a single `error: ...` line to stderr with no panics.
+
+### Headless play (`play --headless` or `[render] output = "headless"`)
+
+Normal play uses the windowed loop. If `--headless` is passed (or the resolved
+config sets `render.output = "headless"`), `play` skips the window/GPU:
+
+1. Loads `--load` (then optional `--map`) or loads `--map`/default `eriv`.
+2. Advances `--auto-quit-after-ticks <N>` ticks (default 0).
+3. Saves on exit to the loaded menu slot `0..=4`, otherwise auto slot `-1`,
+   under the configured save location.
+
+It prints `play(headless): map=... ticks=... slot=... saved=...`.
+
+## Replay input script format
+
+`--inputs <FILE>` reads UTF-8 text, one command per line. Blank lines and lines
+starting with `#` or `//` are ignored. Negative or non-integer ticks fail with
+the source line number.
+
+```text
+# Comments start with # or //
+tick 3                        # set the scheduling tick for following events
+tick 0 post_message iPing     # schedule one event at an exact tick
+wait 5                        # advance the scheduling tick by 5 (default 1)
+choose 1                      # scheduled at the current scheduling tick
+choose_declared 0
+move 0.5 0
+quit
+```
+
+Scheduling semantics: an event scheduled at tick `n` is applied after `n`
+simulation ticks have completed and before tick `n + 1` advances. Tick `0`
+events run before the first tick. Events at the same tick keep file order.
+
+Supported events:
+
+| Event | Behavior |
+|---|---|
+| `choose <row>` / `choose_row <row>` | `GameSession::choose_row(row)` (0-based display row). |
+| `choose_declared <n>` / `choose_index <n>` | `GameSession::choose_declared(n)` (`0..=255`). |
+| `post_message <text>` / `postmsg <text>` | `GameSession::post_message(text)`; optional surrounding quotes are stripped. |
+| `move <dx_cells> <dy_cells>` / `move_cells ...` | Move player `P` by cells (float accepted, scaled by 256, rounded). |
+| `move_fixed <dx> <dy>` | Move player `P` by raw 24.8 fixed world units. |
+| `skip_speech` | `GameSession::skip_speech()`. |
+| `skip_dialogue` | `GameSession::skip_dialogue()`. |
+| `cancel_choice` | `GameSession::cancel_choice()`. |
+| `quit` | Stop after events at that tick are applied. |
+
+`wait` advances only the scheduling tick context; it does not advance the
+session directly. If `--ticks` is omitted, the end tick is the maximum of
+checkpoint ticks, input event ticks, and quit ticks (0 when none). If `--ticks`
+is supplied, any input event or checkpoint tick beyond it fails before
+execution. A checkpoint tick after the earliest `quit` tick also fails clearly.
+
+`move_player(dx, dy)` checks map bounds and `WorldMap::walkable_at` (hard
+collision `hcoll == 0`), updates height from `height_at`, sets facing, and syncs
+the AI actor bridge. Blocked moves are silent no-ops in replay input.
+
+## Replay outputs and determinism
+
+Command shape:
+
+```powershell
+opensoulbringer replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --map eriv --seed 7 --ticks 60 `
+  --checkpoint-ticks 1,30,60 --frames-dir captures\game_loop\eriv_replay `
+  --save-on-exit captures\game_loop\eriv_save --parity --quiet
+```
+
+Outputs:
+
+- `checkpoint_<tick>.json` at each requested checkpoint tick.
+- `frame_<tick>.png` at each requested checkpoint tick when `--frames-dir` or
+  `--render` is set. If frames are requested without checkpoint ticks, one
+  frame is captured at the end tick.
+- `meta.json` in `--checkpoint-dir` (or `--frames-dir` if no checkpoint dir;
+  `.` when `--parity` is set and neither dir is given).
+- Save bundle `s_main.sav`, `s_script.sav`, `s_ai.sav` in `--save-on-exit` /
+  `--save` directory.
+
+Default directories: `--checkpoint-ticks` without `--checkpoint-dir` uses
+`--frames-dir` when given, otherwise `checkpoints`. `--render` without
+`--frames-dir` writes frames to `--checkpoint-dir` when given, otherwise
+`replay_frames`.
+
+Checkpoint JSON fields:
+
+```json
+{
+  "tick": 60,
+  "seed": 7,
+  "map": "eriv",
+  "map_width": 128,
+  "map_height": 128,
+  "dimensions": { "width": 640, "height": 480 },
+  "persistent_snapshot_sha256": "<64-hex>",
+  "rng_state": 0,
+  "last_random": 0,
+  "entities": {
+    "character_count": 4,
+    "object_count": 8,
+    "door_count": 4,
+    "characters": [
+      { "name": "P", "x": 20102, "y": 4464, "z": 240, "hp": 100, "max_hp": 100, "gold": 0, "alive": true }
+    ]
+  },
+  "inventory": {
+    "item_slots": 184,
+    "item_active": 184,
+    "item_pool_error": null,
+    "characters": [ { "name": "P", "gold": 0, "backpack_used": 0, "backpack_capacity": 25 } ],
+    "shop_count": 0
+  },
+  "dialogue": {
+    "speaking": false,
+    "menu_active": false,
+    "current_line_id": null,
+    "current_text": null,
+    "speaker": null,
+    "choices": [],
+    "selected_row": null,
+    "last_choice": 0,
+    "menu_exit": false
+  },
+  "flags": { "gg_setup": 1 },
+  "scripts": {
+    "script_count": 1,
+    "parse_issue_count": 0,
+    "error_count": 0,
+    "current_script": "demo.s",
+    "pending_job": null,
+    "pending_block": null,
+    "pending_wait": null,
+    "global_setup_done": true,
+    "level_setups_run": ["demo"]
+  }
+}
+```
+
+`persistent_snapshot_sha256` is `sha256_hex(format!("{:?}",
+session.game_snapshot().persistent_snapshot()).as_bytes())`. The snapshot
+types contain ordered maps/vectors, so the digest is deterministic for the same
+seed and input sequence (verified across repeated subprocess runs).
+
+`meta.json` fields (aligned with `docs/notes/stage-6-plan.md` section 5 where
+practical):
+
+- `mode`: `"replay"`.
+- `snapshot`: full `SettingsSnapshot` (`effective`, `parity_affecting`,
+  `config_path`, `config_sha256`, `profile`, `schema_version`).
+- `seed`, `map`, `tick`, `dimensions: {width,height}`.
+- `commands`: process argv tokens.
+- `replay`: requested ticks, checkpoint ticks, inputs, frames dir, save paths.
+- `parity_affecting`: resolved active parity-affecting entries.
+
+Determinism contract: same data root, config, seed, inputs, and dimensions
+produce byte-identical `checkpoint_*.json` and `frame_*.png` files across runs.
+Frames are drawn in one headless `Renderer` frame from the world snapshot
+(`draw_world_snapshot`, full-map orthographic fit) followed by HUD and active
+dialogue overlays when `TextUiAssets::load` succeeds. Missing fonts/pages skip
+overlays with a warning (unless `--quiet`) rather than failing the replay. Bad
+save targets, unwritable output dirs, renderer init/upload/frame failures, bad
+replay input, missing input files, and checkpoint/quit tick mismatches all fail
+cleanly with nonzero status.
+
+## Windowed loop
+
+Entry: `opensoulbringer [play] ...` (without `--headless`). Startup resolves
+settings/root, creates `GameSession` (loads scripts and runs global setup),
+initializes the audio runtime, then opens a `winit` window and `wgpu` surface
+using the configured backend order. Default window client size is 640x480
+(`[render]`/`[display]` defaults). `--width`/`--height` override the initial
+window size. `display.mode = borderless/fullscreen` uses a borderless fullscreen
+window; exclusive fullscreen is not requested. `display.vsync` selects FIFO or
+`AutoNoVsync` in `WindowPresenter`. `display.frame_limit` throttles redraw via
+`ControlFlow::WaitUntil` (0 = `Poll` + FIFO vsync).
+
+### Main menu
+
+- Uses `MainMenuState` and `draw_main_menu_screen` with real fonts/glyphs/
+  localization/`.b16` menu tiles from `<data-root>/data` when loadable.
+- If UI assets cannot load (for example a synthetic fixture without fonts or
+  `RPG.PAL`), draws a deterministic placeholder menu with the same hit
+  rectangles and a warning; the game remains playable.
+- Mouse: move updates hover; left click activates. New Game, Load Game,
+  Options, Credits, Quit; Quit opens the Yes/No confirmation.
+- Keyboard: Up/Down (also W/S) selects, Left/Right (also A/D) toggles the quit
+  prompt choice, Enter activates, Escape/Backspace cancels the quit prompt or
+  clears status.
+- New Game loads `--map` when provided, otherwise `eriv`.
+- Load Game loads `--load <slot-or-dir>` when provided, otherwise the first
+  populated slot directory (`0..=4`, then `-1`) under the configured save root.
+  Slot numbers, slot names (`save-1`, `save0`), and directory paths are
+  accepted. With `--save-dir`, lookup checks the override first and falls back
+  to the original `<data-root>\data\save` read-only.
+- A failed New Game/Load Game stays on the menu and shows a clear status line
+  (drawn with the Interface font when assets exist; printed for headless/auto
+  smoke failures) instead of crashing or exiting.
+- Options shows a placeholder status line pointing at the launcher config; QoL
+  options are not edited in-engine. Credits shows the engine version line.
+
+### In-game view and input
+
+- Draws the active `WorldSnapshot` with `draw_world_snapshot_view` using level
+  `.b16` pages when loadable and color-coded fallback cells otherwise.
+- Camera: orthographic top-down, focus centered on player `P`, clamped to map
+  bounds, scale `max(fit-to-frame, 16 pixels/cell)` so small maps fit and large
+  maps scroll with the player. A gold/blue player marker is drawn at `P`.
+- HUD overlay: `draw_hud_screen` with player HP fraction, mana fraction from
+  `secondary[0]/secondary[1]` (1.0 when max is 0), optional first living
+  non-player enemy health, no message box yet.
+- Dialogue overlay: `draw_dialogue_screen` when `speaking` with text or
+  `menu_active`; text uses the resolved dialogue line text and choice texts.
+  Portrait textures are not uploaded yet (placeholder portrait box).
+- Movement: held Arrow keys or WASD move `P` each simulation tick through
+  `GameSession::move_player` (respects hard collision/walkability). Step is 96
+  fixed units/tick (0.375 cell/tick, ~3.75 cells/s), diagonal normalized.
+- Dialogue input: Digit1..9 / Numpad1..9 select rows 0..8; left mouse click hit
+  tests the 640x480 dialogue choice row rectangles from `UI_LAYOUT.dialogue`
+  (canvas coordinates derived from current renderer output size). Space skips
+  the active speech line.
+- Escape opens the pause/quit confirm and clears held keys. While paused the
+  simulation accumulator stops. Left/Right/Up/Down/Tab toggles Yes/No;
+  Enter/NumpadEnter activates Yes (save and quit) or No (resume); Y quits and
+  saves; N or Escape resumes. Mouse clicks hit the Yes/No boxes.
+- `--auto-quit-after-ticks` makes startup smoke tests deterministic: `--map`
+  starts that map directly, `--load` starts that save directly, and if neither
+  is supplied the runner starts New Game on `eriv`. A failed automatic start
+  exits nonzero with the status text.
+
+### Tick order and timing
+
+The window loop uses a fixed 100 ms simulation tick accumulator (Real time dt
+capped at 250 ms per update; at most 10 ticks processed per update to avoid a
+spiral). For each simulation tick while in game and not paused:
+
+1. Apply held-key movement to player `P` (`move_player`).
+2. Advance `AudioRuntime` by 100 ms and route new dialogue lines to the voice
+   hook; discard recorded null-backend events.
+3. Call `GameSession::tick()` (dialogue waits/choices, AI phase, combat phase,
+   entity tick, VIG polling/message dispatch, event collection).
+4. Increment in-game tick counter; auto-quit when
+   `--auto-quit-after-ticks` is reached (triggers save-and-exit).
+
+Rendering runs on `RedrawRequested` between updates, independent of tick
+count, so window frame rate never changes simulation tick order. Input events
+(menu activation, dialogue choices, movement key state) are collected between
+fixed ticks.
+
+### Menu -> game -> save flow
+
+```text
+CLI parse -> Config::resolve -> normalize_root -> GameSession::new
+  -> (headless? run_headless_play)
+  -> AudioRuntime::new -> winit window -> wgpu Renderer -> WindowPresenter
+  -> load TextUiAssets (fallback placeholders on failure)
+  -> [--map: New Game directly] / [--load: Load Game directly] / main menu
+  -> menu action -> load_map or load_from_path -> world texture upload
+  -> fixed 100 ms tick + render loop (movement/dialogue/audio/HUD)
+  -> Esc pause/confirm or window close or auto-quit
+  -> save_on_exit to loaded menu slot 0..=4 else auto slot -1
+  -> release UI/world textures -> exit
+```
+
+Save-on-exit uses the configured save root:
+
+- No `[save] dir`/`--save-dir`: `GameSession::save_slot` /
+  `save_slot_with_metadata` under `<data-root>\data\save\save<slot>` and
+  `save.dat`.
+- Non-empty save dir: `<dir>\save\save<slot>` for files; menu-slot metadata
+  (when supplied) updates `<dir>\save.dat`. Replay `--save-on-exit <dir>` uses
+  `GameSession::save_to_path` directly into `<dir>`.
+- Save failures print a clear error, set a nonzero exit outcome, and close the
+  window rather than continuing silently.
+
+## Audio wiring
+
+- `AudioRuntime::new` loads `flags.dat` (`SFX`/`MUSIC` gates; missing file
+  means gates off), applies `EffectiveSettings::to_audio_volumes()`
+  (master/music/SFX/voice), loads `wavs.dat` when present, and sets the voice
+  language (explicit `[language] current` or `lang.dat` auto).
+- Uses `AudioEngine<NullSoundBackend>` and `AudioAssets::new(game_root)`. No
+  audio device is opened; failures are ignored so audio never blocks play.
+- On each window tick, advances the audio clock by 100 ms and routes a newly
+  observed dialogue line/part (`DialogueView.current_line`) through
+  `say`/`start_voice_part` with the deterministic part duration. SFX/music
+  script commands still return recorded unsupported errors in `GameSession`.
+- Cutscene intro (`intro.bik`) is skipped by default: no cutscene is opened or
+  presented and `FRONTEND` is not honored for playback yet (Phase 6 P6.5).
+- `audio.mute_on_focus_loss` is the only focus-loss audio behavior wired: when
+  enabled, focus loss sets master volume 0 and focus gain restores the
+  configured master. Default is off.
+
+## QoL and parity wiring
+
+All `[qol]` defaults remain off/original. In Phase 5.1:
+
+- `qol.number_choices` is read by the windowed overlay only (prefixes choices
+  with `N. `); replay always passes `false`, so it can never change headless
+  output.
+- `qol.dialogue_log`, `qol.key_rebinding`, `qol.mouse_sensitivity`,
+  `qol.invert_y`, `qol.pointer_capture`, `qol.subtitle_contrast`,
+  `qol.inventory_sort`, `qol.inventory_filter`, and `qol.item_tooltips` are
+  parsed/validated/persisted and guarded by `--parity` when parity-affecting,
+  but have no engine hooks yet.
+- Present-pass display QoL (`display.keep_aspect`, `display.integer_scale`,
+  `display.sharp_bilinear`, `display.window_persist`) are not implemented in
+  the presenter; headless `Renderer::end_frame` never reads them.
+- Display basics wired: backend preference, windowed/borderless/fullscreen
+  window mode, initial size, VSync, and frame limit approximation.
+- `--parity` fails before session/data/GPU work when any parity-affecting key
+  differs from default and records the active list in replay `meta.json`.
+
+## Windowed limitations and known gaps
+
+- **World parity:** the in-game view is the Phase 4/5.1 orthographic top-down
+  preview (color-coded or level-page cells plus simple markers), not the
+  original oblique 3D camera/projection, terrain slopes, object models,
+  sprites, lighting, or order-table buckets. The documented ~97% `eriv` frame
+  diff remains Phase 6 P6.3 work.
+- **UI parity:** menu/HUD/dialogue layouts come from the Phase 5.1 approximation
+  notes; exact colors, glyph placement, input screens (inventory/equipment/
+  journal/save/options), cursor sprite, and hover feedback are incomplete.
+- **UI pause overlay:** text order/geometry is a minimal placeholder and the
+  pause overlay is not localized.
+- **Input:** no action-based input layer, key rebinding, mouse sensitivity/
+  invert-Y, pointer capture, or controller support; default arrow/WASD and
+  digit/mouse bindings only. Menu key repeat is ignored.
+- **Saves:** untouched original saves round-trip byte-identically in the save
+  module, but live mutated save state still omits character positions/facing,
+  AI state, and `s_ai.sav` live data (P6.6). Therefore a save-on-exit after 60
+  live `eriv` ticks loads coherently and byte-valid, but its reloaded
+  `persistent_snapshot` digest is not guaranteed to equal the final live
+  checkpoint digest. Synthetic fixtures without live entity position mutation
+  do match (tested).
+- **Save hardening:** `[save] atomic` and `[save] backups` are parsed and
+  validated but native save writes in the loop still use the save module's
+  direct writes; atomic/backup hardening is P6.6/P6.7.
+- **Audio/cutscenes:** Null backend only; no real device, ambient `wsfx.dat`
+  scheduling, cutscene decode/present, or audio-video sync. Intro is always
+  skipped.
+- **Window robustness:** no device-loss/surface recreation recovery, no
+  exclusive fullscreen, no monitor/window-position persistence, and frame limit
+  is approximate.
+- **Headless frames:** replay frames are full-map orthographic world + HUD/
+  dialogue overlays (when assets load); there is no camera/player marker in the
+  replay frame path (windowed path adds the focused camera and player marker).
+- **Replay meta:** `meta.json` `commands` records process argv; repeated runs
+  into different directories differ in that field, while checkpoint JSON and
+  PNG bytes are deterministic.
+
+## Tests and results
+
+Environment: Windows, MSVC, Rust 1.100.0, `wgpu` 31.0.1 D3D12 default. Original
+data root for ignored tests: `E:\SteamLibrary\steamapps\common\Soulbringer`.
+
+| Command | Result |
+|---|---|
+| `rustfmt --edition 2024` on new/changed Rust files | clean |
+| `cargo test --test cli --test inspect_cli` | existing CLI 4 passed + inspect 9 passed |
+| `cargo test --test replay_cli --test app_cli` | new synthetic 4 + 2 passed |
+| `cargo test --test replay_cli` | includes repeated-run byte-identical checkpoints/PNGs, save-on-exit reload digest match, parity/error matrix |
+| `cargo test --test app_cli` | headless play ticks/save-on-exit and startup/option errors |
+| `cargo test --test app_window -- --ignored` | 1 passed; opened a 320x240 window on synthetic `demo`, auto-quit after 3 ticks, wrote `save_out\save\save-1\s_*.sav` |
+| `SOULBRINGER_GAME_DIR=... cargo test --test replay_real_data -- --ignored` | 2 passed: `eriv` 60 ticks at checkpoints 1/30/60 deterministic across two runs + save-on-exit load; `save-1` load by name and numeric `-1` |
+| `cargo test -- --test-threads=1` (default suite) | all tests passed, 0 failed; existing ignored original-data tests remain skipped. A parallel `cargo test` run on this machine intermittently hit `STATUS_HEAP_CORRUPTION` in pre-existing GPU tests (`tests/d3d7.rs`/`tests/renderer_extensions.rs`); those tests pass alone and serialized. |
+| `cargo build --features launcher --bin opensoulbringer-launcher --bin opensoulbringer` | succeeded |
+| `cargo run -- --help` | usage lists `play`, `replay`, `inspect`, help/version |
+
+Real-data replay sample (exit 0):
+
+```powershell
+cargo run --quiet --bin opensoulbringer -- replay `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --map eriv --seed 7 --ticks 60 --checkpoint-ticks 1,30,60 `
+  --frames-dir captures\game_loop\eriv_replay `
+  --save-on-exit captures\game_loop\eriv_save --parity --quiet
+```
+
+Produced:
+
+- `captures/game_loop/eriv_replay/checkpoint_1.json` (6,056 bytes)
+- `captures/game_loop/eriv_replay/checkpoint_30.json` (6,514 bytes)
+- `captures/game_loop/eriv_replay/checkpoint_60.json` (6,710 bytes)
+- `captures/game_loop/eriv_replay/frame_1.png`, `frame_30.png`, `frame_60.png`
+  (640x480 RGBA PNGs, 323,949 bytes each)
+- `captures/game_loop/eriv_replay/meta.json` (2,408 bytes, parity list empty)
+- `captures/game_loop/eriv_save/s_main.sav` (198,691 bytes), `s_script.sav`
+  (4,554 bytes), `s_ai.sav` (3,296 bytes)
+
+Manual real-data window smoke (exit 0, window closed):
+
+```powershell
+cargo run --quiet --bin opensoulbringer -- play `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --map eriv --seed 3 --width 320 --height 240 `
+  --auto-quit-after-ticks 5 --save-dir captures\game_loop\window_smoke_save
+```
+
+Produced `captures/game_loop/window_smoke_save/save/save-1/s_main.sav`
+(197,155 bytes), `s_script.sav` (4,039 bytes), `s_ai.sav` (3,296 bytes).
+No window process was left running.
+
+Window load smoke (exit 0, temporary save dir):
+
+```powershell
+cargo run --quiet --bin opensoulbringer -- play `
+  --config C:\temp\osb\config.toml `
+  --data-root E:\SteamLibrary\steamapps\common\Soulbringer `
+  --load save-1 --seed 0 --width 320 --height 240 `
+  --auto-quit-after-ticks 2 --save-dir C:\temp\osb\saves
+```
+
+It resolved the original `save-1` read-only from
+`<data-root>\data\save\save-1` and saved on exit into the override directory.
+
+Default suite coverage added by `tests/replay_cli.rs`:
+
+- Synthetic fixture (demo map, script SETUP/VIG flags, `.uni` dictionary, two
+  synthetic `.b16` pages): commands at ticks 0/5, checkpoints 0/10/12, frames
+  640x480, repeated subprocess byte equality for checkpoint JSON and PNGs,
+  checkpoint schema fields, `meta.json` fields, save-on-exit files and
+  reloaded persistent snapshot digest equality.
+- Error cases: missing data root, unknown map, invalid option (exit 2 +
+  usage), bad config TOML, `--parity` violation by QoL and width, missing and
+  malformed input files, checkpoint tick after replay end tick, save failure,
+  and broken script file name.
+- Move input: `move 0 -0.5` moves the player from `(182, 282)` to `(182, 154)`;
+  `move 0.5 0` into a hard-collision cell leaves `(182, 282)` unchanged.
+
+Default suite coverage added by `tests/app_cli.rs`:
+
+- `play --headless --map demo --seed 5 --auto-quit-after-ticks 4 --save-dir`
+  exits 0, prints ticks/map, writes override save files.
+- Unknown map, `--parity` violation, `--headless --windowed` conflict, and
+  missing data root fail nonzero with clear stderr.
+
+## Remaining work for Phase 6 parity
+
+1. **P6.1:** real menu screens (load/save slots via `save.dat`, options,
+   inventory, equipment, containers, journal, credits, error dialogs), action
+   input layer with rebinding and pointer capture, map transitions through the
+   original path, dialogue/HUD/portrait integration, window robustness
+   (focus/device loss, persistence), save-on-exit validation.
+2. **P6.2:** script command/predicate closure, exact VIG/timer/Wait semantics,
+   `EnteringMap`/`TempSetup`, quest/macro/hexstone state, all-scripts audits.
+3. **P6.3:** oblique camera/projection, terrain geometry/UVs/slope/textures,
+   lighting, object models/sprites/animation, order-table/bucket parity, UI
+   pixel parity; replace the top-down preview and closed checkpoint frames.
+4. **P6.4:** AI controller/pathfinding fidelity, combat hit geometry/timing,
+   inventory/shop/dialogue fidelity, exact tick order.
+5. **P6.5:** real sound backend, `wsfx.dat` ambient/emitter scheduling, Bink
+   cutscene decode/present/sync/skip, intro gate, focus-loss mute verification.
+6. **P6.6:** live-state save mapping (`s_ai.sav`, positions/AI), fresh save
+   generation, corrupt-save validation, atomic writes/backups, all original
+   slot compatibility, mutated-save reload equivalence.
+7. **P6.7:** wire every config/QoL option (present-pass scaling/aspect/filters,
+   input rebinding, audio sliders/mute, dialogue log/contrast, inventory
+   view-only sort/filter/tooltips, quicksave slot, window persistence) while
+   keeping defaults parity-safe and `--parity` rejecting active options.
+8. **P6.8:** checkpoint manifest, capture recipes, parity runner over headless
+   replay + `frame_diff.py --threshold 2 --tolerance 2`, bug log, and the
+   full manual/automated parity campaign.

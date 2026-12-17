@@ -41,4 +41,6 @@ pub use objects::{
     TextData, parse_dat_file, parse_dat_text, parse_doors_text, parse_points_text,
     placements_for_map,
 };
-pub use render::{WorldRenderResources, WorldTilePages, WorldView, draw_world_snapshot};
+pub use render::{
+    WorldRenderResources, WorldTilePages, WorldView, draw_world_snapshot, draw_world_snapshot_view,
+};

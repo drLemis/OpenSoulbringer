@@ -1,9 +1,11 @@
 //! OpenSoulbringer engine library.
 //!
-//! Phase 0 establishes the package layout and the command-line smoke test.
-//! Later phases fill the domain modules described in `docs/ARCHITECTURE.md`.
+//! Phase 5.1 adds the engine command-line front end, deterministic headless
+//! replay with checkpoints/frames, and the windowed game loop over the shared
+//! settings, session, renderer, text/UI, audio, and save modules.
 
 pub mod ai;
+pub mod app;
 pub mod audio;
 pub mod combat;
 pub mod config;
@@ -26,9 +28,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Return the command-line usage text.
 pub fn usage() -> String {
-    format!(
-        "OpenSoulbringer {VERSION}\n\nUsage:\n  opensoulbringer --help\n  opensoulbringer --version\n  opensoulbringer inspect [OPTIONS]\n\nGame launch options arrive in Phase 5.\n"
-    )
+    app::usage()
 }
 
 /// Run the command-line entry point and return the process exit code.
@@ -37,37 +37,5 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let args: Vec<String> = args
-        .into_iter()
-        .map(|arg| arg.as_ref().to_owned())
-        .collect();
-
-    if args.first().map(String::as_str) == Some("inspect") {
-        return inspect::run(&args[1..]);
-    }
-
-    match args.as_slice() {
-        [] => {
-            print!("{}", usage());
-            0
-        }
-        [arg] if arg == "-h" || arg == "--help" => {
-            print!("{}", usage());
-            0
-        }
-        [arg] if arg == "-V" || arg == "--version" => {
-            println!("opensoulbringer {VERSION}");
-            0
-        }
-        [arg] => {
-            eprintln!("error: unknown argument: {arg}\n");
-            eprint!("{}", usage());
-            2
-        }
-        _ => {
-            eprintln!("error: too many arguments\n");
-            eprint!("{}", usage());
-            2
-        }
-    }
+    app::run(args)
 }

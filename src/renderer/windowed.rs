@@ -97,6 +97,18 @@ impl WindowPresenter {
         width: u32,
         height: u32,
     ) -> Result<Self, RendererError> {
+        Self::new_with_vsync(surface, renderer, width, height, true)
+    }
+
+    /// Create a presenter with an explicit VSync preference. `vsync = true`
+    /// uses FIFO; `false` selects `AutoNoVsync` (falling back per wgpu rules).
+    pub(crate) fn new_with_vsync(
+        surface: wgpu::Surface<'static>,
+        renderer: &Renderer,
+        width: u32,
+        height: u32,
+        vsync: bool,
+    ) -> Result<Self, RendererError> {
         let capabilities = surface.get_capabilities(renderer.adapter());
         let Some(&fallback_format) = capabilities.formats.first() else {
             return Err(RendererError::Surface(
@@ -131,7 +143,11 @@ impl WindowPresenter {
                 )
             })?;
         surface_config.format = format;
-        surface_config.present_mode = wgpu::PresentMode::Fifo;
+        surface_config.present_mode = if vsync {
+            wgpu::PresentMode::Fifo
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
         surface_config.alpha_mode = alpha_mode;
         surface_config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         surface.configure(renderer.device(), &surface_config);

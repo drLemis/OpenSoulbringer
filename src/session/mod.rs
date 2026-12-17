@@ -591,6 +591,44 @@ impl GameSession {
     // Map loading
     // ------------------------------------------------------------------
 
+    /// Move the player character `P` by a world-space delta in 24.8 fixed
+    /// units. The target must stay inside the active map and pass the hard
+    /// collision/walkability query (`WorldMap::walkable_at`). The height is
+    /// refreshed from `WorldMap::height_at` and the AI actor bridge is synced.
+    /// Returns `true` when the player moved.
+    pub fn move_player(&mut self, dx: i32, dy: i32) -> bool {
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let Ok(id) = self.entities.character_by_name("P").map(|c| c.id) else {
+            return false;
+        };
+        let current = match self.entities.character(id) {
+            Ok(character) => character.position,
+            Err(_) => return false,
+        };
+        let tx = i32::from(current.x) + dx;
+        let ty = i32::from(current.y) + dy;
+        if !(0..=i32::from(u16::MAX)).contains(&tx) || !(0..=i32::from(u16::MAX)).contains(&ty) {
+            return false;
+        }
+        if !world.walkable_at(tx, ty) {
+            return false;
+        }
+        let z = world.height_at(tx, ty).unwrap_or(current.z);
+        if let Ok(character) = self.entities.character_mut(id) {
+            character.position = WorldPosition::new(tx as u16, ty as u16, z);
+            if dx != 0 || dy != 0 {
+                character.facing = (dy as f32).atan2(dx as f32);
+            }
+        }
+        self.sync_ai_from_entities();
+        true
+    }
+
     /// Load and activate a map by identifier. The active world is replaced only
     /// when loading succeeds.
     pub fn load_map(&mut self, identifier: &str) -> Result<&WorldMap, SessionError> {

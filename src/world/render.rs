@@ -217,6 +217,17 @@ pub fn draw_world_snapshot(
 ) -> Result<(), RendererError> {
     let (frame_width, frame_height) = renderer.output_size();
     let view = WorldView::fit(snapshot, frame_width as f32, frame_height as f32);
+    draw_world_snapshot_view(renderer, snapshot, resources, view)
+}
+
+/// Draw a world snapshot with an explicit camera view. The view maps 24.8
+/// world units to output-frame pixels and lets callers follow a player.
+pub fn draw_world_snapshot_view(
+    renderer: &mut Renderer,
+    snapshot: &WorldSnapshot,
+    resources: Option<&WorldRenderResources>,
+    view: WorldView,
+) -> Result<(), RendererError> {
     let has_textures = resources.is_some_and(|res| res.page_count() > 0);
 
     let (min_height, max_height) = snapshot
