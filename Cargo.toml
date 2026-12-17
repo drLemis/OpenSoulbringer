@@ -6,6 +6,16 @@ description = "Clean-room reimplementation of the Soulbringer game engine"
 publish = false
 
 [dependencies]
+# Phase 3 renderer. D3D12 is the default backend on Windows; Vulkan is
+# selectable and used as the fallback. Only the backends and shader language
+# the engine needs are enabled.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
+# Windowed output path (optional at runtime; the headless path never opens a window).
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+# PNG encoding for saved frame captures.
+png = "0.18.1"
+# Safe vertex byte conversion for GPU buffers.
+bytemuck = { version = "1.25.2", features = ["derive"] }
 
 [profile.dev]
 # Fast local rebuilds. See docs/notes/build-speed.md for measurements and
