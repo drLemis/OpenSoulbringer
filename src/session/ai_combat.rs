@@ -845,6 +845,12 @@ fn should_route_ai_script_command(lower: &str) -> bool {
     !matches!(
         lower,
         "addcontrol"
+            | "capture"
+            | "tcapture"
+            | "tdcapture"
+            | "sequenceloops"
+            | "sequencerandomlyselects"
+            | "movec_1tel"
             | "freezec"
             | "unfreezec"
             | "canbehit"

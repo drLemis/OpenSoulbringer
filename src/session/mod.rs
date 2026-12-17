@@ -9,11 +9,13 @@
 //! supported command/predicate table, loop rules, and save mapping.
 
 mod ai_combat;
+mod audio_state;
 mod config;
 mod error;
 mod events;
 mod host;
 mod persistence;
+mod presentation;
 mod snapshot;
 mod state;
 
@@ -23,6 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest};
+use crate::audio::{AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, WavTable, WsfxTable};
 use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
 use crate::dialogue::{
@@ -42,6 +45,13 @@ use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
+pub use presentation::{
+    CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState, ControlSpec,
+    EffectRecord, FadeState, FilterControlRecord, FilterRecord, FireRecord, LiquidState,
+    PresentationState, QuestEntry, QuestLog, ScheduledNotification, SequenceMode, SequenceState,
+    SwapRecord, SwordState, TeleportMoveRecord, TeleportState, UiPanelState, UiToggles, WeatherCue,
+    WeatherState,
+};
 pub use snapshot::{
     AiActorLinkSnapshot, AiCombatBridgeSnapshot, CharacterInventorySnapshot, EquipmentSnapshot,
     GameSnapshot, MapSummary, PendingWaitSnapshot, SaveInfo, ScriptStateSnapshot,
@@ -50,6 +60,7 @@ pub use snapshot::{
 };
 pub use state::LoadedScript;
 
+use audio_state::SessionAudio;
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
@@ -81,7 +92,6 @@ impl DeterministicRng {
 }
 
 /// Owned game session state.
-#[derive(Debug)]
 pub struct GameSession {
     config: SessionConfig,
     maps: MapsTable,
@@ -107,6 +117,12 @@ pub struct GameSession {
     profile_flags: BTreeMap<String, bool>,
     remembered_ep: Option<u32>,
     pub(crate) script_hooks: ScriptHookState,
+    presentation: PresentationState,
+    quest_log: QuestLog,
+    audio: SessionAudio,
+    pending_flag_sets: Vec<(String, i64)>,
+    script_index_dirty: bool,
+    synced_loaded_scripts: BTreeSet<String>,
     pending_job: Option<PendingScriptJob>,
     pending_wait: Option<PendingWait>,
     pending_events: Vec<SessionEvent>,
@@ -132,6 +148,21 @@ pub struct GameSession {
     last_saved_slot: Option<i32>,
     loaded_slot: Option<i32>,
     last_save_dir: Option<PathBuf>,
+}
+
+impl fmt::Debug for GameSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GameSession")
+            .field("data_root", &self.config.data_root)
+            .field("active_map", &self.active_map)
+            .field("tick", &self.tick)
+            .field("script_count", &self.scripts.len())
+            .field("script_errors", &self.script_errors.len())
+            .field("pending_job", &self.pending_job.is_some())
+            .field("pending_wait", &self.pending_wait)
+            .field("audio", &self.audio)
+            .finish()
+    }
 }
 
 impl GameSession {
@@ -166,6 +197,7 @@ impl GameSession {
             ..AiConfig::default()
         });
         let combat_rng = MsVcRand::new(seed as u32);
+        let audio = SessionAudio::load(&config.data_root.clone(), seed);
         let mut session = Self {
             config,
             maps,
@@ -191,6 +223,12 @@ impl GameSession {
             profile_flags: BTreeMap::new(),
             remembered_ep: None,
             script_hooks: ScriptHookState::default(),
+            presentation: PresentationState::default(),
+            quest_log: QuestLog::default(),
+            audio,
+            pending_flag_sets: Vec::new(),
+            script_index_dirty: false,
+            synced_loaded_scripts: BTreeSet::new(),
             pending_job: None,
             pending_wait: None,
             pending_events: Vec::new(),
@@ -467,6 +505,173 @@ impl GameSession {
         snapshot::build_game_snapshot(self)
     }
 
+    /// Session-owned presentation and script world state.
+    pub fn presentation(&self) -> &PresentationState {
+        &self.presentation
+    }
+
+    /// Typed quest log entries (`QLAdd` / `QLRemove` / `QLDelete`).
+    pub fn quest_log(&self) -> &QuestLog {
+        &self.quest_log
+    }
+
+    /// Session audio engine (headless `NullSoundBackend`).
+    pub fn audio(&self) -> &AudioEngine<NullSoundBackend> {
+        self.audio.engine()
+    }
+
+    /// Mutable audio engine access for tests and embedding.
+    pub fn audio_mut(&mut self) -> &mut AudioEngine<NullSoundBackend> {
+        self.audio.engine_mut()
+    }
+
+    /// Audio engine snapshot.
+    pub fn audio_snapshot(&self) -> AudioSnapshot {
+        self.audio.snapshot()
+    }
+
+    /// Recent audio engine events drained into the session log.
+    pub fn audio_events(&self) -> &[AudioEvent] {
+        self.audio.events()
+    }
+
+    /// Parsed `wavs.dat` table (empty when unavailable).
+    pub fn audio_wav_table(&self) -> &WavTable {
+        self.audio.wavs()
+    }
+
+    /// Parsed `wsfx.dat` table (empty when unavailable).
+    pub fn audio_wsfx_table(&self) -> &WsfxTable {
+        self.audio.wsfx()
+    }
+
+    /// Current session clock in milliseconds (100 ms per simulation tick).
+    pub fn clock_ms(&self) -> u64 {
+        self.tick.saturating_mul(TimerAtoms::TICK_MILLIS)
+    }
+
+    /// Convert a script `Wait <n>` argument to milliseconds using the decoded
+    /// `n * 0.0015` seconds multiplier from `_DAT_00709bf0`.
+    pub fn wait_duration_ms(n: i64) -> u64 {
+        if n <= 0 {
+            return 0;
+        }
+        ((n as u64).saturating_mul(3).saturating_add(1)) / 2
+    }
+
+    /// Report that `character` now sees the player. Completes attached
+    /// `CompletesOnSightOfPlayer` filters and matching filter/control wrappers.
+    pub fn notify_sight_of_player(&mut self, character: &str) -> bool {
+        let key = character.to_ascii_lowercase();
+        let changed = self.presentation.sight_of_player.insert(key);
+        let mut completions = Vec::new();
+        let mut flags = Vec::new();
+        for filter in &mut self.presentation.filters {
+            if filter.active
+                && filter.character.eq_ignore_ascii_case(character)
+                && filter.kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+            {
+                filter.active = false;
+                filter.completed = true;
+                completions.push(filter.character.clone());
+            }
+        }
+        for control in &mut self.presentation.filter_controls {
+            if control.active && control.character.eq_ignore_ascii_case(character) {
+                control.active = false;
+                control.completed = true;
+                if let Some(flag) = control.flag.clone() {
+                    flags.push(flag);
+                }
+            }
+        }
+        for flag in flags {
+            self.queue_flag_set(&flag, 0);
+        }
+        self.apply_pending_flag_sets();
+        changed || !completions.is_empty()
+    }
+
+    /// Clear the reported sight-of-player state for a character.
+    pub fn clear_sight_of_player(&mut self, character: &str) {
+        self.presentation
+            .sight_of_player
+            .remove(&character.to_ascii_lowercase());
+    }
+
+    pub(crate) fn queue_flag_set(&mut self, name: &str, value: i64) {
+        self.pending_flag_sets
+            .push((name.to_ascii_lowercase(), i64::from(value as i16)));
+    }
+
+    pub(crate) fn apply_pending_flag_sets(&mut self) {
+        if self.pending_flag_sets.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_flag_sets);
+        for (name, value) in pending {
+            self.vm.set_variable(&name, value);
+        }
+    }
+
+    pub(crate) fn mark_script_index_dirty(&mut self) {
+        self.script_index_dirty = true;
+    }
+
+    pub(crate) fn rebuild_script_index_if_dirty(&mut self) {
+        self.sync_script_index_for_active_map();
+    }
+
+    /// Keep the VM block table limited to the currently loaded scripts:
+    /// global helper scripts plus the active level script. Other map scripts
+    /// stay parsed in `scripts` for inspection/loading but do not register VIGs
+    /// until their map is loaded.
+    pub(crate) fn sync_script_index_for_active_map(&mut self) {
+        let active_level = self.active_level();
+        let level_file = active_level.as_deref().and_then(|level| {
+            self.find_script_by_stem(level)
+                .map(|script| script.file_name.clone())
+        });
+        let mut changed = self.script_index_dirty;
+        if active_level.is_some() {
+            let level_scripts: Vec<String> = self
+                .loaded_script_files
+                .iter()
+                .filter(|file| self.is_level_script_file(file))
+                .cloned()
+                .collect();
+            for file in level_scripts {
+                if level_file
+                    .as_deref()
+                    .is_none_or(|wanted| !wanted.eq_ignore_ascii_case(&file))
+                {
+                    self.loaded_script_files.remove(&file);
+                    changed = true;
+                }
+            }
+            if let Some(file) = level_file {
+                let already_loaded = self
+                    .loaded_script_files
+                    .iter()
+                    .any(|loaded| loaded.eq_ignore_ascii_case(&file));
+                if !already_loaded && self.loaded_script_files.insert(file) {
+                    changed = true;
+                }
+            }
+        }
+        if changed || self.synced_loaded_scripts != self.loaded_script_files {
+            self.script_index_dirty = false;
+            self.rebuild_script_index();
+        }
+    }
+
+    fn is_level_script_file(&self, file_name: &str) -> bool {
+        Path::new(file_name)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .is_some_and(|stem| self.maps.resolve(stem).is_some())
+    }
+
     // ------------------------------------------------------------------
     // Tick / RNG
     // ------------------------------------------------------------------
@@ -535,6 +740,10 @@ impl GameSession {
         self.tick = self.tick.wrapping_add(1);
         self.last_random = self.rng.next_u64();
         self.timers = TimerAtoms::for_tick(self.tick);
+        // 0. Audio clock and fade/camera presentation clocks.
+        self.audio.advance(TimerAtoms::TICK_MILLIS);
+        self.sync_script_index_for_active_map();
+        self.presentation.tick_clocks();
         // 1. Input / dialogue waits / choice state.
         self.dialogue.tick();
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
@@ -547,6 +756,7 @@ impl GameSession {
         } else if self.wait_is_ready() {
             self.pending_wait = None;
         }
+        self.apply_pending_flag_sets();
         // 2. AI engine update and attack-request bridge.
         self.tick_ai_phase();
         // 3. Combat timers, cooldowns, and event drain.
@@ -560,7 +770,10 @@ impl GameSession {
                 state: transition.state,
             });
         }
-        // 5. Script VIG polling and message dispatch.
+        // 5. Presentation/control filters, timed captures, and waiting flags.
+        self.tick_presentation_controls();
+        self.apply_pending_flag_sets();
+        // 6. Script VIG polling and message dispatch.
         if self.config.script.enabled
             && self.config.script.poll_vigs
             && !self.script_paused
@@ -569,8 +782,9 @@ impl GameSession {
             self.poll_vigs();
         }
         self.consume_message_queue();
-        // 6. Collect events into the bounded event log.
+        // 7. Collect events into the bounded event log.
         self.process_pending_events();
+        self.audio.drain();
         self.tick
     }
 
@@ -644,9 +858,12 @@ impl GameSession {
         self.inventory.clear_characters();
         self.pending_job = None;
         self.pending_wait = None;
+        self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
+        self.presentation.reset_for_map();
         self.world = Some(world);
         self.active_map = Some(level.clone());
+        self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;
         self.add_doors_from_level_text(&level)?;
         self.spawn_visible_objects_for_active_map()?;
@@ -658,7 +875,28 @@ impl GameSession {
         {
             self.run_level_setup_for(&level);
         }
+        if self.config.script.enabled && self.config.script.run_level_setup {
+            self.run_map_entry_hooks();
+        }
         Ok(self.world.as_ref().expect("world was just assigned"))
+    }
+
+    /// Run the original `FUN_005f46e0` map-entry hook order after the level
+    /// `SETUP` block: `EnteringMap` first, then `TempSetup`. Both VIG bodies run
+    /// directly without evaluating their header condition.
+    pub(crate) fn run_map_entry_hooks(&mut self) {
+        for hook in ["EnteringMap", "TempSetup"] {
+            let key = hook.to_ascii_lowercase();
+            let Some(vig) = self.vigs.iter().find(|vig| vig.name == key).cloned() else {
+                continue;
+            };
+            self.presentation.map_hook_runs.push(hook.to_owned());
+            self.presentation.hook_history.push(hook.to_owned());
+            let _ = self.execute_block_job(&vig.body, &vig.script_file, &vig.name);
+            if self.pending_job.is_some() {
+                break;
+            }
+        }
     }
 
     fn add_doors_from_level_text(&mut self, level: &str) -> Result<(), SessionError> {
@@ -876,7 +1114,6 @@ impl GameSession {
                 .to_owned();
             match parse_script_file(&path) {
                 Ok(script) => {
-                    self.loaded_script_files.insert(file_name.clone());
                     self.scripts.push(LoadedScript {
                         file_name,
                         path,
@@ -902,6 +1139,15 @@ impl GameSession {
                 }
             }
         }
+        let helper_files: Vec<String> = self
+            .scripts
+            .iter()
+            .filter(|script| !self.is_level_script(script))
+            .map(|script| script.file_name.clone())
+            .collect();
+        for file in helper_files {
+            self.loaded_script_files.insert(file);
+        }
         self.rebuild_script_index();
         Ok(())
     }
@@ -922,30 +1168,56 @@ impl GameSession {
         for (name, value) in variables {
             vm.set_variable(&name, value);
         }
-        let mut vigs: BTreeMap<String, VigBlock> = BTreeMap::new();
-        for loaded in &self.scripts {
+        let active_level = self.active_level().map(|level| level.to_ascii_lowercase());
+        let loaded_files = self.loaded_script_files.clone();
+        let mut ordered: Vec<&LoadedScript> = self
+            .scripts
+            .iter()
+            .filter(|loaded| {
+                loaded_files
+                    .iter()
+                    .any(|file| file.eq_ignore_ascii_case(&loaded.file_name))
+            })
+            .collect();
+        if let Some(level) = active_level {
+            ordered.sort_by_key(|loaded| {
+                let stem = Path::new(&loaded.file_name)
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if stem == level { 1u8 } else { 0u8 }
+            });
+        }
+        let mut vigs: Vec<VigBlock> = Vec::new();
+        for loaded in ordered {
             vm.register_script(&loaded.script);
             for block in &loaded.script.blocks {
                 if let BlockKind::Vig {
                     name, condition, ..
                 } = &block.kind
                 {
-                    let key = name.to_ascii_lowercase();
-                    vigs.insert(
-                        key,
-                        VigBlock {
-                            name: name.clone(),
-                            condition: condition.clone(),
-                            body: block.body.clone(),
-                            script_file: loaded.file_name.clone(),
-                            line: block.line,
-                        },
-                    );
+                    let candidate = VigBlock {
+                        name: name.clone(),
+                        condition: condition.clone(),
+                        body: block.body.clone(),
+                        script_file: loaded.file_name.clone(),
+                        line: block.line,
+                    };
+                    if let Some(existing) = vigs
+                        .iter_mut()
+                        .find(|vig| vig.name.eq_ignore_ascii_case(name))
+                    {
+                        *existing = candidate;
+                    } else {
+                        vigs.push(candidate);
+                    }
                 }
             }
         }
         self.vm = vm;
-        self.vigs = vigs.into_values().collect();
+        self.vigs = vigs;
+        self.synced_loaded_scripts = self.loaded_script_files.clone();
     }
 
     /// Parse and register an in-memory script under `file_name`. Useful for
@@ -1131,6 +1403,8 @@ impl GameSession {
             });
         }
         self.vm = vm;
+        self.apply_pending_flag_sets();
+        self.rebuild_script_index_if_dirty();
         match result {
             Ok(outcome) => Ok(outcome),
             Err(error) => Err(SessionError::Script(error)),
@@ -1146,7 +1420,179 @@ impl GameSession {
                 !self.dialogue.has_pending_control(char_id)
             }
             Some(PendingWait::Ticks { remaining }) => *remaining == 0,
+            Some(PendingWait::Clock { deadline_ms }) => {
+                self.script_abort || self.clock_ms() >= *deadline_ms
+            }
+            Some(PendingWait::Fade) => !self.presentation.fade.active,
+            Some(PendingWait::Camera) => !self.presentation.camera.moving,
+            Some(PendingWait::DoorStill { door }) => self.door_still_wait_ready(door),
         }
+    }
+
+    fn door_still_wait_ready(&self, name: &str) -> bool {
+        let transitioning = |state: DoorState| {
+            matches!(
+                state,
+                DoorState::Closing | DoorState::Opening | DoorState::Locking
+            )
+        };
+        if let Some(level) = self.active_level() {
+            if let Ok(door) = self.entities.door_by_map_name(&level, name) {
+                return !transitioning(door.state);
+            }
+        }
+        let doors = self.entities.doors_named(name);
+        if doors.len() == 1 {
+            return !transitioning(doors[0].state);
+        }
+        true
+    }
+
+    fn tick_presentation_controls(&mut self) {
+        let mut damaged = BTreeSet::new();
+        for character in self.entities.characters() {
+            if (character.unknown_a8 & 1) != 0 || character.hp < character.max_hp {
+                damaged.insert(character.script_id.to_ascii_lowercase());
+            }
+        }
+        let mut sight = self.presentation.sight_of_player.clone();
+        // Deterministic approximation of "sight of player": any living
+        // character within the AI sight range observes the player. Scripts or
+        // tests can also call `notify_sight_of_player` explicitly.
+        let sight_range = self.ai.config().sight_range;
+        let range_sq = sight_range * sight_range;
+        let observed: Vec<String> = match self.entities.find_character_by_name("P") {
+            Some(player) if player.is_alive() => {
+                let px = f32::from(player.position.x);
+                let py = f32::from(player.position.y);
+                self.entities
+                    .characters()
+                    .filter(|character| {
+                        character.is_alive() && !character.script_id.eq_ignore_ascii_case("P")
+                    })
+                    .filter(|character| {
+                        let dx = f32::from(character.position.x) - px;
+                        let dy = f32::from(character.position.y) - py;
+                        dx * dx + dy * dy <= range_sq
+                    })
+                    .map(|character| character.script_id.to_ascii_lowercase())
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        for key in observed {
+            if self.presentation.sight_of_player.insert(key.clone()) {
+                sight.insert(key);
+            }
+        }
+        for filter in &mut self.presentation.filters {
+            if !filter.active {
+                continue;
+            }
+            let character = filter.character.to_ascii_lowercase();
+            if filter.kind.eq_ignore_ascii_case("CompletesOnDamaged")
+                && damaged.contains(&character)
+            {
+                filter.active = false;
+                filter.completed = true;
+                continue;
+            }
+            if filter.kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+                && sight.contains(&character)
+            {
+                filter.active = false;
+                filter.completed = true;
+                continue;
+            }
+            if let Some(remaining) = filter.remaining_ticks.as_mut() {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                }
+                if *remaining == 0 {
+                    filter.active = false;
+                    filter.completed = true;
+                }
+            }
+        }
+
+        let mut flags = Vec::new();
+        for control in &mut self.presentation.filter_controls {
+            if !control.active {
+                continue;
+            }
+            let character = control.character.to_ascii_lowercase();
+            if sight.contains(&character) {
+                control.active = false;
+                control.completed = true;
+                if let Some(flag) = control.flag.clone() {
+                    flags.push(flag);
+                }
+                continue;
+            }
+            if let Some(remaining) = control.remaining_ticks.as_mut() {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                }
+                if *remaining == 0 {
+                    control.active = false;
+                    control.completed = true;
+                    if let Some(flag) = control.flag.clone() {
+                        flags.push(flag);
+                    }
+                }
+            }
+        }
+        for flag in flags {
+            self.queue_flag_set(&flag, 0);
+        }
+
+        let waiting: Vec<String> = self
+            .presentation
+            .wait_until_damaged
+            .iter()
+            .cloned()
+            .collect();
+        for name in waiting {
+            let key = name.to_ascii_lowercase();
+            let is_damaged = damaged.contains(&key)
+                || self
+                    .entities
+                    .find_character_by_name(&name)
+                    .is_some_and(|character| {
+                        (character.unknown_a8 & 1) != 0 || character.hp < character.max_hp
+                    });
+            if is_damaged {
+                self.presentation.wait_until_damaged.remove(&name);
+            }
+        }
+
+        let now = self.clock_ms();
+        let mut due = Vec::new();
+        let mut remaining = Vec::new();
+        for notification in self.presentation.scheduled_notifications.drain(..) {
+            if notification.due_ms <= now {
+                due.push(notification);
+            } else {
+                remaining.push(notification);
+            }
+        }
+        self.presentation.scheduled_notifications = remaining;
+        due.sort_by_key(|notification| notification.due_ms);
+        for notification in due {
+            if self.pending_job.is_some() {
+                self.presentation.scheduled_notifications.push(notification);
+                continue;
+            }
+            self.presentation
+                .fired_notifications
+                .push(notification.vig.clone());
+            if self.presentation.fired_notifications.len() > 256 {
+                let drain = self.presentation.fired_notifications.len() - 256;
+                self.presentation.fired_notifications.drain(0..drain);
+            }
+            let _ = self.run_vig_now(&notification.vig);
+        }
+        self.apply_pending_flag_sets();
     }
 
     fn resume_pending_job_if_ready(&mut self) -> Result<(), SessionError> {
@@ -1208,8 +1654,13 @@ impl GameSession {
     /// Run a named VIG body immediately (condition is not evaluated here,
     /// matching `RunS`). Returns `Ok(false)` when no such VIG is registered.
     pub fn run_vig_now(&mut self, name: &str) -> Result<bool, SessionError> {
-        let key = name.to_ascii_lowercase();
-        let Some(vig) = self.vigs.iter().find(|vig| vig.name == key).cloned() else {
+        self.sync_script_index_for_active_map();
+        let Some(vig) = self
+            .vigs
+            .iter()
+            .find(|vig| vig.name.eq_ignore_ascii_case(name))
+            .cloned()
+        else {
             return Ok(false);
         };
         self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
@@ -1218,8 +1669,13 @@ impl GameSession {
 
     /// Run a VIG through `TryToRunS` semantics: evaluate its condition first.
     pub fn try_run_vig_now(&mut self, name: &str) -> Result<bool, SessionError> {
-        let key = name.to_ascii_lowercase();
-        let Some(vig) = self.vigs.iter().find(|vig| vig.name == key).cloned() else {
+        self.sync_script_index_for_active_map();
+        let Some(vig) = self
+            .vigs
+            .iter()
+            .find(|vig| vig.name.eq_ignore_ascii_case(name))
+            .cloned()
+        else {
             return Ok(false);
         };
         if !self.evaluate_condition(&vig.condition)? {
@@ -1237,6 +1693,9 @@ impl GameSession {
         if let ActionOutcome::Wait(wait) = outcome {
             self.pending_wait = Some(wait);
         }
+        self.apply_pending_flag_sets();
+        self.rebuild_script_index_if_dirty();
+        self.audio.drain();
         Ok(())
     }
 
@@ -1290,6 +1749,9 @@ impl GameSession {
         if let ActionOutcome::Wait(wait) = outcome {
             self.pending_wait = Some(wait);
         }
+        self.apply_pending_flag_sets();
+        self.rebuild_script_index_if_dirty();
+        self.audio.drain();
         Ok(())
     }
 }

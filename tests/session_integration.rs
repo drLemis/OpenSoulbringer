@@ -354,7 +354,7 @@ fn session_errors_cover_missing_and_bad_scripts_maps_entities_items_and_commands
         Err(SessionError::Entity(_))
     ));
     assert!(matches!(
-        session.execute_action("PlayMusic", &["theme"]),
+        session.execute_action("GameOver", &[]),
         Err(SessionError::UnsupportedCommand { .. })
     ));
     assert!(matches!(
@@ -381,7 +381,7 @@ fn session_unsupported_action_is_recorded_as_script_error() {
     write_synthetic_data(&fixture);
     let mut session = GameSession::new(session_config(&fixture, 3)).expect("session");
     session
-        .load_script_source("unsupported.s", "VIG BadVig FALSE\n PlayMusic theme\nEND\n")
+        .load_script_source("unsupported.s", "VIG BadVig FALSE\n GameOver\nEND\n")
         .expect("load script");
     let err = session
         .run_vig_now("BadVig")
@@ -389,7 +389,7 @@ fn session_unsupported_action_is_recorded_as_script_error() {
     assert!(matches!(err, SessionError::Script(_)));
     assert_eq!(session.script_errors().len(), 1);
     let record = &session.script_errors()[0];
-    assert_eq!(record.command.as_deref(), Some("playmusic"));
+    assert_eq!(record.command.as_deref(), Some("gameover"));
     assert!(record.message.to_lowercase().contains("unsupported"));
 }
 

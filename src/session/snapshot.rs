@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::ai::{AiSnapshot, AttackRequest as AiAttackRequest};
+use crate::audio::{AudioEvent, AudioSnapshot};
 use crate::combat::{CombatEvent, CombatSnapshot, RewardHook};
 use crate::dialogue::DialogueView;
 use crate::entity::{CharacterId, EntityStoreSnapshot, ObjectId, PlacementKey, WorldPosition};
@@ -14,6 +15,7 @@ use crate::world::{PlayerStart, WorldSnapshot};
 use super::GameSession;
 use super::events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 use super::host::SessionEntityContext;
+use super::presentation::{PresentationState, QuestLog};
 use super::state::PendingWait;
 
 /// Compact map header/summary derived from the active `WorldSnapshot`.
@@ -118,6 +120,14 @@ pub enum PendingWaitSnapshot {
     Ticks {
         remaining: u64,
     },
+    Clock {
+        deadline_ms: u64,
+    },
+    Fade,
+    Camera,
+    DoorStill {
+        door: String,
+    },
 }
 
 impl From<&PendingWait> for PendingWaitSnapshot {
@@ -135,6 +145,12 @@ impl From<&PendingWait> for PendingWaitSnapshot {
             PendingWait::Ticks { remaining } => Self::Ticks {
                 remaining: *remaining,
             },
+            PendingWait::Clock { deadline_ms } => Self::Clock {
+                deadline_ms: *deadline_ms,
+            },
+            PendingWait::Fade => Self::Fade,
+            PendingWait::Camera => Self::Camera,
+            PendingWait::DoorStill { door } => Self::DoorStill { door: door.clone() },
         }
     }
 }
@@ -219,6 +235,10 @@ pub struct GameSnapshot {
     pub last_random: u64,
     pub timers: TimerAtoms,
     pub scripts: ScriptStateSnapshot,
+    pub presentation: PresentationState,
+    pub quest_log: QuestLog,
+    pub audio: AudioSnapshot,
+    pub audio_events: Vec<AudioEvent>,
     pub save: SaveInfo,
     pub pending_events: Vec<SessionEvent>,
 }
@@ -258,6 +278,21 @@ impl GameSnapshot {
         copy.ai_combat.recent_attack_requests.clear();
         copy.ai_combat.pending_rewards.clear();
         copy.ai_combat.recent_combat_events.clear();
+        // Presentation/audio runtime state is regenerated on load, not stored
+        // by the original save format.
+        copy.presentation = PresentationState::default();
+        copy.audio.clock_ms = 0;
+        copy.audio.rng_state = 0;
+        copy.audio.samples_off = false;
+        copy.audio.sfx_slots.clear();
+        copy.audio.attached.clear();
+        copy.audio.music = None;
+        copy.audio.voice = None;
+        copy.audio.speaking = false;
+        copy.audio.next_area_sfx_random = false;
+        copy.audio.cutscene = None;
+        copy.audio.event_count = 0;
+        copy.audio_events.clear();
         copy
     }
 }
@@ -369,6 +404,14 @@ pub(crate) fn build_game_snapshot(session: &GameSession) -> GameSnapshot {
             script_abort: session.script_abort,
             messages_enabled: session.messages_enabled,
         },
+        presentation: session.presentation.clone(),
+        quest_log: session.quest_log.clone(),
+        audio: {
+            let mut audio = session.audio.snapshot();
+            audio.event_count = session.audio.events().len();
+            audio
+        },
+        audio_events: session.audio.events().to_vec(),
         save,
         pending_events: session.pending_events.clone(),
     }

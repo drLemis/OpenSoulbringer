@@ -820,3 +820,24 @@ Optional and special notes:
 - Compare each scenario against original observations. Record flags, quest entries, inventory, gold, positions, dialogue state, controller state, and save bytes. Put blocking mismatches in `docs/BUGS.md`.
 - Run `cargo test --test session --test session_integration --test session_ai_combat` and the ignored real-data suites before and after each closure slice.
 - Keep `ghidra/scripts/script_audit_corpus.py` as the reproducible counts tool. Do not leave temporary JSON in the repository.
+
+## 8. P6.2 P0 Implementation Status (2026-12-17)
+
+Status: P0 script-closure wave implemented in `src/session/**`; details, command table, semantics, and test results are in `docs/notes/script-closure-implementation.md`. No original game launch; `src/session/persistence.rs` was not edited by this wave.
+
+Closed P0 command/state paths:
+
+- Presentation/cutscene: `Fade`, `UUFade`, `CamCut`, `CamPan`, `CamCentre`, `SetCamMoveConstant`, `SetCamMoveNormal`, `Capture`, `TDCapture`, `MoveC_1tel`, `UUDoorStill`, `UnDrawSwordRemember`/draw variants, typed state in `GameSnapshot.presentation`.
+- World presentation: `CueHail`/`CueMist`/`CueRain`/`CueSand`/`CueSnow`/`CueWind`, `SetWeather`, `UpdateWeather`, `SetLiquid`, `SetWaterType`, `SetWaterAnimSpeed`, `AddBigFire`, generic `FX_*` records.
+- Control/quest: `WaitUntilDamaged`, `AddFilter`, `AddControl FILTER ... SetScriptFlagControl`, `SetScriptFlagControl`, typed `QuestLog` (`QLAdd`, `QLAddScroll`, `QLRemove`, `QLDelete`) exposed in `GameSession::quest_log()` and `GameSnapshot.quest_log`.
+- Runtime: clock-based `Wait` (`ceil(n * 1.5)` ms on 100 ms ticks), map-hook auto-run order `SETUP -> EnteringMap -> TempSetup`, map-scoped loaded script/VIG table with last-definition replacement, `LoadScript`/`UnloadScript` VM index rebuild preserving flags, source-order VIG polling, `ISPLAYING-` predicate, deterministic `SequenceRandomlySelects`/`SequenceLoops`.
+- Audio: session-owned `AudioEngine<NullSoundBackend>` with `flags.dat`/`wavs.dat`/`wsfx.dat` loading (or empty tables), all non-voice script audio commands routed, tick advancement, `GameSnapshot.audio` and `GameSnapshot.audio_events`.
+
+Verified with `SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer`:
+
+- `tests/session_closure.rs`: 6 passed.
+- `tests/session_closure_real_data.rs` (ignored): 6 passed, covering fresh `eriv` SETUP/EnteringMap/TempSetup, `ErivFerryVig`, `TalkToAllis` gift and choice flows, `tpalace`/`diamond` sequence SETUP/TempSetup, `stemple`/`stemptop` PlayMusic/unsupported closure, `save-1` round-trip, and loaded-save tick.
+- Existing `tests/session_real_data.rs` (2 ignored) and `tests/session_ai_combat.rs` (2 ignored) passed, including byte-identical `save-1` resave.
+- Existing synthetic `session`, `session_integration`, `session_ai_combat`, and `session_hardening` tests passed.
+
+Remaining blockers are listed in `docs/notes/script-closure-implementation.md` section 7 (P1/P2 AI controller stack, save/QUESTLOG wiring, renderer/UI consumers, exact capture/fade/camera curves, deferred predicates, save-load hook path, and full all-map audit).

@@ -129,8 +129,21 @@ pub(crate) enum PendingWait {
         char_id: String,
         timeout_ticks: Option<u64>,
     },
+    #[allow(dead_code)]
     Ticks {
         remaining: u64,
+    },
+    /// `Wait <n>` resolved through the session clock (`n * 0.0015` seconds).
+    Clock {
+        deadline_ms: u64,
+    },
+    /// `UUFade` waits for the active fade transition to finish.
+    Fade,
+    /// `UUCameraComplete` waits for the active camera move to finish.
+    Camera,
+    /// `UUDoorStill <door>` waits while the door is in state 4, 8, or 16.
+    DoorStill {
+        door: String,
     },
 }
 

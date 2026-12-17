@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::dialogue::{self, CommandOutcome as DialogueOutcome};
 use crate::entity::{
-    EntityContext, EntityError, EntityMessage, NamedPosition,
+    EntityContext, EntityError, EntityMessage, NamedPosition, WorldPosition,
     handles_predicate as entity_handles_predicate,
 };
 use crate::inventory::{
@@ -16,6 +16,11 @@ use crate::world::WorldMap;
 use super::GameSession;
 use super::error::SessionError;
 use super::events::SessionEvent;
+use super::presentation::{
+    CameraMode, CaptureNotification, CaptureRecord, CartState, ControlSpec, EffectRecord,
+    FilterControlRecord, FilterRecord, FireRecord, LiquidState, QuestEntry, ScheduledNotification,
+    SequenceMode, SequenceState, SwapRecord, TeleportMoveRecord, UiPanelState,
+};
 use super::state::{PendingWait, SessionInventoryState};
 
 /// Result of one session-level script action.
@@ -344,8 +349,15 @@ impl GameSession {
             "onemin" => return Ok(self.timers.onemin),
             "speaking" => return Ok(self.dialogue.is_speaking()),
             "menuexit" => return Ok(self.dialogue.menu_exit()),
-            "epchanged"
-            | "creditspaused"
+            "epchanged" => {
+                let remembered = self.remembered_ep;
+                let current = self
+                    .entities
+                    .find_character_by_name("P")
+                    .map(|character| character.ep);
+                return Ok(matches!((remembered, current), (Some(a), Some(b)) if a != b));
+            }
+            "creditspaused"
             | "creditsskip"
             | "hascrucibusrepairedsomething"
             | "cc-"
@@ -354,6 +366,13 @@ impl GameSession {
             | "gotore"
             | "hsactive" => return Ok(false),
             _ => {}
+        }
+        if lower.starts_with("isplaying-") {
+            return self
+                .audio
+                .engine_mut()
+                .handle_predicate(atom)
+                .map_err(|error| VmError::at_line(0, format!("audio predicate error: {error}")));
         }
         if lower.starts_with("msg-") {
             return Ok(self.dialogue.matches_message_condition(atom));
@@ -574,25 +593,42 @@ impl GameSession {
         args: &[String],
     ) -> Result<ActionOutcome, SessionError> {
         let lower = name.to_ascii_lowercase();
+        if is_script_audio_command(&lower) {
+            return self.dispatch_audio_command(&lower, args);
+        }
+        if lower == "addcontrol" {
+            self.record_control_command(args)?;
+            if let Some(subcommand) = args.get(1) {
+                if is_session_owned_control_subcommand(subcommand) {
+                    return Ok(ActionOutcome::Continue);
+                }
+            }
+        }
         if self.dispatch_ai_combat_action(&lower, args)? {
             return Ok(ActionOutcome::Continue);
         }
+        if let Some(outcome) = self.dispatch_presentation_action(&lower, args)? {
+            return Ok(outcome);
+        }
         match lower.as_str() {
             "wait" => {
-                if args.is_empty() || args.len() > 1 {
+                if args.len() != 1 {
                     return Err(SessionError::InvalidState(
-                        "Wait expects one tick argument".to_owned(),
+                        "Wait expects one argument".to_owned(),
                     ));
                 }
-                let ticks = args[0].parse::<i64>().map_err(|_| {
+                let value = args[0].parse::<i64>().map_err(|_| {
                     SessionError::InvalidState(format!("invalid Wait argument {:?}", args[0]))
                 })?;
-                if ticks <= 0 {
+                if value <= 0 {
                     return Ok(ActionOutcome::Continue);
                 }
-                return Ok(ActionOutcome::Wait(PendingWait::Ticks {
-                    remaining: ticks as u64,
-                }));
+                let duration_ms = Self::wait_duration_ms(value);
+                if duration_ms == 0 {
+                    return Ok(ActionOutcome::Continue);
+                }
+                let deadline_ms = self.clock_ms().saturating_add(duration_ms);
+                return Ok(ActionOutcome::Wait(PendingWait::Clock { deadline_ms }));
             }
             "loadscript" => {
                 if args.len() != 1 {
@@ -610,6 +646,7 @@ impl GameSession {
                 };
                 self.loaded_script_files.insert(file_name.clone());
                 self.current_script = Some(file_name);
+                self.mark_script_index_dirty();
                 return Ok(ActionOutcome::Continue);
             }
             "unloadscript" => {
@@ -618,13 +655,19 @@ impl GameSession {
                         "UnloadScript expects one script file".to_owned(),
                     ));
                 }
-                let Some(script) = self.find_script_by_file(&args[0]) else {
+                let Some(file_name) = self
+                    .find_script_by_file(&args[0])
+                    .map(|script| script.file_name.clone())
+                else {
                     return Err(SessionError::MissingScript {
                         name: args[0].clone(),
                     });
                 };
-                let file = script.file_name.clone();
-                self.loaded_script_files.remove(&file);
+                self.loaded_script_files.remove(&file_name);
+                if self.current_script.as_deref() == Some(file_name.as_str()) {
+                    self.current_script = None;
+                }
+                self.mark_script_index_dirty();
                 return Ok(ActionOutcome::Continue);
             }
             "runs" | "trytoruns" | "runsetup" => {
@@ -667,9 +710,13 @@ impl GameSession {
                 return Ok(ActionOutcome::Continue);
             }
             "setpcmodel" => {
-                if let Some(model) = args.first() {
-                    self.player_model = Some(model.clone());
+                if args.len() != 1 {
+                    return Err(SessionError::InvalidState(
+                        "SetPCModel expects one model name".to_owned(),
+                    ));
                 }
+                self.player_model = Some(args[0].clone());
+                self.presentation.player_model = Some(args[0].clone());
                 return Ok(ActionOutcome::Continue);
             }
             "addmacroentry" | "addmacroentryloop" => {
@@ -777,10 +824,9 @@ impl GameSession {
                 return Ok(ActionOutcome::Continue);
             }
             "rememberep" => {
-                if let Some(name) = args.first() {
-                    if let Some(character) = self.entities.find_character_by_name(name) {
-                        self.remembered_ep = Some(character.ep);
-                    }
+                let name = args.first().map(String::as_str).unwrap_or("P");
+                if let Some(character) = self.entities.find_character_by_name(name) {
+                    self.remembered_ep = Some(character.ep);
                 }
                 return Ok(ActionOutcome::Continue);
             }
@@ -843,6 +889,715 @@ impl GameSession {
         }
 
         Err(SessionError::UnsupportedCommand { command: lower })
+    }
+
+    fn dispatch_audio_command(
+        &mut self,
+        lower: &str,
+        args: &[String],
+    ) -> Result<ActionOutcome, SessionError> {
+        self.audio
+            .handle(lower, args)
+            .map(|_| ActionOutcome::Continue)
+            .map_err(|error| {
+                SessionError::InvalidState(format!("audio command '{lower}': {error}"))
+            })
+    }
+
+    pub(crate) fn record_control_command(&mut self, args: &[String]) -> Result<(), SessionError> {
+        if args.len() < 2 {
+            return Err(SessionError::InvalidState(
+                "AddControl expects <character> <subcommand> [args...]".to_owned(),
+            ));
+        }
+        let character = args[0].clone();
+        let subcommand = args[1].to_ascii_lowercase();
+        let rest = &args[2..];
+        let spec = ControlSpec {
+            character: character.clone(),
+            subcommand: subcommand.clone(),
+            args: rest.to_vec(),
+        };
+        self.presentation
+            .pending_control_sequences
+            .entry(character.to_ascii_lowercase())
+            .or_default()
+            .push(spec);
+        self.script_hooks.controls = self.script_hooks.controls.saturating_add(1);
+
+        match subcommand.as_str() {
+            "capture" => {
+                let animation = rest.first().ok_or_else(|| {
+                    SessionError::InvalidState(
+                        "AddControl Capture expects an animation name".to_owned(),
+                    )
+                })?;
+                self.apply_capture(&character, animation, None, &rest[1..], "capture")?;
+            }
+            "tdcapture" | "tcapture" => {
+                let animation = rest.first().ok_or_else(|| {
+                    SessionError::InvalidState(
+                        "AddControl TDCapture expects an animation name".to_owned(),
+                    )
+                })?;
+                let position = rest.get(1).cloned();
+                self.apply_capture(
+                    &character,
+                    animation,
+                    position,
+                    &rest[1..],
+                    subcommand.as_str(),
+                )?;
+            }
+            "filter" => {
+                let mut timeout_seconds = None;
+                let mut flag = None;
+                let mut index = 0usize;
+                while index < rest.len() {
+                    if rest[index].eq_ignore_ascii_case("timeout") {
+                        if let Some(token) = rest.get(index + 1) {
+                            let value = parse_i32_arg("AddControl Filter", token)?;
+                            if value < 0 {
+                                return Err(SessionError::InvalidState(format!(
+                                    "AddControl Filter timeout must not be negative: {value}"
+                                )));
+                            }
+                            timeout_seconds = Some(value as u32);
+                            index += 2;
+                            continue;
+                        }
+                    }
+                    if rest[index].eq_ignore_ascii_case("setscriptflagcontrol") {
+                        if let Some(name) = rest.get(index + 1) {
+                            flag = Some(name.clone());
+                            index += 2;
+                            continue;
+                        }
+                    }
+                    index += 1;
+                }
+                let timeout_ticks = timeout_seconds.map(|seconds| seconds.saturating_mul(10));
+                let sight_ready = self
+                    .presentation
+                    .sight_of_player
+                    .contains(&character.to_ascii_lowercase());
+                let mut completed = false;
+                if sight_ready {
+                    completed = true;
+                    if let Some(flag) = flag.clone() {
+                        self.queue_flag_set(&flag, 0);
+                    }
+                }
+                self.presentation.filter_controls.push(FilterControlRecord {
+                    character,
+                    flag,
+                    timeout_ticks,
+                    remaining_ticks: timeout_ticks,
+                    nested: rest.to_vec(),
+                    active: !completed,
+                    completed,
+                });
+            }
+            "setscriptflagcontrol" => {
+                if let Some(flag) = rest.first() {
+                    self.queue_flag_set(flag, 0);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn apply_capture(
+        &mut self,
+        character: &str,
+        animation: &str,
+        position_id: Option<String>,
+        tokens: &[String],
+        command: &str,
+    ) -> Result<(), SessionError> {
+        let notifications = parse_capture_notifications(tokens)?;
+        let record = CaptureRecord {
+            character: character.to_owned(),
+            animation: animation.to_owned(),
+            position_id,
+            duration: None,
+            mode: None,
+            notifications: notifications.clone(),
+            command: command.to_owned(),
+        };
+        self.presentation
+            .captures
+            .insert(character.to_ascii_lowercase(), animation.to_owned());
+        self.presentation.last_capture = Some(record);
+        for notification in notifications {
+            let due_ms = self
+                .clock_ms()
+                .saturating_add(u64::from(notification.delay_ms));
+            self.presentation
+                .scheduled_notifications
+                .push(ScheduledNotification {
+                    due_ms,
+                    vig: notification.vig,
+                    source_character: character.to_owned(),
+                });
+        }
+        if let Ok(entity) = self.entities.character_by_name_mut(character) {
+            entity.ai.animation = Some(animation.to_owned());
+        }
+        Ok(())
+    }
+
+    fn dispatch_presentation_action(
+        &mut self,
+        lower: &str,
+        args: &[String],
+    ) -> Result<Option<ActionOutcome>, SessionError> {
+        let continue_outcome = |outcome: ActionOutcome| Ok(Some(outcome));
+        match lower {
+            "fade" | "palfade" => {
+                if lower == "palfade" && args.is_empty() {
+                    return continue_outcome(ActionOutcome::Continue);
+                }
+                expect_arg_range(lower, args, 2, 2)?;
+                let target = parse_i32_arg(lower, &args[0])?;
+                let duration = parse_i32_arg(lower, &args[1])?;
+                if duration < 0 {
+                    return Err(SessionError::InvalidState(format!(
+                        "{lower} duration must not be negative: {duration}"
+                    )));
+                }
+                self.presentation.fade.start(target, duration as u32);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "uufade" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                if self.presentation.fade.active {
+                    continue_outcome(ActionOutcome::Wait(PendingWait::Fade))
+                } else {
+                    continue_outcome(ActionOutcome::Continue)
+                }
+            }
+            "camcut" => {
+                expect_arg_range(lower, args, 1, 3)?;
+                self.presentation.camera.cut(args);
+                if let Some(second) = args.get(1) {
+                    if let Ok(angle) = second.parse::<i32>() {
+                        self.presentation.camera.lock_angle = Some(angle);
+                    }
+                }
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "campan" => {
+                expect_arg_range(lower, args, 1, 3)?;
+                self.presentation.camera.pan(args);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "camcentre" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.presentation.camera.centre(&args[0]);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setcammoveconstant" => {
+                expect_arg_range(lower, args, 0, 1)?;
+                let value = match args.first() {
+                    Some(token) => Some(parse_i32_arg(lower, token)?),
+                    None => None,
+                };
+                self.presentation.camera.move_constant = value;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setcammovenormal" => {
+                expect_arg_range(lower, args, 0, 1)?;
+                let value = match args.first() {
+                    Some(token) => Some(parse_i32_arg(lower, token)?),
+                    None => None,
+                };
+                self.presentation.camera.set_move_normal(value);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "freecam" => {
+                expect_arg_range(lower, args, 0, 1)?;
+                self.presentation.camera.mode = CameraMode::Free;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "normalcam" => {
+                expect_arg_range(lower, args, 0, 1)?;
+                self.presentation.camera.mode = CameraMode::Normal;
+                self.presentation.camera.lock_angle = None;
+                self.presentation.camera.current_preset = None;
+                self.presentation.camera.moving = false;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "camnlock" => {
+                expect_arg_range(lower, args, 0, 1)?;
+                self.presentation.camera.mode = CameraMode::Locked;
+                if let Some(token) = args.first() {
+                    self.presentation.camera.lock_angle = Some(parse_i32_arg(lower, token)?);
+                }
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "uucameracomplete" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.camera.camera_complete_count = self
+                    .presentation
+                    .camera
+                    .camera_complete_count
+                    .saturating_add(1);
+                if self.presentation.camera.moving {
+                    continue_outcome(ActionOutcome::Wait(PendingWait::Camera))
+                } else {
+                    continue_outcome(ActionOutcome::Continue)
+                }
+            }
+            "photoon" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.photo_mode = true;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "photooff" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.photo_mode = false;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "showteleportnames" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.teleport_names_visible = true;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "hideteleportnames" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.teleport_names_visible = false;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "hidemouse" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.mouse_visible = false;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "showmouse" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.ui_toggles.mouse_visible = true;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "pleasestevedontmesswiththelightingafterthisvignette" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "cuehail" | "cuemist" | "cuerain" | "cuesand" | "cuesnow" => {
+                expect_arg_range(lower, args, 2, 2)?;
+                let first = parse_i32_arg(lower, &args[0])?;
+                let second = parse_i32_arg(lower, &args[1])?;
+                let kind = &lower["cue".len()..];
+                self.presentation.weather.cue_pair(kind, first, second);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "cuewind" => {
+                expect_arg_range(lower, args, 3, 3)?;
+                let a = parse_i32_arg(lower, &args[0])?;
+                let b = parse_i32_arg(lower, &args[1])?;
+                let c = parse_i32_arg(lower, &args[2])?;
+                self.presentation.weather.cue_wind((a, b, c));
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setweather" => {
+                expect_arg_range(lower, args, 8, 8)?;
+                let mut values = [0i32; 8];
+                for (index, token) in args.iter().enumerate() {
+                    values[index] = parse_i32_arg(lower, token)?;
+                }
+                self.presentation.weather.set_weather = Some(values);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "updateweather" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.weather.update();
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setliquid" => {
+                expect_arg_range(lower, args, 4, 4)?;
+                let level = parse_i32_arg(lower, &args[1])?;
+                let depth = parse_i32_arg(lower, &args[2])?;
+                let anim = parse_i32_arg(lower, &args[3])?;
+                let surface = args[0].clone();
+                self.presentation.liquids.insert(
+                    surface.to_ascii_lowercase(),
+                    LiquidState {
+                        surface,
+                        level,
+                        depth,
+                        anim,
+                    },
+                );
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setwatertype" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.presentation.water_type = Some(parse_i32_arg(lower, &args[0])?);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setwateranimspeed" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.presentation.water_anim_speed = Some(parse_i32_arg(lower, &args[0])?);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "addbigfire" => {
+                expect_arg_range(lower, args, 2, 2)?;
+                let x = parse_i32_arg(lower, &args[0])?;
+                let y = parse_i32_arg(lower, &args[1])?;
+                self.presentation.big_fires.push(FireRecord { x, y });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "disableteleport" | "enableteleport" | "enablemover" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                let name = args[0].to_ascii_lowercase();
+                if lower == "enablemover" {
+                    self.presentation.teleports.movers.insert(name, true);
+                } else {
+                    self.presentation
+                        .teleports
+                        .enabled
+                        .insert(name, lower == "enableteleport");
+                }
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "movec_1tel" => {
+                expect_arg_range(lower, args, 3, 4)?;
+                let character = args[0].as_str();
+                let teleport = args[1].clone();
+                let posid = args[2].clone();
+                let mode = args.get(3).cloned();
+                let position = self.world.as_ref().and_then(|world| {
+                    let point = world_named_position(world, &posid)?;
+                    let (x, y) = point.center();
+                    let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+                    Some((WorldPosition::new(x, y, z), point.angle))
+                });
+                let mut applied = false;
+                if let Some((position, angle)) = position {
+                    if let Ok(entity) = self.entities.character_by_name_mut(character) {
+                        entity.position = position;
+                        entity.facing = angle;
+                        applied = true;
+                    }
+                }
+                if applied {
+                    self.sync_ai_from_entities();
+                }
+                self.presentation.teleports.moves.push(TeleportMoveRecord {
+                    character: character.to_owned(),
+                    teleport,
+                    posid,
+                    mode,
+                    applied,
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "movecart" => {
+                expect_arg_range(lower, args, 2, 2)?;
+                let id = parse_i32_arg(lower, &args[0])?;
+                let direction = args[1].to_ascii_lowercase();
+                if !matches!(direction.as_str(), "n" | "s" | "e" | "w") {
+                    return Err(SessionError::InvalidState(format!(
+                        "MoveCart direction must be n, s, e, or w; got {:?}",
+                        args[1]
+                    )));
+                }
+                let entry = self
+                    .presentation
+                    .carts
+                    .entry(id)
+                    .or_insert_with(|| CartState {
+                        id,
+                        last_direction: String::new(),
+                        move_count: 0,
+                    });
+                entry.last_direction = direction;
+                entry.move_count = entry.move_count.saturating_add(1);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "capture" => {
+                expect_arg_range(lower, args, 2, 10)?;
+                if args.len() > 2 && !has_capture_notification_marker(&args[2..]) {
+                    return Err(SessionError::InvalidState(
+                        "Capture extra arguments require notify/Notifies".to_owned(),
+                    ));
+                }
+                self.apply_capture(&args[0], &args[1], None, &args[2..], "capture")?;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "tdcapture" | "tcapture" => {
+                expect_arg_range(lower, args, 2, 13)?;
+                let position = args.get(2).cloned();
+                let tokens = if args.len() > 2 { &args[2..] } else { &[] };
+                self.apply_capture(&args[0], &args[1], position, tokens, lower)?;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "sequencerandomlyselects" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.apply_sequence(&args[0], SequenceMode::Random);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "sequenceloops" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.apply_sequence(&args[0], SequenceMode::Loop);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "undrawswordremember" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.sword.set_drawn_and_remember(false);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "drawswordremember" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.sword.set_drawn_and_remember(true);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "undrawsword" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.sword.set_drawn(false);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "drawsword" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.sword.set_drawn(true);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "uudoorstill" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                if self.door_still_wait_ready(&args[0]) {
+                    continue_outcome(ActionOutcome::Continue)
+                } else {
+                    continue_outcome(ActionOutcome::Wait(PendingWait::DoorStill {
+                        door: args[0].clone(),
+                    }))
+                }
+            }
+            "waituntildamaged" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.presentation
+                    .wait_until_damaged
+                    .insert(args[0].to_ascii_lowercase());
+                self.script_hooks.deferred_waits =
+                    self.script_hooks.deferred_waits.saturating_add(1);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "addfilter" => {
+                expect_arg_range(lower, args, 2, 6)?;
+                let character = args[0].clone();
+                let kind = args[1].clone();
+                let filter_args = args[2..].to_vec();
+                let remaining_ticks = if kind.eq_ignore_ascii_case("Timeout") {
+                    let token = filter_args.first().ok_or_else(|| {
+                        SessionError::InvalidState(
+                            "AddFilter Timeout expects a timeout value".to_owned(),
+                        )
+                    })?;
+                    let value = parse_i32_arg(lower, token)?;
+                    if value < 0 {
+                        return Err(SessionError::InvalidState(format!(
+                            "AddFilter Timeout must not be negative: {value}"
+                        )));
+                    }
+                    Some((value as u32).saturating_mul(10))
+                } else {
+                    None
+                };
+                let sight_ready = kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+                    && self
+                        .presentation
+                        .sight_of_player
+                        .contains(&character.to_ascii_lowercase());
+                self.script_hooks
+                    .filters
+                    .push((character.clone(), kind.clone()));
+                self.presentation.filters.push(FilterRecord {
+                    character,
+                    kind,
+                    args: filter_args,
+                    active: !sight_ready,
+                    completed: sight_ready,
+                    remaining_ticks,
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "addfiltercompleteonsightofplayer" => {
+                expect_arg_range(lower, args, 1, 6)?;
+                let character = args[0].clone();
+                let kind = args
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| "CompletesOnSightOfPlayer".to_owned());
+                let sight_ready = kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+                    && self
+                        .presentation
+                        .sight_of_player
+                        .contains(&character.to_ascii_lowercase());
+                self.script_hooks
+                    .filters
+                    .push((character.clone(), kind.clone()));
+                self.presentation.filters.push(FilterRecord {
+                    character,
+                    kind,
+                    args: args[2..].to_vec(),
+                    active: !sight_ready,
+                    completed: sight_ready,
+                    remaining_ticks: None,
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "setscriptflagcontrol" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.queue_flag_set(&args[0], 0);
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "qladd" | "qladdscroll" => {
+                expect_arg_range(lower, args, 1, 3)?;
+                let entry = QuestEntry::new(
+                    args[0].clone(),
+                    args.get(1).cloned().unwrap_or_default(),
+                    args.get(2).cloned().unwrap_or_default(),
+                    0,
+                    0,
+                );
+                self.quest_log.add(entry);
+                self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "qlremove" | "qldelete" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.quest_log.remove(&args[0]);
+                self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "shoppanel" => {
+                expect_arg_range(lower, args, 5, 5)?;
+                for token in [&args[1], &args[2]] {
+                    parse_i32_arg(lower, token)?;
+                }
+                self.presentation.ui_panel = Some(UiPanelState {
+                    kind: "shoppanel".to_owned(),
+                    fields: args.to_vec(),
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "spellpanel" => {
+                expect_arg_range(lower, args, 0, 4)?;
+                self.presentation.ui_panel = Some(UiPanelState {
+                    kind: "spellpanel".to_owned(),
+                    fields: args.to_vec(),
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "destroyhexcompass" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.presentation.destroyed_hex_compass = Some(args[0].clone());
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "swapobj" | "swapmodel" => {
+                expect_arg_range(lower, args, 2, 2)?;
+                self.presentation.swaps.push(SwapRecord {
+                    command: lower.to_owned(),
+                    from: args[0].clone(),
+                    to: args[1].clone(),
+                });
+                if self.presentation.swaps.len() > 512 {
+                    let drain = self.presentation.swaps.len() - 512;
+                    self.presentation.swaps.drain(0..drain);
+                }
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "startrecord" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.recording = true;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "stoprecord" => {
+                expect_arg_range(lower, args, 0, 0)?;
+                self.presentation.recording = false;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "doaction" | "playchopcapture" => {
+                expect_arg_range(lower, args, 0, 4)?;
+                self.presentation.effects.push(EffectRecord {
+                    name: lower.to_owned(),
+                    args: args.to_vec(),
+                });
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "addcontrol" => continue_outcome(ActionOutcome::Continue),
+            _ if lower.starts_with("fx_")
+                || matches!(
+                    lower,
+                    "slaverstoneeffect" | "minereffect" | "freeminereffect" | "docarteffects"
+                ) =>
+            {
+                expect_arg_range(lower, args, 0, 8)?;
+                self.presentation.effects.push(EffectRecord {
+                    name: lower.to_owned(),
+                    args: args.to_vec(),
+                });
+                if self.presentation.effects.len() > 512 {
+                    let drain = self.presentation.effects.len() - 512;
+                    self.presentation.effects.drain(0..drain);
+                }
+                continue_outcome(ActionOutcome::Continue)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn apply_sequence(&mut self, character: &str, mode: SequenceMode) {
+        let key = character.to_ascii_lowercase();
+        let previous = self.presentation.sequences.get(&key).cloned();
+        let entries = self
+            .presentation
+            .pending_control_sequences
+            .remove(&key)
+            .filter(|entries| !entries.is_empty())
+            .or_else(|| previous.as_ref().map(|state| state.entries.clone()))
+            .unwrap_or_default();
+        let selected = match mode {
+            SequenceMode::Random if !entries.is_empty() => {
+                let raw = self.rng.next_u64();
+                self.last_random = raw;
+                Some((raw % entries.len() as u64) as usize)
+            }
+            SequenceMode::Loop if !entries.is_empty() => Some(0),
+            _ => None,
+        };
+        let activation_count = previous
+            .map(|state| state.activation_count)
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.presentation.sequences.insert(
+            key.clone(),
+            SequenceState {
+                character: character.to_owned(),
+                mode,
+                entries,
+                selected,
+                activation_count,
+            },
+        );
+        if let Some(selected) = selected {
+            let capture_entry = self
+                .presentation
+                .sequences
+                .get(&key)
+                .and_then(|state| state.entries.get(selected))
+                .filter(|entry| entry.subcommand.eq_ignore_ascii_case("capture"))
+                .and_then(|entry| {
+                    entry
+                        .args
+                        .first()
+                        .cloned()
+                        .map(|anim| (anim, entry.args[1..].to_vec()))
+                });
+            if let Some((animation, tokens)) = capture_entry {
+                let _ = self.apply_capture(character, &animation, None, &tokens, "capture");
+            }
+        }
     }
 
     fn dispatch_inventory_action(
@@ -1005,6 +1760,132 @@ fn is_door_command(name: &str) -> bool {
             | "setdoorspeed"
             | "setdoorspeedall"
     )
+}
+
+fn parse_i32_arg(command: &str, token: &str) -> Result<i32, SessionError> {
+    token.parse::<i32>().map_err(|_| {
+        SessionError::InvalidState(format!(
+            "{command} argument '{token}' is not a valid integer"
+        ))
+    })
+}
+
+fn expect_arg_range(
+    command: &str,
+    args: &[String],
+    min: usize,
+    max: usize,
+) -> Result<(), SessionError> {
+    if args.len() < min || args.len() > max {
+        let expected = if min == max {
+            format!("{min}")
+        } else {
+            format!("{min}..={max}")
+        };
+        return Err(SessionError::InvalidState(format!(
+            "{command} expects {expected} argument(s), got {}",
+            args.len()
+        )));
+    }
+    Ok(())
+}
+
+fn is_script_audio_command(lower: &str) -> bool {
+    if !crate::audio::is_audio_command(lower) {
+        return false;
+    }
+    !matches!(lower, "say" | "quicksay" | "unimportantsay" | "uusay")
+}
+
+fn is_session_owned_control_subcommand(subcommand: &str) -> bool {
+    matches!(
+        subcommand.to_ascii_lowercase().as_str(),
+        "capture"
+            | "tdcapture"
+            | "tcapture"
+            | "filter"
+            | "delaycontrol"
+            | "pushcontrol"
+            | "popcontrol"
+            | "notificationcontrol"
+            | "setscriptflagcontrol"
+            | "synchronizewith"
+            | "movec_1tel"
+            | "waituntildamaged"
+            | "toscriptstancecontrol"
+            | "tostancecontrol"
+    )
+}
+
+fn has_capture_notification_marker(tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case("notify") || token.eq_ignore_ascii_case("notifies"))
+}
+
+fn parse_capture_notifications(
+    tokens: &[String],
+) -> Result<Vec<CaptureNotification>, SessionError> {
+    let Some(position) = tokens.iter().position(|token| {
+        token.eq_ignore_ascii_case("notify") || token.eq_ignore_ascii_case("notifies")
+    }) else {
+        return Ok(Vec::new());
+    };
+    let notifies = tokens[position].eq_ignore_ascii_case("notifies");
+    let mut index = position + 1;
+    let mut notifications = Vec::new();
+    if notifies {
+        let count_token = tokens.get(index).ok_or_else(|| {
+            SessionError::InvalidState("Capture Notifies expects a count".to_owned())
+        })?;
+        let count = count_token.parse::<usize>().map_err(|_| {
+            SessionError::InvalidState(format!(
+                "Capture Notifies count '{count_token}' is not a valid integer"
+            ))
+        })?;
+        index += 1;
+        for _ in 0..count {
+            let delay_token = tokens.get(index).ok_or_else(|| {
+                SessionError::InvalidState("Capture Notifies entry missing delay".to_owned())
+            })?;
+            let delay = delay_token.parse::<u32>().map_err(|_| {
+                SessionError::InvalidState(format!(
+                    "Capture Notifies delay '{delay_token}' is not a valid integer"
+                ))
+            })?;
+            let vig = tokens.get(index + 1).cloned().ok_or_else(|| {
+                SessionError::InvalidState("Capture Notifies entry missing VIG name".to_owned())
+            })?;
+            notifications.push(CaptureNotification {
+                delay_ms: delay,
+                vig,
+            });
+            index += 2;
+        }
+    } else {
+        let delay_token = tokens.get(index).ok_or_else(|| {
+            SessionError::InvalidState("Capture notify expects a delay".to_owned())
+        })?;
+        let delay = delay_token.parse::<u32>().map_err(|_| {
+            SessionError::InvalidState(format!(
+                "Capture notify delay '{delay_token}' is not a valid integer"
+            ))
+        })?;
+        let vig = tokens.get(index + 1).cloned().ok_or_else(|| {
+            SessionError::InvalidState("Capture notify expects a VIG name".to_owned())
+        })?;
+        notifications.push(CaptureNotification {
+            delay_ms: delay,
+            vig,
+        });
+        index += 2;
+    }
+    if index != tokens.len() {
+        return Err(SessionError::InvalidState(
+            "Capture notification arguments have unexpected trailing tokens".to_owned(),
+        ));
+    }
+    Ok(notifications)
 }
 
 fn is_inventory_command(name: &str) -> bool {

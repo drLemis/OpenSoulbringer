@@ -1,8 +1,7 @@
 //! Save/load integration between `GameSession` and `src/save`.
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::entity::{
     ActorModelState, CharacterSpawn, DoorComponent, DoorSpawn, DoorState as EntityDoorState,
@@ -14,8 +13,10 @@ use crate::inventory::{
 };
 use crate::save::{
     AiSave, CharacterRecord, DoorRecord, DoorState as SaveDoorState, ImidTable, ItemRecord,
-    MainSave, SaveData, SaveError, SavePaths, ScriptFlag, ScriptSave, ShopRecord, write_ai_save,
-    write_main_save, write_save_files, write_script_save,
+    MainSave, QUICKSAVE_SLOT, QuickSaveMetadata, SaveData, SavePaths, ScriptFlag, ScriptSave,
+    ShopRecord, WriteOptions, quicksave_paths, read_quicksave_bundle, read_save_files_from_paths,
+    validate_menu_slot_metadata, validate_slot_number, write_quicksave_with_options,
+    write_save_files_to_dir,
 };
 use crate::world::{PlayerStart, WorldMap};
 
@@ -380,28 +381,37 @@ impl GameSession {
         result
     }
 
-    /// Write the three save files to an arbitrary slot directory.
+    /// Write the three save files to an arbitrary slot directory with the
+    /// default hardened policy (atomic replace, rolling backups, validation
+    /// before overwrite).
     pub fn save_to_path(&mut self, dir: impl AsRef<Path>) -> Result<(), SessionError> {
+        self.save_to_path_with_options(dir, &WriteOptions::default())
+    }
+
+    /// Write the three save files to an arbitrary slot directory with explicit
+    /// hardening options.
+    pub fn save_to_path_with_options(
+        &mut self,
+        dir: impl AsRef<Path>,
+        options: &WriteOptions,
+    ) -> Result<(), SessionError> {
         let dir = dir.as_ref();
         let slot = self
             .loaded_slot
             .or(self.last_saved_slot)
             .unwrap_or_else(|| detect_slot_from_dir(dir).unwrap_or(-1));
         let save = self.build_save_data(slot)?;
-        fs::create_dir_all(dir).map_err(|error| SessionError::Io {
-            path: dir.to_path_buf(),
-            message: error.to_string(),
-        })?;
-        write_main_save(&dir.join("s_main.sav"), &save.main)?;
-        write_script_save(&dir.join("s_script.sav"), &save.script)?;
-        write_ai_save(&dir.join("s_ai.sav"), &save.ai)?;
+        let paths = write_save_files_to_dir(dir, &save, options)?;
         self.baseline_save = Some(save);
         self.last_saved_slot = Some(slot);
-        self.last_save_dir = Some(dir.to_path_buf());
+        self.last_save_dir = Some(paths.slot_dir);
         Ok(())
     }
 
     /// Read and apply a save directory into this session.
+    ///
+    /// All three files are parsed and validated before any live session state
+    /// is changed.
     pub fn load_from_path(&mut self, dir: impl AsRef<Path>) -> Result<(), SessionError> {
         let dir = dir.as_ref();
         let slot = detect_slot_from_dir(dir).unwrap_or(-1);
@@ -413,33 +423,15 @@ impl GameSession {
         dir: &Path,
         slot: Option<i32>,
     ) -> Result<(), SessionError> {
-        let main_path = resolve_slot_file(dir, "s_main.sav")?;
-        let script_path = resolve_slot_file(dir, "s_script.sav")?;
-        let ai_path = resolve_slot_file(dir, "s_ai.sav")?;
-        let main_bytes = fs::read(&main_path).map_err(|error| {
-            SessionError::Save(SaveError::Io {
-                path: main_path.clone(),
-                message: error.to_string(),
-            })
-        })?;
-        let script_bytes = fs::read(&script_path).map_err(|error| {
-            SessionError::Save(SaveError::Io {
-                path: script_path.clone(),
-                message: error.to_string(),
-            })
-        })?;
-        let ai_bytes = fs::read(&ai_path).map_err(|error| {
-            SessionError::Save(SaveError::Io {
-                path: ai_path.clone(),
-                message: error.to_string(),
-            })
-        })?;
-        let main = MainSave::parse(&main_bytes)?;
-        let script = ScriptSave::parse(&script_bytes)?;
-        let ai = AiSave::parse(&ai_bytes)?;
         let save_slot = slot.unwrap_or(-1);
-        let save = SaveData::new(save_slot, main, script, ai);
+        let data_dir = dir.parent().unwrap_or(dir);
+        let paths = SavePaths::in_dir(save_slot, data_dir, dir);
+        let save = read_save_files_from_paths(&paths)?;
+        self.apply_save_data(save)
+    }
 
+    fn apply_save_data(&mut self, save: SaveData) -> Result<(), SessionError> {
+        let save_slot = save.slot;
         // Apply area/map first so positions and script lookups work.
         if !save.main.header.area.is_empty() {
             let world = WorldMap::load(
@@ -564,10 +556,22 @@ impl GameSession {
         Ok(())
     }
 
-    /// Save to a `SavePaths` slot under the configured data root.
+    /// Save to a `SavePaths` slot under the configured data root with default
+    /// hardened writes.
     pub fn save_slot(&mut self, slot: i32) -> Result<SavePaths, SessionError> {
+        self.save_slot_with_options(slot, &WriteOptions::default())
+    }
+
+    /// Save to a `SavePaths` slot with explicit hardening options.
+    pub fn save_slot_with_options(
+        &mut self,
+        slot: i32,
+        options: &WriteOptions,
+    ) -> Result<SavePaths, SessionError> {
+        validate_slot_number(slot)?;
         let save = self.build_save_data(slot)?;
-        let paths = write_save_files(&self.config.data_root, &save)?;
+        let paths =
+            crate::save::write_save_files_with_options(&self.config.data_root, &save, options)?;
         self.baseline_save = Some(save);
         self.last_saved_slot = Some(slot);
         self.last_save_dir = Some(paths.slot_dir.clone());
@@ -582,13 +586,34 @@ impl GameSession {
         level: i16,
         timestamp: u32,
     ) -> Result<SavePaths, SessionError> {
+        self.save_slot_with_metadata_with_options(
+            slot,
+            name,
+            level,
+            timestamp,
+            &WriteOptions::default(),
+        )
+    }
+
+    /// Save to a menu slot, update `data/save.dat` metadata, and apply explicit
+    /// hardening options.
+    pub fn save_slot_with_metadata_with_options(
+        &mut self,
+        slot: i32,
+        name: &str,
+        level: i16,
+        timestamp: u32,
+        options: &WriteOptions,
+    ) -> Result<SavePaths, SessionError> {
+        validate_slot_number(slot)?;
         let save = self.build_save_data(slot)?;
-        let paths = crate::save::write_save_with_slot_metadata(
+        let paths = crate::save::write_save_with_slot_metadata_with_options(
             &self.config.data_root,
             &save,
             name,
             level,
             timestamp,
+            options,
         )?;
         self.baseline_save = Some(save);
         self.last_saved_slot = Some(slot);
@@ -602,18 +627,82 @@ impl GameSession {
         Ok(paths)
     }
 
-    /// Load from a `SavePaths` slot under the configured data root.
+    /// Load from a numbered slot under the configured data root.
+    ///
+    /// Validates the slot number, menu `save.dat` metadata, and all three save
+    /// components before changing live session state. Any error leaves the
+    /// current session unchanged.
     pub fn load_slot(&mut self, slot: i32) -> Result<(), SessionError> {
+        validate_slot_number(slot)?;
+        validate_menu_slot_metadata(&self.config.data_root, slot)?;
         let paths = SavePaths::new(&self.config.data_root, slot);
-        self.load_from_dir_with_slot(&paths.slot_dir, Some(slot))?;
+        let save = read_save_files_from_paths(&paths)?;
+        self.apply_save_data(save)?;
         self.loaded_slot = Some(slot);
         self.last_saved_slot = Some(slot);
+        self.last_save_dir = Some(paths.slot_dir);
+        Ok(())
+    }
+
+    /// Save to the dedicated QoL quicksave slot (`save/save-quick`) with a
+    /// sidecar metadata file. Does not touch `save.dat` or original slots.
+    pub fn save_quick(&mut self) -> Result<SavePaths, SessionError> {
+        self.save_quick_with_options(&WriteOptions::default())
+    }
+
+    /// Save to the dedicated quicksave slot with explicit hardening options.
+    pub fn save_quick_with_options(
+        &mut self,
+        options: &WriteOptions,
+    ) -> Result<SavePaths, SessionError> {
+        let save = self.build_save_data(QUICKSAVE_SLOT)?;
+        let (area, map) = match self.world.as_ref() {
+            Some(world) => (world.entry().level.clone(), world.entry().map_file.clone()),
+            None => (self.active_map.clone().unwrap_or_default(), String::new()),
+        };
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let metadata = QuickSaveMetadata::new(
+            timestamp,
+            area,
+            map,
+            self.tick,
+            self.config.seed,
+            env!("CARGO_PKG_VERSION"),
+        );
+        let paths =
+            write_quicksave_with_options(&self.config.data_root, &save, &metadata, options)?;
+        self.baseline_save = Some(save);
+        self.last_saved_slot = Some(QUICKSAVE_SLOT);
+        self.last_save_dir = Some(paths.slot_dir.clone());
+        Ok(paths)
+    }
+
+    /// Load from the dedicated QoL quicksave slot.
+    ///
+    /// The bundle is validated before any live session state changes. Present
+    /// sidecar metadata is validated too; a missing sidecar is tolerated so a
+    /// copied native bundle still loads.
+    pub fn load_quick(&mut self) -> Result<(), SessionError> {
+        let bundle = read_quicksave_bundle(&self.config.data_root)?;
+        let paths = quicksave_paths(&self.config.data_root);
+        self.apply_save_data(bundle.save)?;
+        self.loaded_slot = Some(QUICKSAVE_SLOT);
+        self.last_saved_slot = Some(QUICKSAVE_SLOT);
+        self.last_save_dir = Some(paths.slot_dir.clone());
         Ok(())
     }
 
     /// Resolve paths for a save slot under the configured data root.
     pub fn slot_paths(&self, slot: i32) -> SavePaths {
         SavePaths::new(&self.config.data_root, slot)
+    }
+
+    /// Resolve paths for the dedicated quicksave slot.
+    pub fn quicksave_paths(&self) -> SavePaths {
+        quicksave_paths(&self.config.data_root)
     }
 
     /// Persisted slot metadata table (`data/save.dat`).
@@ -624,25 +713,11 @@ impl GameSession {
 
 fn detect_slot_from_dir(dir: &Path) -> Option<i32> {
     let name = dir.file_name()?.to_str()?.to_ascii_lowercase();
+    if name == crate::save::QUICKSAVE_DIR_NAME {
+        return Some(crate::save::QUICKSAVE_SLOT);
+    }
     let rest = name.strip_prefix("save")?;
     rest.parse::<i32>().ok()
-}
-
-fn resolve_slot_file(dir: &Path, wanted: &str) -> Result<PathBuf, SessionError> {
-    let direct = dir.join(wanted);
-    if direct.is_file() {
-        return Ok(direct);
-    }
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.eq_ignore_ascii_case(wanted) && entry.path().is_file() {
-                    return Ok(entry.path());
-                }
-            }
-        }
-    }
-    Err(SessionError::Save(SaveError::MissingFile { path: direct }))
 }
 
 fn item_instance_from_record(record: &ItemRecord) -> ItemInstance {
