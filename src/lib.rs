@@ -16,6 +16,7 @@ pub mod entity;
 mod inspect;
 pub mod inventory;
 pub mod launcher;
+pub mod render3d;
 pub mod renderer;
 pub mod save;
 pub mod script;

@@ -1,0 +1,216 @@
+//! Ignored original-data tests for `render3d` wave 1.
+//!
+//! Run with:
+//!   $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
+//!   cargo test --test render3d_real_data -- --ignored --nocapture
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use opensoulbringer::render3d::Render3dError;
+use opensoulbringer::render3d::camera::{
+    Camera, Projection, ScreenMapping, default_camera, save_camera_from_slot,
+};
+use opensoulbringer::render3d::terrain::{ShadeOptions, TerrainRenderOptions, render_terrain};
+use opensoulbringer::renderer::RgbaFrame;
+use opensoulbringer::world::WorldMap;
+
+fn game_root() -> PathBuf {
+    std::env::var_os("SOULBRINGER_GAME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            panic!("set SOULBRINGER_GAME_DIR to the original game root before running this test")
+        })
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn load_eriv() -> (PathBuf, WorldMap) {
+    let root = game_root();
+    let world = WorldMap::load_identifier(&root, "eriv", None).expect("load eriv");
+    assert_eq!(world.dimensions(), (128, 128));
+    (root, world)
+}
+
+/// Calibrated terrain-only camera for `captures/original/map-eriv.png`.
+///
+/// The reference frame was taken at Allis's hut in `eriv`, not at the save-1
+/// jetty camera. This pose was fitted by maximizing texture correlation against
+/// the reference frame with the terrain-only renderer.
+pub const REFERENCE_CAPTURE_EYE: [f32; 3] = [14_650.3, 5_558.3, 1_534.0];
+pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = [14_618.5, 4_573.6, 518.4];
+
+fn capture_camera() -> Camera {
+    Camera::new(REFERENCE_CAPTURE_EYE, REFERENCE_CAPTURE_TARGET)
+}
+
+fn nonblack_pixels(frame: &RgbaFrame) -> usize {
+    frame
+        .pixels()
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
+        .count()
+}
+
+fn run_metrics(reference: &Path, actual: &Path) -> Option<String> {
+    let script = r#"
+import sys, numpy as np
+from PIL import Image
+ref=np.asarray(Image.open(sys.argv[1]).convert('RGB')).astype(np.int16)
+act=np.asarray(Image.open(sys.argv[2]).convert('RGB')).astype(np.int16)
+if ref.shape != act.shape:
+    print(f'dimension mismatch {ref.shape} vs {act.shape}')
+    sys.exit(2)
+diff=np.any(np.abs(ref-act)>2,axis=2)
+world=np.zeros(diff.shape,bool); world[:420,:536]=True
+mask=world.copy()
+# documented exclusion boxes: hut/house, crates, barrel, tree, player, cursor
+mask[:285,:200]=False
+mask[160:220,185:245]=False
+mask[225:285,25:85]=False
+mask[120:170,205:245]=False
+mask[:110,300:385]=False
+mask[210:305,240:308]=False
+mask[85:110,300:330]=False
+print(f'full_diff={diff.mean()*100:.2f}% differing={int(diff.sum())}/{diff.size}')
+print(f'world_diff={diff[world].mean()*100:.2f}% differing={int(diff[world].sum())}/{int(world.sum())}')
+print(f'terrain_masked_diff={diff[mask].mean()*100:.2f}% differing={int(diff[mask].sum())}/{int(mask.sum())}')
+"#;
+    let output = std::process::Command::new("python")
+        .arg("-c")
+        .arg(script)
+        .arg(reference)
+        .arg(actual)
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        }
+        Ok(output) => {
+            eprintln!(
+                "metrics helper failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            None
+        }
+        Err(err) => {
+            eprintln!("cannot run python metrics helper: {err}");
+            None
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_cameras_match_research_projection() {
+    let (root, world) = load_eriv();
+    let default = default_camera(&world);
+    assert_eq!(default.target, [16384.0, 16384.0, 1024.0]);
+    assert_eq!(default.eye, [16384.0, 18432.0, 3072.0]);
+    assert_eq!(default.roll, 0.0);
+    assert_eq!(default.zoom, 640.0);
+
+    let save = save_camera_from_slot(&root, -1).expect("save-1 camera");
+    assert_eq!(save.eye, [20102.0, 6512.0, 1340.0]);
+    assert_eq!(save.target, [20102.0, 4464.0, 340.0]);
+    assert_eq!(save.roll, 0.0);
+    let projection = Projection::new(save, ScreenMapping::reference());
+    let target = projection.project(20102.0, 4464.0, 340.0).expect("target");
+    assert!((target.sx - 267.0).abs() < 0.01);
+    assert!((target.sy - 270.0).abs() < 0.01);
+    let ground = projection.project(20102.0, 4464.0, 240.0).expect("ground");
+    assert!((ground.sx - 267.0).abs() < 0.01);
+    assert!((ground.sy - 289.81).abs() < 0.03);
+    let start = projection.project(20070.0, 4432.0, 240.0).expect("start");
+    assert!((start.sx - 260.03).abs() < 0.03);
+    assert!((start.sy - 286.51).abs() < 0.03);
+    let jetty = projection.project(19200.0, 4352.0, 128.0).expect("jetty");
+    assert!((jetty.sx - 80.24).abs() < 0.05);
+    assert!((jetty.sy - 299.27).abs() < 0.05);
+    // The calibrated hut-scene camera is a separate pose from save-1.
+    assert_ne!(capture_camera(), save);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
+    let (root, world) = load_eriv();
+    let out_dir = repo_root().join("captures").join("parity_render3d");
+    fs::create_dir_all(&out_dir).expect("create output dir");
+    let save_camera = save_camera_from_slot(&root, -1).expect("save-1 camera");
+    let default_camera = default_camera(&world);
+
+    let mut options = TerrainRenderOptions::default();
+    let (save_frame, save_stats) =
+        render_terrain(&root, &world, save_camera, &options).expect("save camera render");
+    save_frame
+        .save_png(out_dir.join("eriv_save1_camera.png"))
+        .expect("save eriv_save1_camera.png");
+    assert_eq!(save_stats.cells_considered, 33 * 33);
+    assert_eq!(save_stats.normal_cells, 838);
+    assert_eq!(save_stats.special_top_quads, 22);
+    assert_eq!(save_stats.triangles_emitted, 1736);
+    assert!(save_stats.pages.contains(&0));
+    assert!(save_stats.pages.contains(&10));
+    assert_eq!(
+        save_stats.pages,
+        vec![0, 1, 2, 4, 6, 7, 9, 10, 13, 14, 15, 23]
+    );
+    assert!(nonblack_pixels(&save_frame) > 20_000);
+
+    let (default_frame, default_stats) =
+        render_terrain(&root, &world, default_camera, &options).expect("default camera render");
+    default_frame
+        .save_png(out_dir.join("eriv_default_camera.png"))
+        .expect("save eriv_default_camera.png");
+    assert_eq!(default_stats.cells_considered, 33 * 33);
+    assert_eq!(default_stats.normal_cells, 1079);
+    assert_eq!(default_stats.special_top_quads, 0);
+    assert_eq!(default_stats.triangles_emitted, 2144);
+    assert_eq!(default_stats.pages, vec![0, 1, 2, 4, 5, 6, 7, 8, 9, 10]);
+    assert!(nonblack_pixels(&default_frame) > 20_000);
+
+    let (capture_frame, capture_stats) =
+        render_terrain(&root, &world, capture_camera(), &options).expect("capture camera render");
+    capture_frame
+        .save_png(out_dir.join("eriv_capture_camera.png"))
+        .expect("save eriv_capture_camera.png");
+    assert_eq!(capture_stats.cells_considered, 33 * 33);
+    assert_eq!(capture_stats.normal_cells, 711);
+    assert_eq!(capture_stats.special_top_quads, 17);
+    assert_eq!(capture_stats.triangles_emitted, 1446);
+    assert!(nonblack_pixels(&capture_frame) > 20_000);
+    eprintln!("save stats: {:?}", save_stats);
+    eprintln!("default stats: {:?}", default_stats);
+    eprintln!("capture stats: {:?}", capture_stats);
+
+    // Calibration variant with shading/fade disabled.
+    options.shade = ShadeOptions::disabled();
+    let (unshaded, _) =
+        render_terrain(&root, &world, capture_camera(), &options).expect("unshaded render");
+    unshaded
+        .save_png(out_dir.join("eriv_capture_camera_unshaded.png"))
+        .expect("save eriv_capture_camera_unshaded.png");
+    assert!(nonblack_pixels(&unshaded) > 20_000);
+
+    let reference = repo_root()
+        .join("captures")
+        .join("original")
+        .join("map-eriv.png");
+    for name in [
+        "eriv_save1_camera.png",
+        "eriv_default_camera.png",
+        "eriv_capture_camera.png",
+        "eriv_capture_camera_unshaded.png",
+    ] {
+        let path = out_dir.join(name);
+        eprintln!("--- metrics {name} vs captures/original/map-eriv.png ---");
+        match run_metrics(&reference, &path) {
+            Some(report) => eprintln!("{report}"),
+            None => eprintln!("metrics unavailable (python/Pillow not found)"),
+        }
+    }
+    let _ = Render3dError::Renderer;
+}
