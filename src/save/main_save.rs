@@ -1601,6 +1601,197 @@ impl MainSave {
         }
     }
 
+    /// Validate decoded dimensions, cross-record references, and entity
+    /// identities before a load mutates live session state or a write replaces
+    /// an existing file.
+    pub fn validate(&self) -> Result<(), SaveError> {
+        let item_count = self.items.len();
+        self.imid.validate()?;
+        if self.imid.width == 0 || self.imid.height == 0 {
+            return Err(corrupt(
+                FILE,
+                0,
+                format!(
+                    "IMID grid has invalid dimensions {} x {}",
+                    self.imid.width, self.imid.height
+                ),
+            ));
+        }
+        for (index, &cell) in self.imid.cells.iter().enumerate() {
+            check_ref_value(FILE, None, &format!("IMID cell[{index}]"), cell, item_count)?;
+        }
+
+        for (index, item) in self.items.iter().enumerate() {
+            check_ref_value(
+                FILE,
+                None,
+                &format!("I record {index} next reference"),
+                item.next,
+                item_count,
+            )?;
+            for (slot, &value) in item.children.iter().enumerate() {
+                check_ref_value(
+                    FILE,
+                    None,
+                    &format!("I record {index} children[{slot}]"),
+                    value,
+                    item_count,
+                )?;
+            }
+        }
+
+        for (index, character) in self.characters.iter().enumerate() {
+            for (slot, &value) in character.inventory_refs.iter().enumerate() {
+                check_ref_value(
+                    FILE,
+                    None,
+                    &format!(
+                        "P record {index} ({}) inventory_refs[{slot}]",
+                        character.name
+                    ),
+                    value,
+                    item_count,
+                )?;
+            }
+            for (slot, &value) in character.held_refs.iter().enumerate() {
+                check_ref_value(
+                    FILE,
+                    None,
+                    &format!("P record {index} ({}) held_refs[{slot}]", character.name),
+                    value,
+                    item_count,
+                )?;
+            }
+            for (slot, &value) in character.equipment_refs.iter().enumerate() {
+                check_ref_value(
+                    FILE,
+                    None,
+                    &format!(
+                        "P record {index} ({}) equipment_refs[{slot}]",
+                        character.name
+                    ),
+                    value,
+                    item_count,
+                )?;
+            }
+        }
+
+        for (index, door) in self.doors.iter().enumerate() {
+            if door.component_slots > 4 {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!(
+                        "D record {index} ({}) component slot count {} exceeds 4",
+                        door.name, door.component_slots
+                    ),
+                ));
+            }
+        }
+
+        for (index, shop) in self.shops.iter().enumerate() {
+            if shop.stock_refs.len() != SHOP_STOCK_CAPACITY {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!(
+                        "shop record {index} has {} stock slots, expected {SHOP_STOCK_CAPACITY}",
+                        shop.stock_refs.len()
+                    ),
+                ));
+            }
+            if shop.item_count as usize > SHOP_STOCK_CAPACITY {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!(
+                        "shop record {index} item count {} exceeds {SHOP_STOCK_CAPACITY}",
+                        shop.item_count
+                    ),
+                ));
+            }
+            for slot in 0..shop.item_count as usize {
+                check_ref_value(
+                    FILE,
+                    None,
+                    &format!("SHOPS record {index} stock_refs[{slot}]"),
+                    shop.stock_refs[slot],
+                    item_count,
+                )?;
+            }
+        }
+
+        for (slot, &value) in self.ad.refs.iter().enumerate() {
+            check_ref_value(FILE, None, &format!("AD refs[{slot}]"), value, item_count)?;
+        }
+
+        if !self.release.raw.starts_with(b"*RELEASE*\0") {
+            return Err(corrupt(FILE, 0, "release block lacks *RELEASE* marker"));
+        }
+        Ok(())
+    }
+
+    /// Extra checks applied when a parsed save is about to be loaded into a
+    /// live session, beyond the structural/reference checks in
+    /// [`MainSave::validate`].
+    ///
+    /// Character script ids must be nonempty and unique, and door
+    /// `(map, name)` pairs must be nonempty and unique so the entity store can
+    /// apply the whole bundle after validation.
+    pub fn validate_loadable(&self) -> Result<(), SaveError> {
+        self.validate()?;
+        let mut character_names = std::collections::BTreeSet::new();
+        for (index, character) in self.characters.iter().enumerate() {
+            if character.name.is_empty() {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!("P record {index} has an empty character name"),
+                ));
+            }
+            let key = character.name.to_ascii_lowercase();
+            if !character_names.insert(key) {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!("duplicate character name {:?} in P records", character.name),
+                ));
+            }
+        }
+        let mut door_keys = std::collections::BTreeSet::new();
+        for (index, door) in self.doors.iter().enumerate() {
+            if door.name.is_empty() {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!("D record {index} has an empty door name"),
+                ));
+            }
+            if door.map.is_empty() {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!("D record {index} ({}) has an empty map name", door.name),
+                ));
+            }
+            let key = (
+                door.map.to_ascii_lowercase(),
+                door.name.to_ascii_lowercase(),
+            );
+            if !door_keys.insert(key) {
+                return Err(corrupt(
+                    FILE,
+                    0,
+                    format!(
+                        "duplicate door {:?} on map {:?} in D records",
+                        door.name, door.map
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Parse an `s_main.sav` byte buffer.
     pub fn parse(bytes: &[u8]) -> Result<Self, SaveError> {
         parse_main_save(bytes)
@@ -1613,6 +1804,7 @@ impl MainSave {
 
     /// Serialize to `s_main.sav` bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, SaveError> {
+        self.validate()?;
         let mut out = Vec::new();
 
         // Header
@@ -1740,9 +1932,23 @@ impl MainSave {
         Ok(out)
     }
 
-    /// Write `s_main.sav` to a path.
+    /// Write `s_main.sav` to a path with atomic replacement and backups.
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
         write_main_save(path, self)
+    }
+
+    /// Write `s_main.sav` with explicit hardening options.
+    pub fn write_with_options(
+        &self,
+        path: &Path,
+        options: &super::hardening::WriteOptions,
+    ) -> Result<(), SaveError> {
+        write_main_save_with_options(path, self, options)
+    }
+
+    /// Write `s_main.sav` atomically with rolling backups (the default policy).
+    pub fn write_atomic(&self, path: &Path) -> Result<(), SaveError> {
+        self.write(path)
     }
 
     /// Find a character by script id (case-insensitive).
@@ -1981,7 +2187,7 @@ pub fn parse_main_save(bytes: &[u8]) -> Result<MainSave, SaveError> {
         ));
     }
 
-    Ok(MainSave {
+    let save = MainSave {
         header,
         last_teleport,
         release,
@@ -1998,7 +2204,29 @@ pub fn parse_main_save(bytes: &[u8]) -> Result<MainSave, SaveError> {
         linter,
         shops,
         ad,
-    })
+    };
+    save.validate()?;
+    Ok(save)
+}
+
+fn check_ref_value(
+    file: &'static str,
+    _offset: Option<usize>,
+    what: &str,
+    value: i32,
+    item_count: usize,
+) -> Result<(), SaveError> {
+    if value == -1 {
+        return Ok(());
+    }
+    if value < 0 || value as usize >= item_count {
+        return Err(corrupt(
+            file,
+            0,
+            format!("{what} references item {value}, but the save has {item_count} item record(s)"),
+        ));
+    }
+    Ok(())
 }
 
 /// Read and parse an `s_main.sav` file.
@@ -2007,8 +2235,17 @@ pub fn read_main_save(path: &Path) -> Result<MainSave, SaveError> {
     parse_main_save(&bytes)
 }
 
-/// Write an `s_main.sav` file.
+/// Write an `s_main.sav` file with the default hardening policy.
 pub fn write_main_save(path: &Path, save: &MainSave) -> Result<(), SaveError> {
+    write_main_save_with_options(path, save, &super::hardening::WriteOptions::default())
+}
+
+/// Write an `s_main.sav` file with explicit hardening options.
+pub fn write_main_save_with_options(
+    path: &Path,
+    save: &MainSave,
+    options: &super::hardening::WriteOptions,
+) -> Result<(), SaveError> {
     let bytes = save.to_bytes()?;
-    super::write_file(path, &bytes)
+    super::write_file_with_options(path, &bytes, options)
 }

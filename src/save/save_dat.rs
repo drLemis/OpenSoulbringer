@@ -194,8 +194,22 @@ impl SaveDat {
     }
 
     pub fn write(&self, path: &Path) -> Result<(), SaveError> {
+        self.write_with_options(path, &super::hardening::WriteOptions::default())
+    }
+
+    /// Write `save.dat` with explicit hardening options.
+    pub fn write_with_options(
+        &self,
+        path: &Path,
+        options: &super::hardening::WriteOptions,
+    ) -> Result<(), SaveError> {
         let bytes = self.to_bytes()?;
-        super::write_file(path, &bytes)
+        super::write_file_with_options(path, &bytes, options)
+    }
+
+    /// Write `save.dat` atomically with rolling backups.
+    pub fn write_atomic(&self, path: &Path) -> Result<(), SaveError> {
+        self.write(path)
     }
 
     pub fn record(&self, index: usize) -> Option<&SlotRecord> {
@@ -276,7 +290,16 @@ pub fn read_save_dat(path: &Path) -> Result<SaveDat, SaveError> {
     parse_save_dat(&bytes)
 }
 
-/// Write a `save.dat` file.
+/// Write a `save.dat` file with the default hardening policy.
 pub fn write_save_dat(path: &Path, table: &SaveDat) -> Result<(), SaveError> {
     table.write(path)
+}
+
+/// Write a `save.dat` file with explicit hardening options.
+pub fn write_save_dat_with_options(
+    path: &Path,
+    table: &SaveDat,
+    options: &super::hardening::WriteOptions,
+) -> Result<(), SaveError> {
+    table.write_with_options(path, options)
 }

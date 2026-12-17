@@ -8,6 +8,16 @@ use std::path::PathBuf;
 pub enum SaveError {
     /// A required save file does not exist.
     MissingFile { path: PathBuf },
+    /// A slot directory is absent, not a directory, or holds no save files.
+    EmptySlot { slot: i32, path: PathBuf },
+    /// One component of a slot bundle is missing while other components exist.
+    MissingComponent {
+        slot: i32,
+        file: &'static str,
+        path: PathBuf,
+    },
+    /// The slot number is outside the documented range (`-2`, `-1`, `0..=4`).
+    InvalidSlot { slot: i32 },
     /// Reading or writing a save file failed.
     Io { path: PathBuf, message: String },
     /// The file ends before a field or record can be read.
@@ -42,6 +52,21 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingFile { path } => write!(f, "{}: file not found", path.display()),
+            Self::EmptySlot { slot, path } => {
+                write!(
+                    f,
+                    "slot {slot}: empty or missing save slot ({})",
+                    path.display()
+                )
+            }
+            Self::MissingComponent { slot, file, path } => write!(
+                f,
+                "slot {slot}: missing required save component {file} ({})",
+                path.display()
+            ),
+            Self::InvalidSlot { slot } => {
+                write!(f, "invalid save slot {slot} (expected -2, -1, or 0..=4)")
+            }
             Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
             Self::Truncated {
                 file,

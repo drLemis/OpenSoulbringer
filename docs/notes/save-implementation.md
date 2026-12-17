@@ -227,3 +227,223 @@ last-teleport values after load. The save module does not depend on
   input, and AI/save.dat validation errors.
 - `tests/save_original_data.rs` checks the shipped save counts, strings,
   references, flags, and byte-identical re-serialization.
+
+## Hardening (Phase 6)
+
+Status: implemented in `src/save/` and the session save adapter in
+`src/session/persistence.rs`. The original read-only parser in
+`src/data/save.rs` is unchanged.
+
+### Write API and options
+
+`WriteOptions` (`src/save/hardening.rs`) controls every save write:
+
+- `atomic: bool` (default `true`): write a temporary file in the same
+  directory, flush and `sync_all`, then rename it over the target.
+- `backups: bool` (default `true`): copy the previous target into a rolling
+  backup before replacement.
+- `backup_retention: usize` (default `3`): number of backup generations kept.
+- `WriteOptions::default()`/`hardened()` gives `(true, true, 3)`;
+  `WriteOptions::plain()` disables both features. `.without_backups()`,
+  `.without_atomic()`, and `.with_backup_retention(n)` build variants.
+
+Existing entry points stay source-compatible and now use the hardened defaults:
+`write_file`, `write_main_save`, `write_script_save`, `write_ai_save`,
+`write_save_dat`, `MainSave::write`, `ScriptSave::write`, `AiSave::write`,
+`SaveDat::write`, `SaveData::write_to`, `write_save_files`,
+`write_save_with_slot_metadata`, and session `save_to_path`, `save_slot`,
+`save_slot_with_metadata`. Explicit-option variants are:
+`write_file_with_options`, `write_main_save_with_options`,
+`write_script_save_with_options`, `write_ai_save_with_options`,
+`write_save_dat_with_options`, `MainSave/ScriptSave/AiSave/SaveDat::write_with_options`,
+`write_save_files_with_options`, `write_save_files_to_dir`,
+`write_save_with_slot_metadata_with_options`, `SaveData::write_to_with_options`,
+and session `save_to_path_with_options`, `save_slot_with_options`,
+`save_slot_with_metadata_with_options`, `save_quick_with_options`.
+
+All three components are serialized and validated before the first file is
+replaced. A serialization or validation error leaves every existing target
+file untouched. `write_save_with_slot_metadata*` also reads and serializes
+`save.dat` before replacing slot files, so a corrupt `save.dat` aborts the
+write with the old slot intact.
+
+### Atomic replacement and temporary files
+
+`write_atomic_with(target, options, writer)` is the shared seam and the test
+hook for simulated failures. It creates `.<file>.tmp-<pid>-<counter>` next to
+the target with `create_new`, lets the caller write bytes, flushes and syncs
+the file, then renames it over the target. If writing, backup rotation, or
+rename fails, the temporary file is removed and the previous target stays in
+place. Non-atomic mode (`options.atomic == false`) writes directly and still
+honors `options.backups`.
+
+### Rolling backup scheme
+
+For a target file `<dir>/<name>`, backups live under `<dir>/backup/`:
+
+```text
+<dir>/<name>            current file
+<dir>/backup/<name>.1   previous version (newest)
+<dir>/backup/<name>.2   next older version
+<dir>/backup/<name>.3   oldest retained generation (default retention 3)
+```
+
+Before replacing an existing regular file, `.N` is removed, `.N-1..1` shift
+up one generation, and the current target is copied to `.1`. Generations
+above the retention count are pruned. Nothing outside the target's own
+directory and its `backup/` subdirectory is touched. The `save.dat` backup
+therefore lives at `<save-root>/backup/save.dat.N`; slot files back up under
+`<slot>/backup/`; quicksave files and `quicksave.json` back up under
+`save/save-quick/backup/`.
+
+### Validate-before-load and validate-before-overwrite
+
+`MainSave::validate()` runs from `parse_main_save` and `MainSave::to_bytes`.
+It checks:
+
+- `IMID` dimensions are nonzero, `width * height == cells.len()`, and every
+  cell is `-1` or an index below the `I` record count.
+- `I` record `next` and `children[]` references are `-1` or below the `I`
+  record count.
+- Every `P` `inventory_refs`, `held_refs`, and `equipment_refs` entry is `-1`
+  or below the `I` record count.
+- Every `D` door has `component_slots <= 4`.
+- Each `SHOPS` record has 1000 stock slots and `item_count <= 1000`; the first
+  `item_count` stock references are `-1` or below the `I` record count.
+- `AD` references are `-1` or below the `I` record count.
+- The `*RELEASE*` marker is present.
+
+`MainSave::validate_loadable()` adds session-apply checks on top of
+`validate()`: `P` character names must be nonempty and unique
+(case-insensitive), and `D` door names and map names must be nonempty with
+unique `(map, name)` pairs. Slot loaders (`read_save_files_from_paths`,
+`read_save_slot`, quicksave reads) call it after parsing and before returning
+`SaveData`, so the entity store can apply the bundle without duplicate-name
+failures. `write_save_files_to_paths` and `SaveData::validate` also call it
+before replacing files. Plain `MainSave::parse`/`to_bytes` keep the module's
+existing duplicate-name round-trip contract.
+
+Structural parsing already rejects bad markers, truncation, wrong record
+sizes, trailing bytes, invalid door states, non-finite floats, invalid
+`IMID` table alignment/length, and impossible `I`/`P`/`D`/shop counts
+(`check_records` bounds every count against the remaining file bytes).
+`ScriptSave` enforces format version 3, marker order, opaque section
+structure, and the 2000-flag limit. `AiSave` enforces format constant 12,
+nonzero grid dimensions, exact grid byte size, header/footer offset dwords,
+and the zero footer terminator.
+
+Slot-level `read_save_files_from_paths` requires all three components
+(`s_main.sav`, `s_script.sav`, `s_ai.sav`) to exist and parse. There is no
+missing-`s_ai.sav` fallback: a missing component is reported as
+`SaveError::MissingComponent { slot, file, path }` rather than silently
+regenerating state. `read_save_files` returns `SaveError::EmptySlot` for a
+missing directory, a non-directory, or a folder with none of the three
+components; `MissingComponent` names the specific absent file when another
+component exists.
+
+`validate_slot_number(slot)` accepts only the original slots `-2..=4`
+(`-2`, `-1`, `0..=4`) and returns `SaveError::InvalidSlot` otherwise.
+`validate_menu_slot_metadata(data_root, slot)` requires a populated
+`save.dat` row with a matching validity field for menu slots `0..=4`
+(`EmptySlot` for a missing file or empty row, `Corrupt` for a mismatched
+validity field). `read_save_slot` combines both guards with
+`read_save_files`.
+
+Session `load_slot(slot)` validates the slot number, menu metadata, and all
+three files before calling `apply_save_data`, so a failed load returns
+`SessionError::Save(...)` with the file/offset/field or path and leaves the
+live session unchanged. `load_from_path` uses the same parsed bundle path.
+Saved `s_main.sav` error messages name the failing field (for example
+`P record 0 (P) inventory_refs[0] references item 500, ...` or
+`IMID cell[0] ...`).
+
+### Quicksave slot foundation
+
+Constants in `src/save/paths.rs`:
+
+- `QUICKSAVE_SLOT = -3` (distinct from `-2`, `-1`, `0..=4`).
+- `QUICKSAVE_DIR_NAME = "save-quick"`; the directory is
+  `<data-root>/save/save-quick`, never `save-3`.
+- `QUICKSAVE_METADATA_FILE_NAME = "quicksave.json"`.
+
+The bundle contains the native `s_main.sav`, `s_script.sav`, and `s_ai.sav`
+files plus `quicksave.json` with `timestamp` (Unix seconds), `area`, `map`,
+`tick`, `seed`, and `app_version`. `quicksave_paths`, `quicksave_dir`,
+`quicksave_metadata_path`, `write_quicksave`,
+`write_quicksave_with_options`, `read_quicksave_files`,
+`read_quicksave_metadata`, `read_quicksave_metadata_if_present`,
+`read_quicksave_bundle`, and `configured_quicksave_paths` are exported from
+`opensoulbringer::save`.
+
+Quicksave never writes `save.dat` or any original slot directory. Session
+`save_quick()`/`save_quick_with_options()` build the normal native bundle and
+write it to the quicksave directory with the sidecar; `load_quick()` validates
+the bundle and any present sidecar before applying it (a missing sidecar is
+tolerated for copied native bundles; a corrupt sidecar returns
+`SaveError::Corrupt { file: "quicksave.json", .. }`). `quicksave_paths()` and
+`save_quick`/`load_quick` are additive; default save behavior is unchanged
+unless called. `load_from_path` recognizes a `save-quick` directory as
+`QUICKSAVE_SLOT`.
+
+### Tests
+
+Synthetic hardening coverage lives in `tests/save_hardening.rs`:
+
+- Atomic success/failure leaves no temporary files, keeps the old target on
+  simulated write failure, and supports non-atomic opt-out.
+- Rolling backups create, rotate, prune excess generations, retain three by
+  default, and can be disabled.
+- Bundle and `save.dat` round trips are byte-identical and back up previous
+  files.
+- Validation before overwrite rejects bad references/IMID dimensions without
+  replacing existing slot files; corrupt `save.dat` blocks metadata updates
+  before slot writes.
+- Corrupt/truncated main/script/AI components, bad references/IMID cells,
+  invalid I/P/D counts, bad versions, and zero-cell IMID grids return typed
+  errors.
+- Empty slots, missing components, missing/empty/mismatched `save.dat` rows,
+  and invalid slot numbers return clear errors.
+- Quicksave writes the dedicated directory and metadata, loads back, rotates
+  backups, rejects corrupt metadata/components, and leaves original slots and
+  `save.dat` byte-identical.
+
+Session coverage lives in `tests/session_hardening.rs`:
+
+- `load_slot` empty/missing-component/invalid-slot guards and corrupt or
+  truncated component loads leave `GameSnapshot::persistent_snapshot()`
+  unchanged.
+- Quicksave/quickload round trip matches the persistent snapshot, overwrites
+  with backups, isolates original slots and `save.dat`, and rejects corrupt
+  metadata without mutating the session.
+- Session save helpers default to atomic+backup writes and honor opt-out
+  options.
+
+Ignored original-data coverage lives in
+`tests/save_hardening_original_data.rs`: it loads shipped `save-1` through the
+hardened loader, resaves it into a temporary copy with atomic writes and
+backups (twice, confirming backup bytes), round-trips `save.dat` in the temp
+copy, rejects a corrupt copy with a clear `s_main.sav` error, and confirms the
+original install files and directory listing are unchanged.
+
+### Test results
+
+- `cargo test --test save_hardening --test save_module`: 17 passed
+  (7 + 10), 0 failed.
+- `cargo test --lib save`: 9 passed (8 `data::save` plus one renderer test
+  matched by the filter), 0 failed.
+- `cargo test --test session_hardening`: 3 passed, 0 failed.
+- `cargo test --test session_hardening --test session_integration --test session`:
+  14 passed (3 + 7 + 4), 0 failed.
+- With `SOULBRINGER_GAME_DIR` set:
+  - `cargo test --test save_hardening_original_data --test save_original_data -- --ignored`:
+    2 passed (1 + 1), 0 failed.
+  - `cargo test --test session_real_data --test session_ai_combat -- --ignored`:
+    4 passed (2 + 2), 0 failed.
+- All touched Rust files were formatted with
+  `rustfmt --edition 2024 --config skip_children=true`.
+
+`cargo test --lib --tests` passed on the shared tree (0 failed). Plain
+`cargo test` does not reach the tests because the unrelated
+`examples/gpu_probe.rs` example fails to compile with E0597 (`args` borrowed
+for `'static`); that file is outside the save work and was not edited. The
+hardening tests and all ignored save/session original-data tests pass.

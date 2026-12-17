@@ -74,7 +74,7 @@ fn sample_main() -> MainSave {
     item1.children = [0; 25];
     item1.stack_count = 1;
     main.items = vec![item0, item1];
-    main.imid = ImidTable::new(2, 2, vec![0, 1, -1, 2]);
+    main.imid = ImidTable::new(2, 2, vec![0, 1, -1, 1]);
 
     let mut player = CharacterRecord::new("P");
     player.stats = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
@@ -251,7 +251,7 @@ fn sample_main() -> MainSave {
     main.shops = vec![shop0, shop1];
 
     main.ad = AdSection {
-        refs: [0, 1, -1, 2, -1, -1, 3],
+        refs: [0, 1, -1, 0, -1, -1, 1],
         raw: [5, 0, 6, 0, 7, 0, 8, 1],
     };
     main
@@ -470,7 +470,7 @@ fn save_main_section_counts_refs_and_sections_round_trip() {
     assert_eq!(parsed.mine.final_word, 99);
     assert_eq!(parsed.linter.count, 2);
     assert_eq!(parsed.shops[0].stock_refs[2], -1);
-    assert_eq!(parsed.ad.refs, [0, 1, -1, 2, -1, -1, 3]);
+    assert_eq!(parsed.ad.refs, [0, 1, -1, 0, -1, -1, 1]);
     assert_eq!(parsed.ad.raw, [5, 0, 6, 0, 7, 0, 8, 1]);
     assert_eq!(parsed.ad.words()[0], 0);
     assert_eq!(parsed.ad.words()[1], 5);

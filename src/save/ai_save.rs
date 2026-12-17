@@ -78,6 +78,20 @@ impl AiSave {
         write_ai_save(path, self)
     }
 
+    /// Write `s_ai.sav` with explicit hardening options.
+    pub fn write_with_options(
+        &self,
+        path: &Path,
+        options: &super::hardening::WriteOptions,
+    ) -> Result<(), SaveError> {
+        write_ai_save_with_options(path, self, options)
+    }
+
+    /// Write `s_ai.sav` atomically with rolling backups.
+    pub fn write_atomic(&self, path: &Path) -> Result<(), SaveError> {
+        self.write(path)
+    }
+
     /// Bytes between the header end-offset word and the two footer dwords.
     pub fn body(&self) -> &[u8] {
         let start = self.header_end.saturating_add(4);
@@ -195,8 +209,17 @@ pub fn read_ai_save(path: &Path) -> Result<AiSave, SaveError> {
     parse_ai_save(&bytes)
 }
 
-/// Write an `s_ai.sav` file.
+/// Write an `s_ai.sav` file with the default hardening policy.
 pub fn write_ai_save(path: &Path, save: &AiSave) -> Result<(), SaveError> {
+    write_ai_save_with_options(path, save, &super::hardening::WriteOptions::default())
+}
+
+/// Write an `s_ai.sav` file with explicit hardening options.
+pub fn write_ai_save_with_options(
+    path: &Path,
+    save: &AiSave,
+    options: &super::hardening::WriteOptions,
+) -> Result<(), SaveError> {
     let bytes = save.to_bytes()?;
-    super::write_file(path, &bytes)
+    super::write_file_with_options(path, &bytes, options)
 }

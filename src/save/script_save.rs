@@ -197,6 +197,20 @@ impl ScriptSave {
         write_script_save(path, self)
     }
 
+    /// Write `s_script.sav` with explicit hardening options.
+    pub fn write_with_options(
+        &self,
+        path: &Path,
+        options: &super::hardening::WriteOptions,
+    ) -> Result<(), SaveError> {
+        write_script_save_with_options(path, self, options)
+    }
+
+    /// Write `s_script.sav` atomically with rolling backups.
+    pub fn write_atomic(&self, path: &Path) -> Result<(), SaveError> {
+        self.write(path)
+    }
+
     /// Look up a flag value by name (case-insensitive).
     pub fn get_flag(&self, name: &str) -> Option<i16> {
         self.flags
@@ -895,8 +909,17 @@ pub fn read_script_save(path: &Path) -> Result<ScriptSave, SaveError> {
     parse_script_save(&bytes)
 }
 
-/// Write an `s_script.sav` file.
+/// Write an `s_script.sav` file with the default hardening policy.
 pub fn write_script_save(path: &Path, save: &ScriptSave) -> Result<(), SaveError> {
+    write_script_save_with_options(path, save, &super::hardening::WriteOptions::default())
+}
+
+/// Write an `s_script.sav` file with explicit hardening options.
+pub fn write_script_save_with_options(
+    path: &Path,
+    save: &ScriptSave,
+    options: &super::hardening::WriteOptions,
+) -> Result<(), SaveError> {
     let bytes = save.to_bytes()?;
-    super::write_file(path, &bytes)
+    super::write_file_with_options(path, &bytes, options)
 }
