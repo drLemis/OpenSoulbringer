@@ -2,6 +2,7 @@
 
 use crate::combat::CombatEvent;
 use crate::entity::EntityMessage;
+use crate::inventory::ItemEffectEvent;
 
 /// One recorded script execution failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,9 @@ pub enum SessionEvent {
     /// A combat event drained from `CombatState` (damage, death, attack,
     /// reward, or cooldown transition).
     Combat(CombatEvent),
+    /// An item-use effect event (timed slot tick, status, affliction, bomb,
+    /// spell, message, or key/door hook).
+    ItemEffect(ItemEffectEvent),
     /// A non-fatal simulation warning from an AI/combat bridge step.
     Warning(String),
 }

@@ -124,6 +124,12 @@ pub struct AiActor {
     /// Busy guard (`AI+0xb4`, `0x100046e0`). Nonzero rejects new controller
     /// commands; exact original criteria are open.
     pub busy_guard: bool,
+    /// Preserved first busy-guard field (`actor[0x114]` in `0x100046e0`):
+    /// when zero the guard returns 0 (not busy).
+    pub busy_guard_114: u32,
+    /// Preserved second busy-guard field (`actor[0x98]`): when
+    /// `busy_guard_114 != 0`, busy is `busy_guard_98 == 0`.
+    pub busy_guard_98: u32,
     /// Provoked flag used by `...IfProvoked` wrappers and combat integration.
     pub provoked: bool,
     /// Damaged flag for the `DAMAGED-` predicate; set by `notify_damaged`.
@@ -159,6 +165,8 @@ impl AiActor {
             can_be_hit: spawn.can_be_hit,
             locked: spawn.locked,
             busy_guard: false,
+            busy_guard_114: 0,
+            busy_guard_98: 0,
             provoked: false,
             damaged: false,
             walk_mode: spawn.walk_mode,

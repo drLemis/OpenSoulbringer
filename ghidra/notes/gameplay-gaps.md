@@ -832,3 +832,62 @@ Tests: all default `cargo test --lib --tests` passed and the relevant
 Remaining P6.4 work: full item-use effects, AI controller state machines,
 original pathfinding algorithm/graph search, attack action timing mapping,
 collision geometry, death animation tail, and cross-system tick order.
+
+---
+
+## 6. P6.4 wave 1 implementation status
+
+Status: wave 1 implemented and documented in
+`docs/notes/gameplay-fidelity-wave1.md` (no commit made; original game not
+launched).
+
+Implemented:
+
+- **`actions.dat` parser** (`src/inventory/actions.rs`): 26-token `START ... END`
+  records, maximum 1000, verified field/token/flag/weapon mapping, opaque
+  `raw_tokens` preservation, typed errors for malformed/truncated records.
+  Ignored real-data test parses the retail file: 368 records, 82 item-use
+  records, 182 weapon actions, IDs `0..=693`.
+- **Full item-use runtime** (`src/inventory/item_effects.rs` +
+  `src/session/**`): 100 timed slots with one-second deterministic ticks
+  (heal/mana fractional accumulation), 32-slot statuses (`ptn_haste`/
+  `ptn_strength` 1000 s), afflictions (poison damage ticks, sickness ticks,
+  cure, drunk), bombs (fuse/area damage + poison), scroll/wand spell events
+  and charges, status buffs, flute/scroll messages, key/door hooks, and
+  `talendrah` script hook. Integrated into `GameSession::use_item`, `tick`
+  (step 4b), `GameSnapshot::item_effects`, and `SessionEvent::ItemEffect`.
+  Per-handler amounts, bomb radii/fuse, and spell projectiles remain documented
+  approximations.
+- **Attack timing**: verified wrapper constants exported
+  (`1200/2500/2500 ms`, random jitter `1100 ms` => `[2500, 3600)` next-attack
+  range), `AttackTiming::wrapper`/cooldown-roll helpers,
+  `CombatState::issue_attack_with_wrapper_roll`, and
+  `ActionRecord::attack_timing`. Default window/cooldown kept at `1200/2500`
+  because per-action column mapping is still open.
+- **Death animation tail**: cinfo profile `+0x34` `special_death_flag` added to
+  `CombatWorld` and session adapter; `select_death_animation_code_with_flag`
+  returns code `4` without RNG; `subtract_hp` uses it.
+- **Collision masks/geometry** (`src/ai/collision.rs`): AABB broad phase,
+  box/circle narrow phase, confirmed filter masks (`0x800`, `0xb00`, `0x300`,
+  `0x41`/`0x80` pair, group/ID skip, `0x10` limiter), and callback dispatch
+  slots (`PrimaryContact198`/`PrimaryStub150`/`SecondaryStub19C`/`1A0`).
+- **AI controller/busy-guard fields**: Engage path margin/destination cell/
+  flags/path distance, Wander refill/limit/distance fields, Follow 750^2/1000^2
+  squared thresholds, exact `AI+0xb4` busy-guard formula and preserved
+  `0x114`/`0x98` fields.
+
+Tests/results:
+
+- Default `cargo test --lib --tests`: 605 passed, 0 failed, 56 ignored.
+- Ignored with `SOULBRINGER_GAME_DIR`: `ai_nav`, `dialogue_real_data`,
+  `inventory_real_data`, `inventory_wave1_real_data`, `save_original_data`,
+  `session_ai_combat`, `session_closure_p1_real_data`,
+  `session_closure_real_data`, `session_fidelity`, `session_real_data`:
+  24 passed, 0 failed (includes `save-1` byte-identical resave).
+
+Remaining P6.4 gaps: exact timed-effect handler math and terrain-plane side
+effects; exact bomb/spell world callbacks; per-action `actions.dat`/cinfo
+attack timing mapping; per-class collision narrow-phase and live/stub selection;
+death animation probability constants; full AI controller decision branches/
+sight/rectangle/filter wrappers; original pathfinding search and surface rules;
+loot generation/chance and remaining action columns; cross-system tick order.

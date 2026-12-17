@@ -511,6 +511,7 @@ impl GameSession {
         self.player_model = None;
         self.skill_points = 0;
         self.item_use_log.clear();
+        self.item_effects.clear();
         self.script_meta = Default::default();
         self.remembered_ep =
             (save.script.header.unknown != 0).then_some(save.script.header.unknown);

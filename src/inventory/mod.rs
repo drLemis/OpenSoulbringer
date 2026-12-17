@@ -16,16 +16,26 @@
 //! The public notes in `docs/notes/inventory-implementation.md` document the
 //! verified rules, documented simplifications, and the open engine gaps.
 
+pub mod actions;
 pub mod commands;
 pub mod equipment;
 pub mod error;
 pub mod gold;
 pub mod inventory;
 pub mod item;
+pub mod item_effects;
 pub mod item_use;
 pub mod obj;
 pub mod shop;
 
+pub use actions::{
+    ACTION_FLAG_TOKEN6, ACTION_FLAG_TOKEN7, ACTION_FLAG_TOKEN8, ACTION_FLAG_TOKEN9,
+    ACTION_FLAG_TOKEN10, ACTION_FLAG_TOKEN11, ACTION_FLAG_TOKEN12, ACTION_FLAG_TOKEN13,
+    ACTION_FLAG_TOKEN21, ACTION_FLAG_TOKEN22, ACTION_FLAG_TOKEN23, ACTION_FLAG_TOKEN24,
+    ACTION_ITEM_USE_LIMIT, ACTION_TOKEN_COUNT, ACTIONS_MAX_RECORDS, ACTIONS_RECORD_STRIDE,
+    ActionError, ActionRecord, ActionsFile, AttackActionTiming, WeaponClass, load_actions_file,
+    parse_actions_bytes, parse_actions_str,
+};
 pub use commands::{
     CommandHost, CommandOutcome, CommandProcessor, MemoryCharacter, MemoryHost,
     tokenize_command_line,
@@ -45,6 +55,13 @@ pub use inventory::{
 pub use item::{
     DURABILITY_DAMAGE_SCALE, ItemId, ItemInstance, ItemInstanceFlags, ItemPool, ItemPoolSnapshot,
     ItemSnapshot, is_item_examined, mark_definition_examined, scale_durability,
+};
+pub use item_effects::{
+    AfflictionEffect, AfflictionKind, BOMB_FUSE_MS, BOMB_RADIUS, BombEffect, BombKind,
+    DEFAULT_TIMED_DURATION_SECONDS, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot,
+    ItemEffectTick, ItemEffectTickAction, MAX_AFFLICTIONS, MAX_ITEM_MESSAGES,
+    MAX_RECENT_ITEM_EVENTS, MAX_STATUS_EFFECTS, MAX_TIMED_EFFECTS, STATUS_DURATION_SECONDS,
+    StatusEffect, TIMED_EFFECT_TICK_MS, TimedEffect, TimedEffectKind,
 };
 pub use item_use::{
     ITEM_USE_ACTION_COUNT, ITEM_USE_OBJECT_IDS, ItemUseOutcome, ItemUseSpec,

@@ -101,6 +101,18 @@ impl EngageTarget {
     }
 }
 
+/// Constants confirmed from the controller constructors and update paths.
+/// Engage/Wander path requests use a `100.0` grid margin; Engage's base
+/// arrival threshold is `70.0`. Wander refills at most 10 waypoints per path
+/// request. Follow thresholds are squared distances `750^2` (normal) and
+/// `1000^2` (long-range flag).
+pub const ENGAGE_PATH_MARGIN: f32 = 100.0;
+pub const ENGAGE_BASE_ARRIVAL: f32 = 70.0;
+pub const WANDER_PATH_MARGIN: f32 = 100.0;
+pub const WANDER_MAX_REFILL_WAYPOINTS: u32 = 10;
+pub const FOLLOW_RANGE_NORMAL: f32 = 750.0;
+pub const FOLLOW_RANGE_LONG: f32 = 1000.0;
+
 /// Engage/approach controller (`0xa0` bytes, constructor `0x10020890`).
 ///
 /// Approximated high-level behavior: approach the target until within
@@ -114,6 +126,16 @@ pub struct EngageController {
     pub radius: f32,
     /// Face target on arrival (`EngageAndFace`).
     pub face_on_arrival: bool,
+    /// Path search margin (`0x10020a40` passes `100.0`).
+    pub path_margin: f32,
+    /// Destination cell `+0x84/+0x86` (clamped to map bounds in original).
+    pub destination_cell: Option<(u16, u16)>,
+    /// Path-failed flag `+0x88` (also tracked in `movement.path_failed`).
+    pub path_failed_flag: bool,
+    /// Wait flag `+0x8c`.
+    pub wait_flag: bool,
+    /// Path distance/time value `+0x90/+0x94`.
+    pub path_distance: f32,
     pub movement: MovementState,
 }
 
@@ -158,6 +180,13 @@ pub struct WanderController {
     pub destination: Option<WorldPoint>,
     /// Remaining pause timer while waiting/blocked.
     pub wait_remaining: f32,
+    /// Path length threshold `+0x88` / total distance `+0x8c` from
+    /// `0x10021220` (`+0x8c > +0x78` clamps to `+0x78`).
+    pub path_length_threshold: f32,
+    pub path_distance: f32,
+    /// Maximum waypoints refilled per path request (`0x10021220` loops up to
+    /// 10 times).
+    pub max_refill_waypoints: u32,
     pub movement: MovementState,
 }
 
@@ -171,7 +200,24 @@ pub struct FollowController {
     pub target: ActorId,
     /// Desired stop distance in world units (`500.0` from `AI+0x144`).
     pub stop_distance: f32,
+    /// Original `+0x48` flag: false uses the `750^2` threshold, true uses
+    /// `1000^2` (`0x10023b00`).
+    pub long_range: bool,
+    /// Whether the follower is currently inside the activation radius
+    /// (`+0x48` is set to 1 and the path/approach controller is dropped).
+    pub within_range: bool,
     pub movement: MovementState,
+}
+
+impl FollowController {
+    /// Squared activation threshold (`750^2` or `1000^2`).
+    pub const fn activation_threshold_sq(&self) -> f32 {
+        if self.long_range {
+            FOLLOW_RANGE_LONG * FOLLOW_RANGE_LONG
+        } else {
+            FOLLOW_RANGE_NORMAL * FOLLOW_RANGE_NORMAL
+        }
+    }
 }
 
 /// Attack command variants (`AI+0x124`, `+0x128`, `+0x2d0`, `+0x2d4`,
@@ -336,10 +382,21 @@ impl Controller {
     }
 
     pub fn engage(target: EngageTarget, radius: f32, face_on_arrival: bool) -> Self {
+        let destination_cell = target.point().to_cell().map(|cell| {
+            (
+                cell.x.min(u16::MAX as u32) as u16,
+                cell.y.min(u16::MAX as u32) as u16,
+            )
+        });
         Self::new(ControllerKind::Engage(EngageController {
             target,
             radius,
             face_on_arrival,
+            path_margin: ENGAGE_PATH_MARGIN,
+            destination_cell,
+            path_failed_flag: false,
+            wait_flag: false,
+            path_distance: 0.0,
             movement: MovementState::new(),
         }))
     }
@@ -348,6 +405,8 @@ impl Controller {
         Self::new(ControllerKind::Follow(FollowController {
             target,
             stop_distance,
+            long_range: false,
+            within_range: false,
             movement: MovementState::new(),
         }))
     }

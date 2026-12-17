@@ -36,6 +36,7 @@
 //! behavior and full integration notes.
 
 pub mod actor;
+pub mod collision;
 pub mod controller;
 pub mod engine;
 pub mod error;
@@ -46,15 +47,23 @@ pub mod script;
 pub mod snapshot;
 
 pub use actor::{ActorAnimation, ActorId, ActorKind, ActorSpawn, AiActor, CharacterRef, WalkMode};
+pub use collision::{
+    BoundingExtents, COLLISION_FLAG_BLOCKER_80, COLLISION_FLAG_FACING_LIMITER,
+    COLLISION_FLAG_LOW_PAIR_MASK, COLLISION_FLAG_LOW_PAIR_VALUE, COLLISION_FLAG_OTHER_SKIP_300,
+    COLLISION_FLAG_OTHER_SKIP_800, COLLISION_FLAG_SELF_SKIP_MASK, CollisionContactCallback,
+    CollisionProxy, CollisionShape, collision_filters_allow, dispatch_collision,
+    has_facing_limiter,
+};
 pub use controller::{
     AttackController, AttackPhase, AttackStyle, Controller, ControllerKind, ControllerLabel,
-    EngageController, EngageTarget, FollowController, LookAtController, LookAtTarget,
-    MoveToController, MovementState, WanderController, WanderPhase,
+    ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, EngageController, EngageTarget, FOLLOW_RANGE_LONG,
+    FOLLOW_RANGE_NORMAL, FollowController, LookAtController, LookAtTarget, MoveToController,
+    MovementState, WANDER_MAX_REFILL_WAYPOINTS, WANDER_PATH_MARGIN, WanderController, WanderPhase,
 };
 pub use engine::{
     ACP_SUBSTEP_CONSTANT, ACP_SUBSTEP_RATE, AiClock, AiConfig, AiEngine, AiRng, AttackRequest,
     CombatRequestHook, DEFAULT_CONTEXT_0X24, DEFAULT_MAX_INNER_SUBSTEPS,
-    DEFAULT_MAX_OUTER_SUBSTEPS, SubstepPlan, plan_substeps,
+    DEFAULT_MAX_OUTER_SUBSTEPS, SubstepPlan, original_busy_guard, plan_substeps,
 };
 pub use error::AiError;
 pub use geometry::{

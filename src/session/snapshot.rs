@@ -8,8 +8,8 @@ use crate::combat::{CombatEvent, CombatSnapshot, RewardHook};
 use crate::dialogue::DialogueView;
 use crate::entity::{CharacterId, EntityStoreSnapshot, ObjectId, PlacementKey, WorldPosition};
 use crate::inventory::{
-    CharacterInventory, Equipment, InventorySnapshot, ItemId, ItemPoolSnapshot, ItemSnapshot,
-    ItemUseOutcome,
+    CharacterInventory, Equipment, InventorySnapshot, ItemEffectSnapshot, ItemId, ItemPoolSnapshot,
+    ItemSnapshot, ItemUseOutcome,
 };
 use crate::world::{PlayerStart, WorldSnapshot};
 
@@ -236,6 +236,9 @@ pub struct GameSnapshot {
     pub skill_points: u32,
     /// Recent item-use outcomes (transient).
     pub item_use_log: Vec<ItemUseOutcome>,
+    /// Timed effects, statuses, afflictions, bombs, and recent item events
+    /// (transient).
+    pub item_effects: ItemEffectSnapshot,
     pub tick: u64,
     pub rng_state: u64,
     pub last_random: u64,
@@ -288,6 +291,7 @@ impl GameSnapshot {
         copy.ai_combat.recent_combat_events.clear();
         copy.skill_points = 0;
         copy.item_use_log.clear();
+        copy.item_effects = ItemEffectSnapshot::default();
         copy.script_meta.profile_flags.clear();
         copy.script_meta.mcap_overrides.clear();
         for character in &mut copy.entities.characters {
@@ -399,6 +403,7 @@ pub(crate) fn build_game_snapshot(session: &GameSession) -> GameSnapshot {
         },
         skill_points: session.skill_points,
         item_use_log: session.item_use_log.clone(),
+        item_effects: session.item_effects.snapshot(),
         tick: session.tick,
         rng_state: session.rng.state(),
         last_random: session.last_random,

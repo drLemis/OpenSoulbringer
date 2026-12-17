@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 use super::actor::{ActorId, WalkMode};
 use super::controller::{
     AttackController, AttackPhase, AttackStyle, Controller, ControllerKind, EngageTarget,
-    LookAtController, LookAtTarget, MoveToController, MovementState, WanderController, WanderPhase,
+    LookAtController, LookAtTarget, MoveToController, MovementState, WANDER_MAX_REFILL_WAYPOINTS,
+    WanderController, WanderPhase,
 };
 use super::engine::AiEngine;
 use super::error::AiError;
@@ -662,6 +663,9 @@ fn make_wander(
         cycle: 0,
         destination: None,
         wait_remaining: 0.0,
+        path_length_threshold: 0.0,
+        path_distance: 0.0,
+        max_refill_waypoints: WANDER_MAX_REFILL_WAYPOINTS,
         movement: MovementState::new(),
     }))
 }

@@ -53,6 +53,12 @@ pub const DEFAULT_MAX_INNER_SUBSTEPS: u32 = 64;
 const WAYPOINT_EPSILON: f32 = 0.25;
 const ARRIVAL_EPSILON: f32 = 0.01;
 
+/// Exact `AI+0xb4` busy guard formula (`0x100046e0`):
+/// `if actor[0x114] == 0 { return 0 } else { return actor[0x98] == 0 }`.
+pub const fn original_busy_guard(field_114: u32, field_98: u32) -> bool {
+    if field_114 == 0 { false } else { field_98 == 0 }
+}
+
 /// Tunable AI parameters. Defaults match constants confirmed in
 /// `ghidra/notes/ai-combat.md` where known, and are marked approximations
 /// where the original value is open.
@@ -601,7 +607,25 @@ impl AiEngine {
     pub fn set_busy_guard(&mut self, actor_id: ActorId, busy: bool) -> Result<(), AiError> {
         let actor = self.actor_required_mut(actor_id)?;
         actor.busy_guard = busy;
+        actor.busy_guard_114 = u32::from(busy);
+        actor.busy_guard_98 = 0;
         Ok(())
+    }
+
+    /// Set the two preserved original busy-guard fields (`actor[0x114]` and
+    /// `actor[0x98]`) and derive [`AiActor::busy_guard`] with the exact
+    /// `0x100046e0` rule: `if 0x114 == 0 { 0 } else { 0x98 == 0 }`.
+    pub fn set_busy_guard_fields(
+        &mut self,
+        actor_id: ActorId,
+        field_114: u32,
+        field_98: u32,
+    ) -> Result<bool, AiError> {
+        let actor = self.actor_required_mut(actor_id)?;
+        actor.busy_guard_114 = field_114;
+        actor.busy_guard_98 = field_98;
+        actor.busy_guard = original_busy_guard(field_114, field_98);
+        Ok(actor.busy_guard)
     }
 
     /// Damage notification (`AI+0xa4` / `0x10006e50`): interrupts controllers,
@@ -814,6 +838,14 @@ fn update_engage(
         }
     }
     let radius = controller.radius.max(0.0);
+    controller.destination_cell = point.to_cell().map(|cell| {
+        (
+            cell.x.min(u16::MAX as u32) as u16,
+            cell.y.min(u16::MAX as u32) as u16,
+        )
+    });
+    controller.path_distance = actor.position.distance(point);
+    controller.path_failed_flag = controller.movement.path_failed;
     if actor.position.distance(point) <= radius + ARRIVAL_EPSILON {
         actor.velocity = WorldPoint::ZERO;
         if controller.face_on_arrival || live_target.is_some() {
@@ -1047,6 +1079,7 @@ fn update_follow(
     }
     let stop = controller.stop_distance.max(0.0);
     let distance = actor.position.distance(target_position);
+    controller.within_range = distance * distance <= controller.activation_threshold_sq();
     if distance > stop + ARRIVAL_EPSILON {
         let outcome = steer_toward(
             actor,

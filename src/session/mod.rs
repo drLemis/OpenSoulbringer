@@ -35,7 +35,10 @@ use crate::dialogue::{
 use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
-use crate::inventory::{CharacterInventory, ItemDatabase, ItemId, ItemPool, ItemUseOutcome, Shop};
+use crate::inventory::{
+    CharacterInventory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot,
+    ItemId, ItemPool, ItemUseOutcome, Shop,
+};
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
     Block, BlockKind, Expr, Script, Statement, parse_script_file, parse_script_named,
@@ -149,6 +152,9 @@ pub struct GameSession {
     skill_points: u32,
     /// Recent item-use outcomes (transient; not saved).
     item_use_log: Vec<ItemUseOutcome>,
+    /// Timed effects, statuses, afflictions, bombs, and item hooks (transient;
+    /// not saved).
+    item_effects: ItemEffectRuntime,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
     pending_rewards: Vec<RewardHook>,
@@ -257,6 +263,7 @@ impl GameSession {
             combat_rng,
             skill_points: 0,
             item_use_log: Vec::new(),
+            item_effects: ItemEffectRuntime::new(),
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
             pending_rewards: Vec::new(),
@@ -448,6 +455,7 @@ impl GameSession {
         let Some(outcome) = outcome else {
             return Ok(None);
         };
+        let mut acid_event = None;
         if outcome.applied {
             let spec = outcome.spec;
             if let Ok(entity) = self.entities.character_by_name_mut(character) {
@@ -463,6 +471,23 @@ impl GameSession {
                     entity.secondary[0] =
                         next.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
                 }
+                if spec.acid_damage > 0 && entity.is_alive() {
+                    let next = (i32::from(entity.hp) - i32::from(spec.acid_damage)).max(0) as i16;
+                    entity.set_hp(next);
+                    acid_event = Some(ItemEffectEvent::AcidDamage {
+                        owner: character.to_owned(),
+                        amount: i32::from(spec.acid_damage),
+                        hp_after: i32::from(next),
+                    });
+                }
+            }
+            let events = self.item_effects.apply_item_use(character, &spec);
+            if let Some(event) = acid_event {
+                self.item_effects.record(&event);
+                self.pending_events.push(SessionEvent::ItemEffect(event));
+            }
+            for event in events {
+                self.pending_events.push(SessionEvent::ItemEffect(event));
             }
         }
         if self.item_use_log.len() >= 64 {
@@ -476,6 +501,22 @@ impl GameSession {
     /// Recent item-use outcomes (transient; not part of save data).
     pub fn item_use_log(&self) -> &[ItemUseOutcome] {
         &self.item_use_log
+    }
+
+    /// Mutable runtime state for timed effects, statuses, afflictions, bombs,
+    /// and item-use hook events.
+    pub fn item_effects(&self) -> &ItemEffectRuntime {
+        &self.item_effects
+    }
+
+    /// Mutable access to the transient item-effect runtime.
+    pub fn item_effects_mut(&mut self) -> &mut ItemEffectRuntime {
+        &mut self.item_effects
+    }
+
+    /// Read-only snapshot of the item-effect runtime.
+    pub fn item_effect_snapshot(&self) -> ItemEffectSnapshot {
+        self.item_effects.snapshot()
     }
 
     /// Dialogue state.
@@ -974,6 +1015,8 @@ impl GameSession {
                 state: transition.state,
             });
         }
+        // 4b. Timed item effects, statuses, afflictions, and bombs.
+        self.tick_item_effects();
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();

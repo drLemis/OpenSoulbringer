@@ -24,6 +24,27 @@ pub const DEFAULT_ATTACK_WINDOW_MS: f64 = 1200.0;
 /// Post-window cooldown duration in milliseconds.
 pub const DEFAULT_ATTACK_COOLDOWN_MS: f64 = 2500.0;
 
+/// Outer attack/approach wrapper (`0x1007c54c`) attack-distance threshold:
+/// the wrapper field `+0x10 = 1200.0f`. When an inner controller exists and
+/// the actor is within this distance the current attack completes.
+pub const ATTACK_WRAPPER_ATTACK_DISTANCE: f32 = 1200.0;
+/// Outer attack/approach wrapper engage threshold: field `+0x14 = 2500.0f`.
+/// With no inner controller and distance above this value an Engage
+/// controller is created.
+pub const ATTACK_WRAPPER_ENGAGE_DISTANCE: f32 = 2500.0;
+/// Shared timer constant (`+0x18 = 2500.0f`) used for the post-attack delay.
+pub const ATTACK_WRAPPER_COOLDOWN_MS: f64 = 2500.0;
+/// Active attack window constant (`+0x10 = 1200.0f` as milliseconds in the
+/// attack helper object); per-action mapping remains open.
+pub const ATTACK_WRAPPER_WINDOW_MS: f64 = 1200.0;
+/// Random cooldown jitter range: `FUN_1005c5f0(1100.0)` returns `[0, 1100)`.
+pub const ATTACK_WRAPPER_COOLDOWN_JITTER_MS: f64 = 1100.0;
+/// Minimum next-attack delay (`2500 + 0`).
+pub const ATTACK_WRAPPER_COOLDOWN_MIN_MS: f64 = ATTACK_WRAPPER_COOLDOWN_MS;
+/// Maximum next-attack delay (`2500 + 1100`, exclusive upper endpoint).
+pub const ATTACK_WRAPPER_COOLDOWN_MAX_MS: f64 =
+    ATTACK_WRAPPER_COOLDOWN_MS + ATTACK_WRAPPER_COOLDOWN_JITTER_MS;
+
 /// Attack script commands handled by the combat module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AttackCommand {
@@ -88,6 +109,39 @@ impl AttackCommand {
 pub struct AttackTiming {
     pub window_ms: f64,
     pub cooldown_ms: f64,
+}
+
+impl AttackTiming {
+    /// Verified attack-wrapper defaults (`1200 ms` window, `2500 ms` base
+    /// cooldown, plus optional `[0, 1100) ms` jitter through
+    /// [`AttackTiming::with_wrapper_cooldown_roll`]).
+    pub const fn wrapper() -> Self {
+        Self {
+            window_ms: ATTACK_WRAPPER_WINDOW_MS,
+            cooldown_ms: ATTACK_WRAPPER_COOLDOWN_MS,
+        }
+    }
+
+    /// Next-attack delay range `[2500, 3600)` ms from the verified wrapper
+    /// constants.
+    pub const fn wrapper_cooldown_range_ms() -> (f64, f64) {
+        (
+            ATTACK_WRAPPER_COOLDOWN_MIN_MS,
+            ATTACK_WRAPPER_COOLDOWN_MAX_MS,
+        )
+    }
+
+    /// Apply a deterministic random roll in `[0, 1]` to the wrapper cooldown
+    /// (`FUN_1005c5f0(1100.0) + 2500.0`).
+    pub fn with_wrapper_cooldown_roll(mut self, roll: f64) -> Self {
+        let clamped = if roll.is_finite() {
+            roll.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.cooldown_ms = ATTACK_WRAPPER_COOLDOWN_MS + clamped * ATTACK_WRAPPER_COOLDOWN_JITTER_MS;
+        self
+    }
 }
 
 impl Default for AttackTiming {
@@ -347,6 +401,11 @@ pub trait CombatWorld {
     fn death_animation_style(&self, _id: CombatantId) -> i32 {
         0
     }
+    /// `FUN_00689b20`: cinfo profile `+0x34` special death flag. When
+    /// nonzero, `0x0045ff3c` returns death code `4` without consuming RNG.
+    fn special_death_flag(&self, _id: CombatantId) -> bool {
+        false
+    }
     fn player_respawn_on_zero(&self) -> bool {
         false
     }
@@ -480,6 +539,26 @@ impl CombatState {
                 actor,
                 command,
                 timing: AttackTiming::default(),
+            },
+        )
+    }
+
+    /// Issue an attack using the verified wrapper cooldown jitter
+    /// (`2500 + roll * 1100` ms) with a deterministic caller roll in
+    /// `[0, 1]`.
+    pub fn issue_attack_with_wrapper_roll(
+        &mut self,
+        world: &mut dyn CombatWorld,
+        actor: CombatantId,
+        command: AttackCommand,
+        cooldown_roll: f64,
+    ) -> Result<AttackIssueOutcome, CombatError> {
+        self.issue_attack_request(
+            world,
+            AttackRequest {
+                actor,
+                command,
+                timing: wrapper_attack_timing(cooldown_roll),
             },
         )
     }
@@ -762,7 +841,8 @@ impl CombatState {
         }
 
         let style = world.death_animation_style(target);
-        let death_code = select_death_animation_code(relation, style, rng)?;
+        let special = world.special_death_flag(target);
+        let death_code = select_death_animation_code_with_flag(relation, style, special, rng)?;
         if let Some(code) = death_code {
             world.notify_death_animation(target, code);
             self.events
@@ -1282,6 +1362,30 @@ fn parse_amount(command: &str, value: &str) -> Result<i32, CombatError> {
             }
         }
     }
+}
+
+/// Select the death/hurt animation code including the cinfo `+0x34` special
+/// death flag checked by `FUN_00689b20`.
+///
+/// When `special_death_flag` is true, `0x0045ff3c` returns code `4` without
+/// calling `_rand()`; otherwise this delegates to
+/// [`select_death_animation_code`].
+pub fn select_death_animation_code_with_flag(
+    relation: i32,
+    style: i32,
+    special_death_flag: bool,
+    rng: &mut dyn CombatRng,
+) -> Result<Option<u8>, CombatError> {
+    if special_death_flag {
+        return Ok(Some(4));
+    }
+    select_death_animation_code(relation, style, rng)
+}
+
+/// Issue an attack whose cooldown uses the verified wrapper random-jitter
+/// formula with a caller-supplied deterministic roll in `[0, 1]`.
+pub fn wrapper_attack_timing(roll: f64) -> AttackTiming {
+    AttackTiming::wrapper().with_wrapper_cooldown_roll(roll)
 }
 
 /// Select the death/hurt animation code passed to AI `vtable+0xa8`, matching

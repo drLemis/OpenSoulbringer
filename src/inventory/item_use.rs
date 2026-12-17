@@ -281,6 +281,7 @@ pub fn item_use_spec(action_id: u8) -> Option<ItemUseSpec> {
         28 => {
             spec.timed_status_effects = 2;
             spec.timed_strength = 0.5;
+            spec.poison_strength = Some(10.0);
             spec.consume_units = 1;
         }
         29 => {

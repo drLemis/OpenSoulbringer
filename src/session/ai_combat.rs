@@ -21,6 +21,9 @@ use crate::dialogue::{Profile, ProfileRegistry};
 use crate::entity::{
     Character, CharacterId, EP_LEVEL_UP_POINTS, WalkMode as EntityWalkMode, WorldPosition,
 };
+use crate::inventory::{
+    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, ItemEffectEvent, ItemEffectTickAction,
+};
 use crate::world::WorldMap;
 
 use super::events::{SessionEvent, TimerAtoms};
@@ -262,6 +265,14 @@ impl CombatWorld for SessionCombatWorld<'_> {
             .map_or(-1, |profile| profile.relation)
     }
 
+    fn special_death_flag(&self, id: u32) -> bool {
+        let Some(character) = self.entities.find_character(CharacterId(id)) else {
+            return false;
+        };
+        self.profile_for_character(character)
+            .is_some_and(|profile| profile.special_death_flag != 0)
+    }
+
     fn in_combat(&self, id: u32) -> bool {
         self.actor_id(id)
             .and_then(|actor_id| self.ai.actor(actor_id))
@@ -401,7 +412,115 @@ impl GameSession {
         self.ai_attack_log.clear();
         self.pending_rewards.clear();
         self.combat_event_log.clear();
+        self.item_effects.clear();
         Ok(())
+    }
+
+    /// Apply one tick of timed item effects, statuses, afflictions, and bombs.
+    pub(crate) fn tick_item_effects(&mut self) {
+        let tick = self.item_effects.tick(TimerAtoms::TICK_MILLIS);
+        for event in &tick.events {
+            self.pending_events
+                .push(SessionEvent::ItemEffect(event.clone()));
+        }
+        let mut extra_events: Vec<ItemEffectEvent> = Vec::new();
+        for action in tick.actions {
+            match action {
+                ItemEffectTickAction::Heal { owner, amount } => {
+                    if let Ok(character) = self.entities.character_by_name_mut(&owner) {
+                        if character.is_alive() && amount > 0 {
+                            let max_hp = i32::from(character.max_hp).max(0);
+                            let next = (i32::from(character.hp) + amount).clamp(0, max_hp) as i16;
+                            character.set_hp(next);
+                        }
+                    }
+                }
+                ItemEffectTickAction::Mana { owner, amount } => {
+                    if let Ok(character) = self.entities.character_by_name_mut(&owner) {
+                        if character.is_alive() {
+                            let next = i32::from(character.secondary[0]) + amount;
+                            character.secondary[0] =
+                                next.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                        }
+                    }
+                }
+                ItemEffectTickAction::Damage { owner, amount } => {
+                    if let Ok(character) = self.entities.character_by_name_mut(&owner) {
+                        if character.is_alive() && amount > 0 {
+                            let next = (i32::from(character.hp) - amount).max(0) as i16;
+                            character.set_hp(next);
+                        }
+                    }
+                }
+                ItemEffectTickAction::BombDetonated {
+                    owner,
+                    kind,
+                    radius,
+                    damage,
+                } => {
+                    let owner_position = self
+                        .entities
+                        .find_character_by_name(&owner)
+                        .map(|character| character.position);
+                    let Some(origin) = owner_position else {
+                        continue;
+                    };
+                    let ox = f32::from(origin.x);
+                    let oy = f32::from(origin.y);
+                    let candidates: Vec<(String, i16, u16, u16, bool)> = self
+                        .entities
+                        .characters()
+                        .map(|character| {
+                            (
+                                character.script_id.clone(),
+                                character.hp,
+                                character.position.x,
+                                character.position.y,
+                                character.is_alive(),
+                            )
+                        })
+                        .collect();
+                    for (target_name, hp, x, y, alive) in candidates {
+                        if !alive || target_name.eq_ignore_ascii_case(&owner) {
+                            continue;
+                        }
+                        let dx = f32::from(x) - ox;
+                        let dy = f32::from(y) - oy;
+                        if dx * dx + dy * dy > radius * radius {
+                            continue;
+                        }
+                        let applied = i32::from(hp).min(damage.max(0));
+                        let next_hp = (i32::from(hp) - damage.max(0)).max(0) as i16;
+                        if let Ok(character) = self.entities.character_by_name_mut(&target_name) {
+                            character.set_hp(next_hp);
+                        }
+                        if kind == BombKind::Poison {
+                            let poison_duration =
+                                (DEFAULT_TIMED_DURATION_SECONDS as f64 * 1000.0) as u64;
+                            if let Some(event) = self.item_effects.apply_affliction(
+                                &target_name,
+                                AfflictionKind::Poison,
+                                10.0,
+                                poison_duration,
+                            ) {
+                                extra_events.push(event);
+                            }
+                        }
+                        let event = ItemEffectEvent::BombDamage {
+                            owner: owner.clone(),
+                            target: target_name,
+                            amount: applied,
+                            hp_after: i32::from(next_hp),
+                        };
+                        extra_events.push(event);
+                    }
+                }
+            }
+        }
+        for event in extra_events {
+            self.item_effects.record(&event);
+            self.pending_events.push(SessionEvent::ItemEffect(event));
+        }
     }
 
     /// Synchronize AI actors with the entity store lifecycle and entity state.
