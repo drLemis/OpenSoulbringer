@@ -1,0 +1,8 @@
+[package]
+name = "opensoulbringer"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room reimplementation of the Soulbringer game engine"
+publish = false
+
+[dependencies]

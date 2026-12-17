@@ -1,0 +1,8 @@
+/target
+/local/
+/captures/
+/screenshots/
+/game/
+/references/
+/tmp/
+*.log
