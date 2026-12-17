@@ -1,0 +1,219 @@
+# QoL Implementation (Phase 6 P6.7 — Display/Present and Audio Batch)
+
+Status: P6.7 first batch (part 1: display/present, frame pacing, language,
+window persistence, and audio wiring) implemented. Defaults remain original
+behavior and every QoL option is off by default. The original game was not
+launched and no original installation file was modified.
+
+Scope note: this batch covers `src/app/**`, `src/renderer/windowed.rs`, additive
+renderer re-exports, `tests/app*.rs`, `tests/replay*.rs`, and
+`tests/config*.rs`. `src/config/**` and `src/launcher/**` are unchanged;
+their existing schema, validation, and `--parity` guard are consumed by the
+engine. Other P6.7b hooks (input rebinding layer, dialogue log/contrast UI,
+inventory view sorting/filtering/tooltips, quicksave/quickload, save hardening
+controls) remain open and are listed at the end.
+
+## Wired options
+
+| Config key | Default | Engine behavior | Parity impact |
+|---|---|---|---|
+| `render.backend` | `auto` | `AppContext` resolves to `RenderConfig.backend`; windowed and replay paths try D3D12 then Vulkan (or require the explicit backend). | None (non-parity-affecting). |
+| `render.output` | `windowed` | `windowed` opens the window loop; `headless` / `--headless` runs the deterministic headless play loop with no window or GPU. | Low (non-parity-affecting). |
+| `render.width` / `render.height` | `640` / `480` | Offscreen `Renderer` output size for windowed and replay paths (replay keeps its default 640x480 capture frame; `--width`/`--height` override replay capture size). | Low for `render.width`/`render.height`, guarded by `--parity`. |
+| `display.mode` | `windowed` | `windowed` creates a normal resizable window; `borderless` and `fullscreen` use borderless fullscreen (`Fullscreen::Borderless(None)`), never exclusive fullscreen. | Low (non-parity-affecting). |
+| `display.width` / `display.height` | `640` / `480` | Initial client size for a windowed window (logical pixels). Not used for borderless/fullscreen, where the desktop monitor size applies. | Low (non-parity-affecting). |
+| `display.keep_aspect` | `false` | Present pass fits the offscreen aspect ratio into the window surface and centers it with black bars (letterbox/pillarbox). | Low, blocked by `--parity` when on. |
+| `display.integer_scale` | `false` | Present pass uses the largest whole-number scale that fits the surface (at least 1x; falls back to aspect-fit when the surface is smaller than the source) and centers the result. Implies aspect preservation. | Low, blocked by `--parity` when on. |
+| `display.sharp_bilinear` | `false` | Present pass selects the sharp-bilinear fragment shader variant; default keeps the original linear full-surface blit. | Low, blocked by `--parity` when on. |
+| `display.vsync` | `true` | `true` selects `PresentMode::Fifo`; `false` selects `PresentMode::AutoNoVsync`. | Medium, blocked by `--parity` when non-default. |
+| `display.frame_limit` | `0` | `0` uses `ControlFlow::Poll` (uncapped/original pacing). `1..=1000` throttles redraws with `ControlFlow::WaitUntil(now + 1s / limit)` using nanosecond intervals. Simulation still advances only on the fixed 100 ms tick accumulator. | High, blocked by `--parity` when non-zero. |
+| `display.window_persist` | `false` | Restores a validated window position/size from the sidecar beside the active config and saves it on normal exit (windowed mode only, and only when the sidecar is not inside the game root). | Low (non-parity-affecting; frames unchanged). |
+| `audio.master` | `1.0` | Configured into `AudioEngine<NullSoundBackend>` at startup. | None (non-parity-affecting). |
+| `audio.music` / `audio.sfx` / `audio.voice` | `0.75` / `1.0` / `0.75` | Configured into the engine's four volume buses at startup (values sanitized to `0.0..=1.0`). | None (non-parity-affecting). |
+| `audio.mute_on_focus_loss` | `false` | When on, window focus loss sets master gain to `0.0` (zeroing effective SFX/music/voice gain) and focus gain restores the configured master. Repeated identical focus states emit no duplicate volume events. | None (non-parity-affecting). |
+| `save.dir` | `""` | Already wired by P5.1: non-empty override drives `configured_slot_paths` / `configured_save_dat_path` and save-on-exit; replay `--save-on-exit` writes directly. | Low (non-parity-affecting). |
+| `language.current` | `auto` | `auto` follows `<data>/lang.dat` for dialogue dictionary, UI localizer, and voice language. Explicit languages select `data/lang/<language>` `.uni` files for the session dialogue dictionary and window/replay localizer, and the audio voice directory, without writing `lang.dat`. | Medium, blocked by `--parity` when non-auto. |
+| `qol.number_choices` | `false` | Windowed dialogue overlay prefixes choice rows with `N. `; replay/headless always passes `false`. | Low, blocked by `--parity` when on. |
+| `[qol]` input/dialogue/inventory keys | off/original | Parsed, validated, persisted, and `--parity` guarded; engine hooks remain P6.7b (see below). | Per registry; parity-affecting where listed. |
+
+## Renderer present pass
+
+`src/renderer/windowed.rs` now owns pure, unit-tested present geometry and
+shader-parameter helpers plus the presenter wiring:
+
+- `PresentOptions { keep_aspect, integer_scale, sharp_bilinear }` with
+  `Default` = all `false` and `is_default()`.
+- `present_rect(source_w, source_h, surface_w, surface_h, options) -> PresentRect`
+  computes the centered destination rectangle in surface pixels. Default
+  options return the full surface, preserving the historical linear stretch.
+  `keep_aspect` computes an aspect-fit rectangle; `integer_scale` computes
+  `floor(min(surface/source))` and centers the whole multiple (falling back to
+  aspect-fit if the surface is smaller than the source).
+- `present_uv(uv, source_size, dest_size, options)` mirrors the sharp-bilinear
+  fragment remap. At 1:1 scale it is identity; at integer scales it snaps
+  output samples to source texel centers; at non-integer scales it blends
+  linearly only near texel boundaries.
+- `WindowPresenter::new_with_options(surface, renderer, width, height, vsync, options)`
+  creates a dedicated present bind group layout (source texture, linear
+  sampler, 16-byte source/destination size uniform), a linear blit pipeline
+  (`fs_linear`), and a sharp-bilinear blit pipeline (`fs_sharp_bilinear`).
+  `present()` writes the source/destination uniform, sets the render-pass
+  viewport and scissor to `present_rect`, clears the full surface black (so
+  letterbox bars are black), chooses the pipeline from `sharp_bilinear`, and
+  presents.
+- Default behavior is byte-for-byte the same linear full-surface stretch as
+  the previous `WindowPresenter`.
+
+### Offscreen frame boundary
+
+In windowed play, the `Renderer` target stays at the configured
+`render.width x render.height` (default 640x480). Window resizes reconfigure
+only the swap-chain surface and presenter; they do not resize the offscreen
+target. Present-pass options (`keep_aspect`, `integer_scale`,
+`sharp_bilinear`) affect only the window-surface blit. `Renderer::end_frame`
+output, replay frames, checkpoints, snapshots, and save bytes never read the
+display present options. Replay/headless capture creates no `WindowPresenter`.
+
+Cursor-to-canvas hit testing uses `cursor_to_canvas`, which maps window client
+coordinates through the same `present_rect` content rectangle and clamps into
+the fixed 640x480 UI canvas, so letterboxed/scaled windows keep UI hit testing
+aligned with the presented content.
+
+## Window position persistence
+
+`src/app/window_state.rs` implements a small JSON sidecar beside the active
+config file:
+
+- Path: `<config file name>.window.json` in the same directory as the active
+  config (for example `%APPDATA%\OpenSoulbringer\config.toml.window.json` or
+  `<config>.toml.window.json` beside an explicit config).
+- Contents: physical outer window `x`, `y`, and inner client `width`, `height`.
+- Only active when `[display] window_persist = true` and
+  `[display] mode = "windowed"`. Borderless/fullscreen modes ignore restore
+  and do not write the sidecar.
+- Restore validates the saved rectangle against `event_loop.available_monitors()`:
+  invalid sizes (`0` or `> 8192`) are rejected; stale positions that do not
+  overlap any monitor by at least 64x32 physical pixels (or the window size if
+  smaller) are ignored; valid placements are clamped fully inside the selected
+  monitor.
+- Load ignores missing, unreadable, corrupt, or stale files and falls back to
+  the configured window size.
+- Save uses atomic temp-file + rename (`config::write_atomic_bytes`) on normal
+  exit.
+- If the resolved sidecar path falls inside the normalized game root, the
+  sidecar is never read or written, keeping original install directories
+  read-only. Original game files are never touched.
+
+## Frame pacing and determinism
+
+- Simulation remains on the fixed 100 ms tick accumulator with the 250 ms
+  clamp and at most 10 ticks per update; presentation frame rate and present
+  options never alter tick order or replay snapshots.
+- VSync defaults to `true` (`PresentMode::Fifo`); `display.vsync = false`
+  selects `AutoNoVsync`.
+- `display.frame_limit = 0` returns `None` from `frame_limit_interval` and uses
+  `ControlFlow::Poll` (uncapped/original). Positive limits use `WaitUntil` with
+  a nanosecond interval (`1_000_000_000 / limit`), avoiding millisecond
+  truncation drift.
+- Replay/headless paths do not use window pacing, VSync, present options, or
+  window persistence.
+
+## Audio wiring
+
+- `AudioRuntime::new` loads `flags.dat` (`SFX`/`MUSIC` gates) when present,
+  sets the four bus volumes from `resolved.to_audio_volumes()` (sanitized),
+  sets the deterministic seed, loads `wavs.dat` when present, attaches
+  `AudioAssets` for the game root, and selects the voice language (`auto`
+  loads `lang.dat`; explicit `[language] current` sets the voice directory).
+- `configure_session_audio(session, resolved, data_dir)` (windowed path only)
+  applies the same `[audio]` volumes and explicit voice language to the
+  session-owned `AudioEngine<NullSoundBackend>`, so script audio commands
+  routed by `GameSession` use the configured mix. Replay/headless session
+  audio stays at deterministic defaults so replay snapshots and save/reload
+  digest checks are unaffected by audio settings.
+- `AudioEngine<NullSoundBackend>` remains the only backend. `NullSoundBackend`
+  records backend calls (`VolumesSet`, `SfxStart`/`SfxStop`/`SfxFade`,
+  `MusicStart`/`MusicStop`/`MusicFade`, `VoiceStart`/`VoiceStop`) and engine
+  events (`AudioEvent`) without opening or writing to any audio device.
+- Windowed focus handling calls `AudioRuntime::set_window_focus(focused)`.
+  With `audio.mute_on_focus_loss` on, focus loss sets master to `0.0`, which
+  makes effective SFX/music/voice volumes zero and records a `VolumesSet`
+  backend event plus a `VolumesChanged` engine event; focus gain restores the
+  configured master. The same muted/restored volumes are mirrored to the
+  session audio engine. With the option off, focus events are no-ops.
+- The windowed tick routes newly shown dialogue voice lines to
+  `AudioEngine::say` / `start_voice_part` on the session audio engine with the
+  deterministic part duration. Script SFX/music commands are already routed
+  through the session audio engine; ambient `wsfx.dat` scheduling, cutscene
+  playback, and a real sound backend remain P6.5/P6.7b.
+
+## Parity safety
+
+- Every present/display/audio option defaults to original behavior;
+  `PresentOptions::default().is_default()` is true and `--parity` continues to
+  reject active parity-affecting keys by name (`display.keep_aspect`,
+  `display.integer_scale`, `display.sharp_bilinear`, `display.vsync`,
+  `display.frame_limit`, etc.) before session/data load or GPU init.
+- Headless replay ignores display present/frame-limit options by construction:
+  `tests/replay_cli.rs` runs a replay with all present options, window
+  persist, VSync off, and a frame limit enabled and asserts checkpoint JSON
+  and PNG frames are byte-identical to the default run. The same test asserts
+  `--parity` rejects each active present option.
+- Window persistence writes only the user-side sidecar, never replay output,
+  snapshots, or save bytes.
+
+## Tests
+
+- `src/renderer/windowed.rs` unit tests: default full-surface stretch;
+  aspect-fit letterbox/pillarbox; integer scaling (1x/2x/4x, small-surface
+  fallback); zero-dimension safety; sharp-bilinear UV identity at 1:1, texel
+  center snapping at integer scale, and boundary-only blending at 1.5x; one
+  ignored offscreen GPU present-pass test (`--ignored`) verifying actual
+  blit destination pixels/bars for integer scale and letterbox on a headless
+  texture target.
+- `tests/app_settings.rs` (8 tests): resolved config -> `AppContext`, render
+  config, present options, frame-limit interval, audio runtime/session volumes,
+  and save-dir override; focus-loss mute/restore and Null backend event
+  recording (plus no-op when disabled); cursor mapping under letterbox/integer
+  scale; language selector/session/voice language without writing `lang.dat`;
+  window sidecar path/game-root guard, placement
+  validation/clamping/stale/corrupt handling and atomic round-trip.
+- `tests/replay_cli.rs`: present QoL options leave replay checkpoint JSON and
+  frames byte-identical and active present options fail `--parity`.
+- `tests/app_window.rs` ignored smoke tests: existing windowed auto-quit save;
+  windowed present options + window persistence sidecar save; borderless
+  auto-quit.
+
+## Test results
+
+Environment: Windows, MSVC, rustc 1.100.0, `wgpu` 31.0.1 D3D12 default.
+
+| Command | Result |
+|---|---|
+| `cargo test --lib windowed::tests -- --test-threads=1` | 7 passed, 1 ignored |
+| `cargo test --lib offscreen_present_blit -- --ignored --test-threads=1` | 1 passed (offscreen GPU blit bars/content pixels) |
+| `cargo test --test app_settings --test app_cli --test replay_cli -- --test-threads=1` | 8 + 2 + 5 passed; 0 failed |
+| `cargo test --test config --test config_root -- --test-threads=1` | 16 + 7 passed, 1 ignored original-data test |
+| `cargo test --test app_window -- --ignored --test-threads=1` | 3 passed (windowed auto-quit, present options + persistence sidecar, borderless auto-quit); no window left running |
+| `cargo test -- --test-threads=1` (full default suite) | all enabled tests and doctest passed, 0 failed; original-data GPU tests remain ignored |
+| `cargo build --features launcher --bin opensoulbringer --bin opensoulbringer-launcher` | succeeded |
+| `rustfmt --edition 2024` on touched Rust files | clean |
+
+## Remaining hooks for P6.7b
+
+- Input layer: key/mouse rebinding UI and persistence consumption, mouse
+  sensitivity, invert Y, pointer capture/release (`qol.key_rebinding`,
+  `mouse_sensitivity`, `invert_y`, `pointer_capture`).
+- Dialogue/UI QoL: in-memory dialogue history overlay, subtitle contrast
+  treatment (`qol.dialogue_log`, `qol.subtitle_contrast`); numbered choices
+  only exist in the windowed overlay and are not in replay.
+- Inventory view QoL: view-only sorting/filtering and verified-field item
+  comparison tooltips (`qol.inventory_sort`, `inventory_filter`,
+  `item_tooltips`).
+- Save QoL: quicksave/quickload dedicated slot (`save.quicksave`) and engine
+  consumption of `[save] atomic`/`backups` hardening options (coordinate with
+  P6.6).
+- Audio/cutscene: real sound backend, script SFX/music command routing, ambient
+  `wsfx.dat` scheduling, cutscene decode/present/sync/skip (P6.5).
+- Input rebinding and gamepad/camera options remain out of first-batch engine
+  scope.

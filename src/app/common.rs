@@ -3,15 +3,19 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::audio::{
-    AudioAssets, AudioEngine, AudioEngineConfig, FlagsFile, NullSoundBackend, WavTable, load_flags,
+    AudioAssets, AudioEngine, AudioEngineConfig, AudioVolumes, FlagsFile, NullSoundBackend,
+    WavTable, load_flags,
 };
 use crate::config::root::find_child_ci;
 use crate::config::{
-    CliOverrides, Config, ConfigEnv, ResolveRequest, ResolvedConfig, normalize_root,
+    CliOverrides, Config, ConfigEnv, DisplaySection, LanguageSetting, ResolveRequest,
+    ResolvedConfig, normalize_root,
 };
-use crate::renderer::{Color, Renderer, RgbaFrame};
+use crate::dialogue::load_uni_dictionary;
+use crate::renderer::{Color, PresentOptions, PresentRect, Renderer, RgbaFrame, present_rect};
 use crate::save::{
     SaveDat, configured_save_dat_path, configured_slot_paths, resolve_data_dir, save_folder,
 };
@@ -120,8 +124,20 @@ impl AppContext {
 
     /// Effective seed (`0` when no `--seed` was supplied).
     pub fn create_session(&self, seed: u64) -> AppResult<GameSession> {
-        GameSession::new(SessionConfig::new(&self.game_root).with_seed(seed))
-            .map_err(|error| AppError::runtime(format!("session startup failed: {error}")))
+        let mut session = GameSession::new(SessionConfig::new(&self.game_root).with_seed(seed))
+            .map_err(|error| AppError::runtime(format!("session startup failed: {error}")))?;
+        let language = self.resolved.effective.language.current;
+        if let Some((language_name, prefix)) = language_selector(&self.data_dir, language) {
+            if language != LanguageSetting::Auto || !language_name.eq_ignore_ascii_case("english") {
+                session.dialogue_mut().set_language(language_name.clone());
+                if let Some(dictionary) =
+                    load_language_dictionary(&self.data_dir, &language_name, &prefix)
+                {
+                    session.dialogue_mut().set_dictionary(dictionary);
+                }
+            }
+        }
+        Ok(session)
     }
 
     /// Load a save target given as a slot number, a save folder name
@@ -314,6 +330,103 @@ pub fn load_save_target(
     )))
 }
 
+/// Resolve the active language directory name and `.uni` key prefix.
+///
+/// `LanguageSetting::Auto` follows `data/lang.dat` (case-insensitive lookup).
+/// Explicit settings map to `data/lang/<language>` with the first letter as the
+/// key prefix (`e`, `d`, `f`, `g`, `i`, `s`), without writing `lang.dat`.
+pub fn language_selector(data_dir: &Path, language: LanguageSetting) -> Option<(String, String)> {
+    if language == LanguageSetting::Auto {
+        let lang_dat = find_child_ci(data_dir, "lang.dat")?;
+        let selector = crate::data::lang::load_lang_dat(&lang_dat).ok()?;
+        return Some((selector.language, selector.prefix));
+    }
+    let name = language.as_str().to_owned();
+    let prefix = name.chars().next()?.to_string();
+    Some((name, prefix))
+}
+
+fn load_language_dictionary(
+    data_dir: &Path,
+    language: &str,
+    prefix: &str,
+) -> Option<crate::dialogue::TextDictionary> {
+    let lang_dir = data_dir.join("lang").join(language);
+    let lower_prefix = prefix.to_ascii_lowercase();
+    let path = find_child_ci(&lang_dir, &format!("{prefix}_stage1.uni"))
+        .or_else(|| find_child_ci(&lang_dir, "Stage1.uni"))
+        .or_else(|| find_child_ci(&lang_dir, "stage1.uni"))
+        .or_else(|| {
+            let entries = std::fs::read_dir(&lang_dir).ok()?;
+            entries.flatten().find_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                (name.starts_with(&lower_prefix)
+                    && name.contains("stage1")
+                    && name.ends_with(".uni"))
+                .then(|| entry.path())
+            })
+        })?;
+    load_uni_dictionary(&path, prefix).ok()
+}
+
+/// Apply resolved `[audio]` volumes and explicit voice language to the
+/// session's own `AudioEngine<NullSoundBackend>`. Used by the windowed loop so
+/// script audio commands and dialogue voice run with the configured mix.
+/// Replay/headless runs keep the session audio runtime at its deterministic
+/// defaults so replay snapshots and save/reload digests stay independent of
+/// audio settings.
+pub fn configure_session_audio(
+    session: &mut GameSession,
+    resolved: &ResolvedConfig,
+    data_dir: &Path,
+) {
+    let language = resolved.effective.language.current;
+    if language != LanguageSetting::Auto {
+        if let Some((language_name, _)) = language_selector(data_dir, language) {
+            session.audio_mut().set_voice_language(language_name);
+        }
+    }
+    session.audio_mut().set_volumes(resolved.to_audio_volumes());
+}
+
+/// Load UI assets and override the localizer with the configured language's
+/// `.uni` files when available. Missing language files keep the default
+/// English localizer so the placeholder UI still renders.
+pub fn load_ui_assets_for_language(
+    renderer: &mut Renderer,
+    data_dir: &Path,
+    language: LanguageSetting,
+) -> Result<TextUiAssets, String> {
+    let mut assets = load_ui_assets(renderer, data_dir)?;
+    let Some((language_name, prefix)) = language_selector(data_dir, language) else {
+        return Ok(assets);
+    };
+    if language_name.eq_ignore_ascii_case("english") {
+        return Ok(assets);
+    }
+    let lang_dir = data_dir.join("lang").join(&language_name);
+    if !lang_dir.is_dir() {
+        return Ok(assets);
+    }
+    let mut localizer = crate::text::Localizer::new();
+    let mut loaded = 0usize;
+    for name in [
+        format!("{prefix}_panel.uni"),
+        format!("{prefix}_stage1.uni"),
+        "stage1.uni".to_owned(),
+    ] {
+        if let Some(path) = find_child_ci(&lang_dir, &name) {
+            if let Ok(added) = localizer.load_optional_uni(&path) {
+                loaded += added;
+            }
+        }
+    }
+    if loaded > 0 {
+        assets.localizer = localizer;
+    }
+    Ok(assets)
+}
+
 /// Load UI assets (fonts, glyph pages, localization, menu/HUD pages) when the
 /// required files exist. Returns the reason when assets are unavailable.
 pub fn load_ui_assets(renderer: &mut Renderer, data_dir: &Path) -> Result<TextUiAssets, String> {
@@ -442,13 +555,62 @@ pub fn render_session_frame(
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
 }
 
+/// Map resolved display present-pass QoL settings to renderer presenter
+/// options. The default config maps to all-off (original linear stretch).
+pub fn present_options_from_display(display: &DisplaySection) -> PresentOptions {
+    PresentOptions {
+        keep_aspect: display.keep_aspect,
+        integer_scale: display.integer_scale,
+        sharp_bilinear: display.sharp_bilinear,
+    }
+}
+
+/// Present frame-limit interval. `0` returns `None` for uncapped/original
+/// pacing; positive values convert FPS to nanoseconds without truncating to
+/// whole milliseconds.
+pub fn frame_limit_interval(frame_limit: u32) -> Option<Duration> {
+    (frame_limit > 0).then(|| Duration::from_nanos(1_000_000_000 / u64::from(frame_limit)))
+}
+
+/// Map a window client position into the fixed 640x480 UI canvas, accounting
+/// for the present-pass destination rectangle (letterbox/integer-scale bars).
+pub fn cursor_to_canvas(
+    cursor: (f64, f64),
+    source_size: (u32, u32),
+    surface_size: (u32, u32),
+    options: PresentOptions,
+) -> (f32, f32) {
+    let rect: PresentRect = present_rect(
+        source_size.0,
+        source_size.1,
+        surface_size.0,
+        surface_size.1,
+        options,
+    );
+    if rect.width == 0 || rect.height == 0 {
+        return (0.0, 0.0);
+    }
+    let rel_x = (cursor.0 - f64::from(rect.x)) / f64::from(rect.width);
+    let rel_y = (cursor.1 - f64::from(rect.y)) / f64::from(rect.height);
+    let x = (rel_x * f64::from(crate::renderer::UI_CANVAS_WIDTH)).clamp(0.0, 640.0) as f32;
+    let y = (rel_y * f64::from(crate::renderer::UI_CANVAS_HEIGHT)).clamp(0.0, 480.0) as f32;
+    (x, y)
+}
+
 /// Headless audio runtime wired to the session for windowed play. `NullSoundBackend`
-/// records events and never opens an audio device.
+/// records backend calls (`SfxStart`, `MusicStart`, `VoiceStart`, `VolumesSet`,
+/// stop/fade variants) and never opens an audio device.
 pub struct AudioRuntime {
     /// Audio engine with volumes and asset resolver configured.
     pub engine: AudioEngine<NullSoundBackend>,
     /// Last voice line/part started through the dialogue route.
     last_voice: Option<(String, usize)>,
+    /// Configured gains from `[audio]` (before focus-loss mute).
+    base_volumes: AudioVolumes,
+    /// Whether focus-loss mute is enabled by `[audio] mute_on_focus_loss`.
+    focus_mute_enabled: bool,
+    /// True while the app has muted master volume due to focus loss.
+    focus_muted: bool,
 }
 
 impl AudioRuntime {
@@ -461,8 +623,9 @@ impl AudioRuntime {
             .as_deref()
             .and_then(|path| load_flags(path).ok())
             .unwrap_or_else(|| FlagsFile::parse_str(""));
+        let volumes = resolved.to_audio_volumes();
         let mut config = AudioEngineConfig::from_flags(&flags);
-        config.volumes = resolved.to_audio_volumes();
+        config.volumes = volumes;
         config.seed = seed;
         let language = resolved.effective.language.current;
         if language != crate::config::LanguageSetting::Auto {
@@ -486,18 +649,59 @@ impl AudioRuntime {
         Self {
             engine,
             last_voice: None,
+            base_volumes: volumes,
+            focus_mute_enabled: resolved.effective.audio.mute_on_focus_loss,
+            focus_muted: false,
+        }
+    }
+
+    /// Configured audio gains from `[audio]` before any focus-loss mute.
+    pub fn base_volumes(&self) -> AudioVolumes {
+        self.base_volumes
+    }
+
+    /// True while focus-loss mute has zeroed the master bus.
+    pub fn is_focus_muted(&self) -> bool {
+        self.focus_muted
+    }
+
+    /// True when `[audio] mute_on_focus_loss` is enabled.
+    pub fn focus_mute_enabled(&self) -> bool {
+        self.focus_mute_enabled
+    }
+
+    /// Apply window focus changes for `[audio] mute_on_focus_loss`.
+    ///
+    /// With the option off this is a no-op. With it on, focus loss sets master
+    /// volume to `0.0` (recording a `VolumesSet` backend event) and focus gain
+    /// restores the configured master gain. Repeated identical focus states
+    /// do not emit duplicate volume events.
+    pub fn set_window_focus(&mut self, focused: bool) {
+        if !self.focus_mute_enabled {
+            return;
+        }
+        let should_mute = !focused;
+        if self.focus_muted == should_mute {
+            return;
+        }
+        self.focus_muted = should_mute;
+        if should_mute {
+            self.engine.set_master_volume(0.0);
+        } else {
+            self.engine.set_master_volume(self.base_volumes.master);
         }
     }
 
     /// Advance audio by one simulation tick (100 ms) and route a newly shown
-    /// dialogue line to the voice stream. Playback failures are ignored.
-    pub fn advance_tick(&mut self, session: &GameSession) {
+    /// dialogue line to the session audio engine's voice stream. Playback
+    /// failures are ignored.
+    pub fn advance_tick(&mut self, session: &mut GameSession) {
         self.route_dialogue(session);
         self.engine.advance(100);
         let _ = self.engine.take_events();
     }
 
-    fn route_dialogue(&mut self, session: &GameSession) {
+    fn route_dialogue(&mut self, session: &mut GameSession) {
         let view = session.dialogue_view();
         let Some(line) = view.current_line else {
             self.last_voice = None;
@@ -511,12 +715,11 @@ impl AudioRuntime {
             return;
         }
         let duration_ms = line.part_duration_ticks.saturating_mul(100);
+        let engine = session.audio_mut();
         if line.part_index == 0 {
-            let _ = self.engine.say(&line.id, Some(duration_ms.max(1)));
+            let _ = engine.say(&line.id, Some(duration_ms.max(1)));
         } else {
-            let _ =
-                self.engine
-                    .start_voice_part(&line.id, line.voice_part, Some(duration_ms.max(1)));
+            let _ = engine.start_voice_part(&line.id, line.voice_part, Some(duration_ms.max(1)));
         }
         self.last_voice = Some(key);
     }

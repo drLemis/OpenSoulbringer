@@ -560,3 +560,46 @@ Default suite coverage added by `tests/app_cli.rs`:
 8. **P6.8:** checkpoint manifest, capture recipes, parity runner over headless
    replay + `frame_diff.py --threshold 2 --tolerance 2`, bug log, and the
    full manual/automated parity campaign.
+
+## P6.7a follow-up: display/present, frame pacing, language, and audio wiring
+
+Status: implemented in the first P6.7 batch; see `docs/notes/qol-implementation.md`
+for the option-to-behavior table, parity notes, and remaining P6.7b hooks.
+
+- **Present pass:** `WindowPresenter` now supports `PresentOptions`
+  (`keep_aspect`, `integer_scale`, `sharp_bilinear`) through pure
+  `present_rect` / `present_uv` helpers and linear/sharp-bilinear WGSL blit
+  pipelines. Default options keep the exact historical full-surface linear
+  stretch. Window resizing reconfigures only the swap-chain surface; the
+  offscreen `Renderer` target stays at the configured `render.width`/height
+  (default 640x480), so present options never change offscreen/replay frames.
+  The windowed loop passes resolved display options and maps pointer
+  coordinates through the same content rectangle.
+- **Frame pacing:** `display.vsync` selects FIFO or `AutoNoVsync`;
+  `display.frame_limit` maps `0` to uncapped `Poll` and positive FPS to a
+  nanosecond `WaitUntil` interval. The fixed 100 ms simulation accumulator is
+  unchanged, and replay/headless frames ignore display pacing options.
+- **Window persistence:** `[display] window_persist` restores/saves a validated
+  `WindowPlacement` sidecar `<config>.window.json` beside the active user
+  config (monitor bounds checked and clamped; windowed mode only; skipped when
+  the sidecar would be inside the game root). Original install files are not
+  written.
+- **Language and save dir:** `[language] current` now selects the session
+  dialogue dictionary, window/replay UI localizer (`<lang>/<prefix>_panel.uni`,
+  `<prefix>_stage1.uni`), and audio voice language; `auto` follows
+  `data/lang.dat` without writing it. `[save] dir` continues to route save
+  slots and `save.dat` through the configured override.
+- **Audio:** `AudioRuntime` applies all four resolved volumes to
+  `AudioEngine<NullSoundBackend>`, records `VolumesSet`/engine events, and
+  handles `audio.mute_on_focus_loss` via `set_window_focus` (zero master on
+  focus loss, restore configured master on focus gain, no device opened).
+  The windowed loop also applies the resolved volumes/language to the
+  session-owned audio engine (`configure_session_audio`) and routes dialogue
+  voice lines there; script audio commands use that engine. Replay/headless
+  session audio stays at deterministic defaults. A real backend, ambient
+  `wsfx.dat` scheduling, and cutscene playback remain P6.5/P6.7b.
+
+Earlier statements in this note that display present options, window
+persistence, language selection, or audio volume/focus wiring were unwired
+are superseded by this follow-up. Input rebinding, dialogue log/contrast, and
+inventory view QoL hooks remain open for P6.7b.

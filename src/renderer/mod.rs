@@ -69,7 +69,10 @@ pub use types::{
     AlphaTest, BlendFactor, BlendState, Color, CompareFunction, DrawState, FilterMode, Quad, Rect,
     TextureId, TriangleBatch, UvRect, Vertex, WorldDraw,
 };
-pub use windowed::{WindowFrame, WindowPresenter, WindowedOptions, run_windowed};
+pub use windowed::{
+    PresentOptions, PresentRect, WindowFrame, WindowPresenter, WindowedOptions, present_rect,
+    present_uv, run_windowed,
+};
 
 use std::sync::Arc;
 

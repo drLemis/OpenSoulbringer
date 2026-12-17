@@ -15,6 +15,7 @@ pub mod common;
 pub mod replay;
 pub mod replay_input;
 pub mod window;
+pub mod window_state;
 
 pub use cli::usage;
 /// Run the engine command-line entry point and return the process exit code.

@@ -242,6 +242,114 @@ fn replay_synthetic_deterministic_checkpoints_frames_and_save_reload() {
 }
 
 #[test]
+fn present_pass_qol_options_do_not_change_headless_replay_output() {
+    let fixture = synthetic_fixture();
+    let inputs = write_inputs(
+        &fixture,
+        "inputs_qol.txt",
+        "tick 0 post_message iPing\nwait 2\n",
+    );
+    let default_dir = fixture.path("default_present");
+    let qol_dir = fixture.path("qol_present");
+
+    let default_output = run_replay(
+        &fixture,
+        &[
+            "--map",
+            "demo",
+            "--seed",
+            "9",
+            "--ticks",
+            "3",
+            "--checkpoint-ticks",
+            "0,3",
+            "--frames-dir",
+            default_dir.to_str().unwrap(),
+            "--inputs",
+            inputs.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(
+        default_output.status.success(),
+        "default replay failed: {}",
+        stderr(&default_output)
+    );
+
+    let qol_output = run_replay(
+        &fixture,
+        &[
+            "--map",
+            "demo",
+            "--seed",
+            "9",
+            "--ticks",
+            "3",
+            "--checkpoint-ticks",
+            "0,3",
+            "--frames-dir",
+            qol_dir.to_str().unwrap(),
+            "--inputs",
+            inputs.to_str().unwrap(),
+            "--set",
+            "display.keep_aspect=true",
+            "--set",
+            "display.integer_scale=true",
+            "--set",
+            "display.sharp_bilinear=true",
+            "--set",
+            "display.window_persist=true",
+            "--set",
+            "display.vsync=false",
+            "--set",
+            "display.frame_limit=30",
+            "--quiet",
+        ],
+    );
+    assert!(
+        qol_output.status.success(),
+        "present-option replay failed: {}",
+        stderr(&qol_output)
+    );
+
+    for tick in [0u64, 3] {
+        let default_checkpoint = default_dir.join(format!("checkpoint_{tick}.json"));
+        let qol_checkpoint = qol_dir.join(format!("checkpoint_{tick}.json"));
+        assert_eq!(
+            fs::read(&default_checkpoint).expect("read default checkpoint"),
+            fs::read(&qol_checkpoint).expect("read qol checkpoint"),
+            "checkpoint tick {tick} must ignore present-pass QoL options"
+        );
+        let default_frame = default_dir.join(format!("frame_{tick}.png"));
+        let qol_frame = qol_dir.join(format!("frame_{tick}.png"));
+        assert_eq!(png_dimensions(&default_frame), (640, 480));
+        assert_eq!(png_dimensions(&qol_frame), (640, 480));
+        assert_eq!(
+            fs::read(&default_frame).expect("read default frame"),
+            fs::read(&qol_frame).expect("read qol frame"),
+            "frame tick {tick} must ignore present-pass QoL options"
+        );
+    }
+
+    // The parity guard still rejects active present-pass options even though
+    // headless replay would ignore them.
+    for key in [
+        "display.keep_aspect=true",
+        "display.integer_scale=true",
+        "display.sharp_bilinear=true",
+    ] {
+        let output = run_replay(
+            &fixture,
+            &["--map", "demo", "--ticks", "1", "--parity", "--set", key],
+        );
+        assert!(!output.status.success(), "{key} must fail --parity");
+        let err = stderr(&output);
+        assert!(err.contains("--parity rejected"), "stderr: {err}");
+        assert!(err.contains(key), "stderr: {err}");
+    }
+}
+
+#[test]
 fn replay_move_input_changes_player_position_and_respects_collision() {
     let fixture = synthetic_fixture();
     let dir = fixture.path("move_case");

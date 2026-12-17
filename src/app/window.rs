@@ -6,18 +6,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-use crate::config::CliOverrides;
+use crate::config::{CliOverrides, DisplayMode};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
 use crate::renderer::{
-    Color, MAX_DIMENSION, Rect, RenderConfig, Renderer, RendererError, WindowPresenter,
+    Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError,
+    WindowPresenter,
 };
 use crate::session::GameSession;
 use crate::text::{
@@ -30,8 +31,13 @@ use crate::world::{
 
 use super::cli::PlayArgs;
 use super::common::{
-    AppContext, AppError, AppResult, AudioRuntime, dialogue_view_from_session,
-    draw_session_overlays, load_ui_assets,
+    AppContext, AppError, AppResult, AudioRuntime, configure_session_audio, cursor_to_canvas,
+    dialogue_view_from_session, draw_session_overlays, frame_limit_interval,
+    load_ui_assets_for_language, present_options_from_display,
+};
+use super::window_state::{
+    MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
+    window_state_path,
 };
 
 const TICK_MS: u64 = 100;
@@ -56,10 +62,11 @@ pub fn run(args: &PlayArgs) -> AppResult<()> {
     };
     let ctx = AppContext::from_cli(cli)?;
     let seed = args.seed.unwrap_or(0);
-    let session = ctx.create_session(seed)?;
+    let mut session = ctx.create_session(seed)?;
     if ctx.resolved.effective.render.output == crate::config::OutputSetting::Headless {
         return run_headless_play(args, &ctx, session);
     }
+    configure_session_audio(&mut session, &ctx.resolved, &ctx.data_dir);
     let audio = AudioRuntime::new(&ctx.game_root, &ctx.resolved, seed);
     let window_width = args
         .width
@@ -176,6 +183,9 @@ struct GameWindowApp {
     render_config: RenderConfig,
     window_width: u32,
     window_height: u32,
+    present_options: PresentOptions,
+    persist_window: bool,
+    window_state_path: PathBuf,
     window: Option<Arc<Window>>,
     instance: Option<wgpu::Instance>,
     renderer: Option<Renderer>,
@@ -188,11 +198,10 @@ struct GameWindowApp {
     saved_on_exit: bool,
     exit_requested: bool,
     outcome: Option<AppResult<()>>,
-    base_master_volume: f32,
-    focus_mute: bool,
 }
 
 impl GameWindowApp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         args: &PlayArgs,
         ctx: AppContext,
@@ -203,8 +212,12 @@ impl GameWindowApp {
         window_height: u32,
     ) -> Self {
         let number_choices = ctx.resolved.effective.qol.number_choices;
-        let focus_mute = ctx.resolved.effective.audio.mute_on_focus_loss;
-        let base_master_volume = ctx.resolved.effective.audio.master;
+        let present_options = present_options_from_display(&ctx.resolved.effective.display);
+        let config_path = ctx.resolved.config_path.path.clone();
+        let state_path = window_state_path(&config_path);
+        let persist_window = ctx.resolved.effective.display.window_persist
+            && ctx.resolved.effective.display.mode == DisplayMode::Windowed
+            && sidecar_allowed(&config_path, &ctx.game_root);
         Self {
             args: args.clone(),
             ctx,
@@ -222,6 +235,9 @@ impl GameWindowApp {
             render_config,
             window_width,
             window_height,
+            present_options,
+            persist_window,
+            window_state_path: state_path,
             window: None,
             instance: None,
             renderer: None,
@@ -234,25 +250,43 @@ impl GameWindowApp {
             saved_on_exit: false,
             exit_requested: false,
             outcome: None,
-            base_master_volume,
-            focus_mute,
         }
     }
 
     fn create_windowed_renderer(&mut self, event_loop: &ActiveEventLoop) -> AppResult<()> {
-        let attributes = Window::default_attributes()
-            .with_title(format!("OpenSoulbringer {}", crate::VERSION))
-            .with_inner_size(LogicalSize::new(
-                f64::from(self.window_width),
-                f64::from(self.window_height),
-            ))
-            .with_resizable(true);
-        let attributes = match self.ctx.resolved.effective.display.mode {
-            crate::config::DisplayMode::Borderless | crate::config::DisplayMode::Fullscreen => {
-                attributes.with_fullscreen(Some(Fullscreen::Borderless(None)))
-            }
-            crate::config::DisplayMode::Windowed => attributes,
+        let monitors: Vec<MonitorRect> = event_loop
+            .available_monitors()
+            .map(|monitor| {
+                let position = monitor.position();
+                let size = monitor.size();
+                MonitorRect::new(position.x, position.y, size.width, size.height)
+            })
+            .collect();
+        let restore = if self.persist_window {
+            load_window_placement(&self.window_state_path, &monitors)
+        } else {
+            None
         };
+        let mut attributes = Window::default_attributes()
+            .with_title(format!("OpenSoulbringer {}", crate::VERSION))
+            .with_resizable(true);
+        match self.ctx.resolved.effective.display.mode {
+            DisplayMode::Borderless | DisplayMode::Fullscreen => {
+                attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+            DisplayMode::Windowed => {
+                if let Some(placement) = restore {
+                    attributes = attributes
+                        .with_inner_size(PhysicalSize::new(placement.width, placement.height))
+                        .with_position(PhysicalPosition::new(placement.x, placement.y));
+                } else {
+                    attributes = attributes.with_inner_size(LogicalSize::new(
+                        f64::from(self.window_width),
+                        f64::from(self.window_height),
+                    ));
+                }
+            }
+        }
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| AppError::runtime(format!("failed to create window: {error}")))?;
@@ -307,8 +341,6 @@ impl GameWindowApp {
                 }
             };
             let mut render_config = self.render_config.clone();
-            render_config.width = width;
-            render_config.height = height;
             render_config.output = crate::renderer::OutputMode::Windowed;
             let renderer = Renderer::from_parts(
                 render_config,
@@ -329,16 +361,21 @@ impl GameWindowApp {
             )));
         };
         let mut renderer = renderer;
-        let presenter = WindowPresenter::new_with_vsync(
+        let presenter = WindowPresenter::new_with_options(
             surface,
             &renderer,
             width,
             height,
             self.ctx.resolved.effective.display.vsync,
+            self.present_options,
         )
         .map_err(|error| AppError::runtime(format!("window presenter failed: {error}")))?;
 
-        match load_ui_assets(&mut renderer, &self.ctx.data_dir) {
+        match load_ui_assets_for_language(
+            &mut renderer,
+            &self.ctx.data_dir,
+            self.ctx.resolved.effective.language.current,
+        ) {
             Ok(assets) => self.ui = Some(assets),
             Err(reason) => {
                 eprintln!("warning: UI assets unavailable, drawing placeholder UI: {reason}");
@@ -688,7 +725,7 @@ impl GameWindowApp {
             self.session
                 .move_player(step_x.round() as i32, step_y.round() as i32);
         }
-        self.audio.advance_tick(&self.session);
+        self.audio.advance_tick(&mut self.session);
         self.session.tick();
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
         if !self.session.dialogue().menu_active() {
@@ -830,13 +867,11 @@ impl ApplicationHandler for GameWindowApp {
                 }
                 let width = size.width.clamp(1, MAX_DIMENSION);
                 let height = size.height.clamp(1, MAX_DIMENSION);
-                let Some(renderer) = self.renderer.as_mut() else {
+                let Some(renderer) = self.renderer.as_ref() else {
                     return;
                 };
-                if let Err(error) = renderer.resize(width, height) {
-                    self.fail(error, event_loop);
-                    return;
-                }
+                // The offscreen frame stays at the configured render size; QoL
+                // present options and resizes affect only the surface blit.
                 if let Some(presenter) = self.presenter.as_mut() {
                     presenter.resize(renderer, width, height);
                 }
@@ -845,26 +880,34 @@ impl ApplicationHandler for GameWindowApp {
                 }
             }
             WindowEvent::Focused(focused) => {
-                if self.focus_mute {
-                    if focused {
-                        self.audio.engine.set_master_volume(self.base_master_volume);
-                    } else {
-                        self.audio.engine.set_master_volume(0.0);
+                self.audio.set_window_focus(focused);
+                if self.audio.focus_mute_enabled() {
+                    let wanted = self.audio.engine.volumes();
+                    if self.session.audio().volumes() != wanted {
+                        self.session.audio_mut().set_volumes(wanted);
                     }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let (width, height) = self
+                let window_size = self
+                    .window
+                    .as_ref()
+                    .map(|window| {
+                        let size = window.inner_size();
+                        (size.width.max(1), size.height.max(1))
+                    })
+                    .unwrap_or((640, 480));
+                let source_size = self
                     .renderer
                     .as_ref()
                     .map(Renderer::output_size)
                     .unwrap_or((640, 480));
-                let width = width.max(1) as f32;
-                let height = height.max(1) as f32;
                 let position: PhysicalPosition<f64> = position;
-                self.cursor_canvas = (
-                    position.x as f32 / width * 640.0,
-                    position.y as f32 / height * 480.0,
+                self.cursor_canvas = cursor_to_canvas(
+                    (position.x, position.y),
+                    source_size,
+                    window_size,
+                    self.present_options,
                 );
                 self.update_cursor_hover();
             }
@@ -925,8 +968,7 @@ impl ApplicationHandler for GameWindowApp {
             window.request_redraw();
         }
         let frame_limit = self.ctx.resolved.effective.display.frame_limit;
-        if frame_limit > 0 {
-            let frame_time = Duration::from_millis(u64::from(1000 / frame_limit.max(1)));
+        if let Some(frame_time) = frame_limit_interval(frame_limit) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(now + frame_time));
         } else {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -934,6 +976,29 @@ impl ApplicationHandler for GameWindowApp {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.persist_window {
+            if let Some(window) = self.window.as_ref() {
+                let size = window.inner_size();
+                if let Ok(position) = window.outer_position() {
+                    let placement = WindowPlacement {
+                        x: position.x,
+                        y: position.y,
+                        width: size.width.clamp(1, MAX_DIMENSION),
+                        height: size.height.clamp(1, MAX_DIMENSION),
+                    };
+                    if placement.has_valid_size() {
+                        if let Err(error) =
+                            save_window_placement(&self.window_state_path, placement)
+                        {
+                            eprintln!(
+                                "warning: cannot save window placement {}: {error}",
+                                self.window_state_path.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
         if let Some(renderer) = self.renderer.as_mut() {
             if let Some(assets) = self.ui.take() {
                 assets.release(renderer);
