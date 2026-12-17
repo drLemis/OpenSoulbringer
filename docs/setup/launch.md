@@ -4,6 +4,20 @@ Verified: 2026-12-17.
 
 The original game now runs and reaches the main menu with DDrawCompat. This page records the applied changes, the launch recipe, and the rollback steps.
 
+## Future runs: windowed and soundless
+
+All future runs of the original game must use a window and disable sound. Do not reuse the borderless recipe below for agent-driven runs.
+
+The candidate settings are in `docs/setup/windowed-soundless.md`:
+
+- Set `[Video] Windowed=1` in `%APPDATA%\GOG\SoulBringer\Config.ini`.
+- Set `SFX=0` and `MUSIC=0` in `flags.dat`.
+- Keep `[Misc] SkipIntro=1` so the Bink intro does not open its own audio path.
+- Use an OS-level mute if strict silence is required.
+- Measure the game window style and client size before claiming that a run is windowed.
+
+That windowed recipe comes from static research. The exact `Device` selection that bypasses the full-monitor DDrawCompat presentation window is not yet verified on this machine. The launch below was captured before this rule existed and used borderless fullscreen with sound enabled.
+
 ## Working state
 
 - Game root: `E:\SteamLibrary\steamapps\common\Soulbringer`
