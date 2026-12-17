@@ -26,3 +26,15 @@ Exit codes:
 - `2`: input, decode, or output error.
 
 Run the tests with `python tools/test_frame_diff.py`.
+
+## Renderer reference scene
+
+`tools/render_reference.py` draws the CPU reference for the fixed scene in `examples/render_scene.rs`. It uses Pillow rectangle fills and straight-alpha blending only.
+
+```powershell
+cargo run --example render_scene -- captures/renderer/gpu_scene.png
+python tools/render_reference.py captures/renderer/cpu_reference.png
+python tools/frame_diff.py captures/renderer/cpu_reference.png captures/renderer/gpu_scene.png --threshold 2 --tolerance 2
+```
+
+See `docs/notes/renderer-validation.md` for the Phase 3.3 validation evidence and limits.
