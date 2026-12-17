@@ -4,7 +4,7 @@ Clean-room Rust reimplementation of the Soulbringer (2000, Gremlin Interactive) 
 
 ## Status
 
-Phase 0 is in progress: environment setup, reference gathering, and project scaffold. Game systems arrive in later phases. See the GitHub issue tracker for the full plan.
+Phase 0 is complete: environment setup, original-game launch verification, reference gathering, and project scaffold. Phase 1 (data formats) is in progress. Game systems arrive in later phases. See the GitHub issue tracker for the full plan.
 
 ## Quick start
 
@@ -12,9 +12,16 @@ Phase 0 is in progress: environment setup, reference gathering, and project scaf
 cargo build
 cargo test
 cargo run -- --help
+cargo run -- inspect --help
 ```
 
-The binary currently supports only `--help` and `--version`. Game launch options arrive in Phase 5.
+The binary currently supports `--help`, `--version`, and the `inspect` format-validation command. Game launch options arrive in Phase 5.
+
+Inspect one format from the configured game root:
+
+```powershell
+cargo run -- inspect --format script --data-root $env:SOULBRINGER_GAME_DIR
+```
 
 ## Data policy
 

@@ -8,6 +8,7 @@ pub mod combat;
 pub mod data;
 pub mod dialogue;
 pub mod entity;
+mod inspect;
 pub mod inventory;
 pub mod renderer;
 pub mod save;
@@ -20,7 +21,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Return the command-line usage text.
 pub fn usage() -> String {
     format!(
-        "OpenSoulbringer {VERSION}\n\nUsage:\n  opensoulbringer --help\n  opensoulbringer --version\n\nGame launch options arrive in Phase 5.\n"
+        "OpenSoulbringer {VERSION}\n\nUsage:\n  opensoulbringer --help\n  opensoulbringer --version\n  opensoulbringer inspect [OPTIONS]\n\nGame launch options arrive in Phase 5.\n"
     )
 }
 
@@ -34,6 +35,10 @@ where
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
         .collect();
+
+    if args.first().map(String::as_str) == Some("inspect") {
+        return inspect::run(&args[1..]);
+    }
 
     match args.as_slice() {
         [] => {
