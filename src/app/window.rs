@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::config::{CliOverrides, DisplayMode};
+use crate::inventory::ItemCategory;
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
@@ -22,8 +23,8 @@ use crate::renderer::{
 };
 use crate::session::GameSession;
 use crate::text::{
-    FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets, UI_LAYOUT,
-    draw_main_menu_screen, draw_role_text,
+    DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
+    UI_LAYOUT, draw_dialogue_log_screen, draw_main_menu_screen, draw_role_text,
 };
 use crate::world::{
     WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot_view,
@@ -32,8 +33,15 @@ use crate::world::{
 use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, configure_session_audio, cursor_to_canvas,
-    dialogue_view_from_session, draw_session_overlays, frame_limit_interval,
-    load_ui_assets_for_language, present_options_from_display,
+    dialogue_render_options_from_qol, dialogue_view_from_session,
+    draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
+    present_options_from_display,
+};
+use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
+use super::inventory_view::{
+    INVENTORY_VIEW_ROWS, InventoryViewOptions, build_inventory_view, inventory_filter_label,
+    inventory_panel_rect, inventory_row_label, inventory_row_rect, inventory_tooltip_rect,
+    item_tooltip_for_character,
 };
 use super::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
@@ -180,6 +188,21 @@ struct GameWindowApp {
     number_choices: bool,
     held_keys: HashSet<KeyCode>,
     cursor_canvas: (f32, f32),
+    bindings: BindingMap,
+    mouse: MouseSettings,
+    pointer_capture: PointerCaptureState,
+    focused: bool,
+    right_button_down: bool,
+    camera_pan: (f32, f32),
+    dialogue_render_options: DialogueRenderOptions,
+    dialogue_log_enabled: bool,
+    dialogue_log_open: bool,
+    inventory_open: bool,
+    inventory_options: InventoryViewOptions,
+    inventory_filter_enabled: bool,
+    inventory_filter_category: Option<ItemCategory>,
+    inventory_tooltips: bool,
+    quicksave_enabled: bool,
     render_config: RenderConfig,
     window_width: u32,
     window_height: u32,
@@ -211,7 +234,20 @@ impl GameWindowApp {
         window_width: u32,
         window_height: u32,
     ) -> Self {
-        let number_choices = ctx.resolved.effective.qol.number_choices;
+        let qol = &ctx.resolved.effective.qol;
+        let number_choices = qol.number_choices;
+        let (bindings, binding_warnings) = BindingMap::from_qol(qol);
+        for warning in binding_warnings {
+            eprintln!("warning: {warning}");
+        }
+        let mouse = MouseSettings::from_qol(qol);
+        let pointer_capture = PointerCaptureState::new(qol.pointer_capture);
+        let dialogue_render_options = dialogue_render_options_from_qol(qol);
+        let dialogue_log_enabled = qol.dialogue_log;
+        let inventory_options = InventoryViewOptions::from_qol(qol);
+        let inventory_filter_enabled = qol.inventory_filter;
+        let inventory_tooltips = qol.item_tooltips;
+        let quicksave_enabled = ctx.resolved.effective.save.quicksave;
         let present_options = present_options_from_display(&ctx.resolved.effective.display);
         let config_path = ctx.resolved.config_path.path.clone();
         let state_path = window_state_path(&config_path);
@@ -232,6 +268,21 @@ impl GameWindowApp {
             number_choices,
             held_keys: HashSet::new(),
             cursor_canvas: (0.0, 0.0),
+            bindings,
+            mouse,
+            pointer_capture,
+            focused: false,
+            right_button_down: false,
+            camera_pan: (0.0, 0.0),
+            dialogue_render_options,
+            dialogue_log_enabled,
+            dialogue_log_open: false,
+            inventory_open: false,
+            inventory_options,
+            inventory_filter_enabled,
+            inventory_filter_category: None,
+            inventory_tooltips,
+            quicksave_enabled,
             render_config,
             window_width,
             window_height,
@@ -454,6 +505,11 @@ impl GameWindowApp {
         self.pause_yes = false;
         self.hovered_dialogue_row = None;
         self.held_keys.clear();
+        self.inventory_open = false;
+        self.dialogue_log_open = false;
+        self.camera_pan = (0.0, 0.0);
+        self.right_button_down = false;
+        self.refresh_pointer_capture();
         self.accumulated = Duration::ZERO;
         self.last_update = Instant::now();
         self.game_ticks_elapsed = 0;
@@ -539,6 +595,83 @@ impl GameWindowApp {
         event_loop.exit();
     }
 
+    fn refresh_pointer_capture(&mut self) {
+        let was_active = self.pointer_capture.active();
+        self.pointer_capture.update(
+            self.focused,
+            self.right_button_down,
+            self.in_game,
+            self.paused,
+        );
+        let active = self.pointer_capture.active();
+        if was_active == active {
+            return;
+        }
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if active {
+            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+            window.set_cursor_visible(false);
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+    }
+
+    fn perform_save_action(&mut self) {
+        let slot = self
+            .session
+            .game_snapshot()
+            .save
+            .loaded_slot
+            .filter(|slot| (0..=4).contains(slot))
+            .unwrap_or(-1);
+        match self.ctx.save_session_slot(&mut self.session, slot, None) {
+            Ok(dir) => {
+                self.status = Some(format!("Saved slot {slot} to {}", dir.display()));
+            }
+            Err(error) => {
+                self.status = Some(format!("Save failed: {error}"));
+            }
+        }
+    }
+
+    fn perform_quicksave(&mut self) {
+        if !self.quicksave_enabled {
+            self.status = Some("Quicksave is disabled ([save] quicksave = false)".to_owned());
+            return;
+        }
+        match self.ctx.save_quick_session(&mut self.session) {
+            Ok(dir) => {
+                self.status = Some(format!("Quicksave saved to {}", dir.display()));
+            }
+            Err(error) => {
+                self.status = Some(format!("Quicksave failed: {error}"));
+            }
+        }
+    }
+
+    fn perform_quickload(&mut self) {
+        if !self.quicksave_enabled {
+            self.status = Some("Quickload is disabled ([save] quicksave = false)".to_owned());
+            return;
+        }
+        match self.ctx.load_quick_session(&mut self.session) {
+            Ok(description) => {
+                self.refresh_world_resources();
+                self.inventory_open = false;
+                self.dialogue_log_open = false;
+                self.camera_pan = (0.0, 0.0);
+                self.hovered_dialogue_row = None;
+                self.status = Some(format!("Quickload loaded {description}"));
+            }
+            Err(error) => {
+                self.status = Some(format!("Quickload failed: {error}"));
+            }
+        }
+    }
+
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         let PhysicalKey::Code(code) = event.physical_key else {
             return;
@@ -547,9 +680,18 @@ impl GameWindowApp {
             self.held_keys.remove(&code);
             return;
         }
+        let actions = self.bindings.actions_for_key(code);
         // Pressed.
         if self.in_game && !self.paused {
-            if is_movement_key(code) {
+            if actions.iter().any(|action| {
+                matches!(
+                    action,
+                    InputAction::MoveLeft
+                        | InputAction::MoveRight
+                        | InputAction::MoveUp
+                        | InputAction::MoveDown
+                )
+            }) {
                 self.held_keys.insert(code);
             }
         }
@@ -557,95 +699,110 @@ impl GameWindowApp {
             return;
         }
         if !self.in_game {
-            match code {
-                KeyCode::ArrowUp | KeyCode::KeyW => {
-                    self.menu.key_up();
-                }
-                KeyCode::ArrowDown | KeyCode::KeyS => {
-                    self.menu.key_down();
-                }
-                KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::KeyA | KeyCode::KeyD => {
-                    self.menu.key_left_right();
-                }
-                KeyCode::Enter | KeyCode::NumpadEnter => {
-                    let action = self.menu.key_enter();
-                    self.handle_menu_action(action, event_loop);
-                }
-                KeyCode::Escape | KeyCode::Backspace => {
-                    if self.menu.cancel_quit() {
-                        self.status = None;
-                    } else {
+            for action in actions {
+                match action {
+                    InputAction::MenuUp => {
+                        self.menu.key_up();
+                    }
+                    InputAction::MenuDown => {
+                        self.menu.key_down();
+                    }
+                    InputAction::MenuLeft | InputAction::MenuRight => {
+                        self.menu.key_left_right();
+                    }
+                    InputAction::Confirm => {
+                        let action = self.menu.key_enter();
+                        self.handle_menu_action(action, event_loop);
+                    }
+                    InputAction::Back => {
+                        self.menu.cancel_quit();
                         self.status = None;
                     }
+                    _ => {}
                 }
-                _ => {}
             }
             return;
         }
         if self.paused {
-            match code {
-                KeyCode::Escape | KeyCode::KeyN => {
-                    self.paused = false;
-                    self.pause_yes = false;
-                }
-                KeyCode::ArrowLeft
-                | KeyCode::ArrowRight
-                | KeyCode::ArrowUp
-                | KeyCode::ArrowDown
-                | KeyCode::Tab => {
-                    self.pause_yes = !self.pause_yes;
-                }
-                KeyCode::KeyY => {
-                    self.request_quit(event_loop);
-                }
-                KeyCode::Enter | KeyCode::NumpadEnter => {
-                    if self.pause_yes {
-                        self.request_quit(event_loop);
-                    } else {
+            for action in actions {
+                match action {
+                    InputAction::Pause | InputAction::PauseNo => {
                         self.paused = false;
+                        self.pause_yes = false;
+                        self.refresh_pointer_capture();
+                    }
+                    InputAction::PauseToggle => {
+                        self.pause_yes = !self.pause_yes;
+                    }
+                    InputAction::PauseYes => {
+                        self.request_quit(event_loop);
+                    }
+                    InputAction::Confirm => {
+                        if self.pause_yes {
+                            self.request_quit(event_loop);
+                        } else {
+                            self.paused = false;
+                            self.refresh_pointer_capture();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        for action in actions {
+            match action {
+                InputAction::Pause => {
+                    if self.inventory_open || self.dialogue_log_open {
+                        self.inventory_open = false;
+                        self.dialogue_log_open = false;
+                        self.status = None;
+                    } else {
+                        self.paused = true;
+                        self.pause_yes = false;
+                        self.held_keys.clear();
+                        self.right_button_down = false;
+                        self.refresh_pointer_capture();
+                    }
+                }
+                InputAction::SkipSpeech => {
+                    let _ = self.session.skip_speech();
+                }
+                InputAction::ToggleInventory => {
+                    self.inventory_open = !self.inventory_open;
+                    self.status = None;
+                }
+                InputAction::InventoryFilterCycle => {
+                    if self.inventory_open && self.inventory_filter_enabled {
+                        self.inventory_filter_category = match self.inventory_filter_category {
+                            None => Some(ItemCategory::General),
+                            Some(ItemCategory::General) => Some(ItemCategory::Weapon),
+                            Some(ItemCategory::Weapon) => Some(ItemCategory::Armor),
+                            Some(ItemCategory::Armor) => None,
+                        };
+                    }
+                }
+                InputAction::ToggleDialogueLog => {
+                    if self.dialogue_log_enabled {
+                        self.dialogue_log_open = !self.dialogue_log_open;
+                        self.status = None;
+                    }
+                }
+                InputAction::Save => self.perform_save_action(),
+                InputAction::Quicksave => self.perform_quicksave(),
+                InputAction::Quickload => self.perform_quickload(),
+                InputAction::ChoiceRow(row) => {
+                    if self.number_choices && self.session.dialogue().menu_active() {
+                        let row = usize::from(row);
+                        if let Err(error) = self.session.choose_row(row) {
+                            self.status = Some(format!("choice row {} failed: {error}", row + 1));
+                        } else {
+                            self.hovered_dialogue_row = None;
+                        }
                     }
                 }
                 _ => {}
             }
-            return;
-        }
-        match code {
-            KeyCode::Escape => {
-                self.paused = true;
-                self.pause_yes = false;
-                self.held_keys.clear();
-            }
-            KeyCode::Space => {
-                let _ = self.session.skip_speech();
-            }
-            KeyCode::Digit1
-            | KeyCode::Digit2
-            | KeyCode::Digit3
-            | KeyCode::Digit4
-            | KeyCode::Digit5
-            | KeyCode::Digit6
-            | KeyCode::Digit7
-            | KeyCode::Digit8
-            | KeyCode::Digit9
-            | KeyCode::Numpad1
-            | KeyCode::Numpad2
-            | KeyCode::Numpad3
-            | KeyCode::Numpad4
-            | KeyCode::Numpad5
-            | KeyCode::Numpad6
-            | KeyCode::Numpad7
-            | KeyCode::Numpad8
-            | KeyCode::Numpad9 => {
-                let row = digit_row(code);
-                if self.session.dialogue().menu_active() {
-                    if let Err(error) = self.session.choose_row(row) {
-                        self.status = Some(format!("choice row {} failed: {error}", row + 1));
-                    } else {
-                        self.hovered_dialogue_row = None;
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -702,18 +859,43 @@ impl GameWindowApp {
         }
         let mut dx = 0.0f32;
         let mut dy = 0.0f32;
-        if self.held_keys.contains(&KeyCode::ArrowLeft) || self.held_keys.contains(&KeyCode::KeyA) {
-            dx -= 1.0;
+        if self.held_keys.iter().any(|&key| {
+            self.bindings.is_bound(InputAction::MoveLeft, key)
+                || self.bindings.is_bound(InputAction::MoveRight, key)
+        }) {
+            if self
+                .held_keys
+                .iter()
+                .any(|&key| self.bindings.is_bound(InputAction::MoveLeft, key))
+            {
+                dx -= 1.0;
+            }
+            if self
+                .held_keys
+                .iter()
+                .any(|&key| self.bindings.is_bound(InputAction::MoveRight, key))
+            {
+                dx += 1.0;
+            }
         }
-        if self.held_keys.contains(&KeyCode::ArrowRight) || self.held_keys.contains(&KeyCode::KeyD)
-        {
-            dx += 1.0;
-        }
-        if self.held_keys.contains(&KeyCode::ArrowUp) || self.held_keys.contains(&KeyCode::KeyW) {
-            dy -= 1.0;
-        }
-        if self.held_keys.contains(&KeyCode::ArrowDown) || self.held_keys.contains(&KeyCode::KeyS) {
-            dy += 1.0;
+        if self.held_keys.iter().any(|&key| {
+            self.bindings.is_bound(InputAction::MoveUp, key)
+                || self.bindings.is_bound(InputAction::MoveDown, key)
+        }) {
+            if self
+                .held_keys
+                .iter()
+                .any(|&key| self.bindings.is_bound(InputAction::MoveUp, key))
+            {
+                dy -= 1.0;
+            }
+            if self
+                .held_keys
+                .iter()
+                .any(|&key| self.bindings.is_bound(InputAction::MoveDown, key))
+            {
+                dy += 1.0;
+            }
         }
         if dx != 0.0 || dy != 0.0 {
             let (step_x, step_y) = if dx != 0.0 && dy != 0.0 {
@@ -758,16 +940,28 @@ impl GameWindowApp {
                 self.status.as_deref(),
             )
         } else {
+            let options = GameFrameOptions {
+                paused: self.paused,
+                pause_yes: self.pause_yes,
+                hovered_dialogue_row: self.hovered_dialogue_row,
+                number_choices: self.number_choices,
+                status: self.status.as_deref(),
+                dialogue: self.dialogue_render_options,
+                dialogue_log_enabled: self.dialogue_log_enabled,
+                dialogue_log_open: self.dialogue_log_open,
+                inventory_open: self.inventory_open,
+                inventory_options: &self.inventory_options,
+                inventory_filter_category: self.inventory_filter_category,
+                inventory_tooltips: self.inventory_tooltips,
+                camera_pan: self.camera_pan,
+                cursor: self.cursor_canvas,
+            };
             draw_game_frame(
                 renderer,
                 self.ui.as_ref(),
                 &self.session,
                 self.world_resources.as_ref(),
-                self.paused,
-                self.pause_yes,
-                self.hovered_dialogue_row,
-                self.number_choices,
-                self.status.as_deref(),
+                &options,
             )
         };
         if let Err(message) = draw_result {
@@ -880,6 +1074,11 @@ impl ApplicationHandler for GameWindowApp {
                 }
             }
             WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.right_button_down = false;
+                    self.held_keys.clear();
+                }
                 self.audio.set_window_focus(focused);
                 if self.audio.focus_mute_enabled() {
                     let wanted = self.audio.engine.volumes();
@@ -887,6 +1086,7 @@ impl ApplicationHandler for GameWindowApp {
                         self.session.audio_mut().set_volumes(wanted);
                     }
                 }
+                self.refresh_pointer_capture();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let window_size = self
@@ -918,6 +1118,16 @@ impl ApplicationHandler for GameWindowApp {
             } => {
                 self.handle_mouse_click(event_loop);
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if self.in_game && !self.paused {
+                    self.right_button_down = state == ElementState::Pressed;
+                    self.refresh_pointer_capture();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_key(&event, event_loop);
                 if let Some(window) = self.window.as_ref() {
@@ -928,6 +1138,21 @@ impl ApplicationHandler for GameWindowApp {
                 self.render_frame(event_loop);
             }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            if self.right_button_down && self.in_game && !self.paused {
+                let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
+                self.camera_pan.0 = (self.camera_pan.0 + dx).clamp(-640.0, 640.0);
+                self.camera_pan.1 = (self.camera_pan.1 + dy).clamp(-480.0, 480.0);
+            }
         }
     }
 
@@ -1007,35 +1232,6 @@ impl ApplicationHandler for GameWindowApp {
                 resources.release(renderer);
             }
         }
-    }
-}
-
-fn is_movement_key(code: KeyCode) -> bool {
-    matches!(
-        code,
-        KeyCode::ArrowLeft
-            | KeyCode::ArrowRight
-            | KeyCode::ArrowUp
-            | KeyCode::ArrowDown
-            | KeyCode::KeyW
-            | KeyCode::KeyA
-            | KeyCode::KeyS
-            | KeyCode::KeyD
-    )
-}
-
-fn digit_row(code: KeyCode) -> usize {
-    match code {
-        KeyCode::Digit1 | KeyCode::Numpad1 => 0,
-        KeyCode::Digit2 | KeyCode::Numpad2 => 1,
-        KeyCode::Digit3 | KeyCode::Numpad3 => 2,
-        KeyCode::Digit4 | KeyCode::Numpad4 => 3,
-        KeyCode::Digit5 | KeyCode::Numpad5 => 4,
-        KeyCode::Digit6 | KeyCode::Numpad6 => 5,
-        KeyCode::Digit7 | KeyCode::Numpad7 => 6,
-        KeyCode::Digit8 | KeyCode::Numpad8 => 7,
-        KeyCode::Digit9 | KeyCode::Numpad9 => 8,
-        _ => 0,
     }
 }
 
@@ -1201,8 +1397,9 @@ fn draw_fallback_dialogue(
     renderer: &mut Renderer,
     session: &GameSession,
     hovered_row: Option<usize>,
+    number_choices: bool,
 ) -> Result<(), String> {
-    if dialogue_view_from_session(session, hovered_row, false).is_none() {
+    if dialogue_view_from_session(session, hovered_row, number_choices).is_none() {
         return Ok(());
     }
     renderer
@@ -1230,17 +1427,163 @@ fn draw_fallback_dialogue(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct GameFrameOptions<'a> {
+    paused: bool,
+    pause_yes: bool,
+    hovered_dialogue_row: Option<usize>,
+    number_choices: bool,
+    status: Option<&'a str>,
+    dialogue: DialogueRenderOptions,
+    dialogue_log_enabled: bool,
+    dialogue_log_open: bool,
+    inventory_open: bool,
+    inventory_options: &'a InventoryViewOptions,
+    inventory_filter_category: Option<ItemCategory>,
+    inventory_tooltips: bool,
+    camera_pan: (f32, f32),
+    cursor: (f32, f32),
+}
+
+fn draw_inventory_overlay(
+    renderer: &mut Renderer,
+    ui: Option<&TextUiAssets>,
+    session: &GameSession,
+    options: &InventoryViewOptions,
+    filter_category: Option<ItemCategory>,
+    show_tooltips: bool,
+    cursor: (f32, f32),
+) -> Result<(), String> {
+    let game_snapshot = session.game_snapshot();
+    let Some(character) = game_snapshot
+        .inventory
+        .characters
+        .iter()
+        .find(|character| character.name.eq_ignore_ascii_case("P"))
+        .or_else(|| game_snapshot.inventory.characters.first())
+    else {
+        return Ok(());
+    };
+    let mut view_options = options.clone();
+    if view_options.filter.enabled {
+        view_options.filter.category = filter_category;
+    } else {
+        view_options.filter.category = None;
+    }
+    let view = build_inventory_view(&character.backpack, session.item_db(), &view_options);
+    renderer
+        .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 120))
+        .map_err(|error| error.to_string())?;
+    draw_box(
+        renderer,
+        inventory_panel_rect(),
+        Color::rgba(14, 12, 18, 235),
+        Color::rgb(168, 138, 72),
+    )?;
+    let Some(assets) = ui else {
+        return Ok(());
+    };
+    let panel = inventory_panel_rect();
+    let _ = draw_role_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        640,
+        &format!(
+            "Inventory (I)  filter: {}",
+            inventory_filter_label(view_options.filter.category)
+        ),
+        Rect::new(panel.x + 10.0, panel.y + 8.0, panel.width - 20.0, 20.0),
+        &TextStyle::left().with_color(Color::rgb(255, 238, 176)),
+    )
+    .map_err(|error| error.to_string())?;
+    if view.entries.is_empty() {
+        let _ = draw_role_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            640,
+            "(empty)",
+            Rect::new(panel.x + 10.0, panel.y + 36.0, panel.width - 20.0, 20.0),
+            &TextStyle::left().with_color(Color::WHITE),
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    let mut hovered_entry: Option<(&super::inventory_view::InventoryViewEntry, usize)> = None;
+    for (row, entry) in view.entries.iter().take(INVENTORY_VIEW_ROWS).enumerate() {
+        let row_rect = inventory_row_rect(row);
+        let hovered = row_rect.contains(cursor.0, cursor.1);
+        if hovered {
+            hovered_entry = Some((entry, row));
+        }
+        if hovered {
+            draw_box(
+                renderer,
+                row_rect,
+                Color::rgba(64, 50, 22, 235),
+                Color::rgb(255, 238, 176),
+            )?;
+        }
+        let label = inventory_row_label(entry);
+        let _ = draw_role_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            640,
+            &label,
+            Rect::new(
+                row_rect.x + 3.0,
+                row_rect.y,
+                (row_rect.width - 6.0).max(0.0),
+                row_rect.height,
+            ),
+            &TextStyle::left().with_color(Color::WHITE),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    if show_tooltips {
+        if let Some((entry, _row)) = hovered_entry {
+            let tooltip = item_tooltip_for_character(
+                &entry.item,
+                character,
+                &game_snapshot.inventory.item_pool,
+                session.item_db(),
+            );
+            let rect = inventory_tooltip_rect();
+            draw_box(
+                renderer,
+                rect,
+                Color::rgba(8, 8, 12, 235),
+                Color::rgb(168, 138, 72),
+            )?;
+            for (line_index, line) in tooltip.lines().iter().take(12).enumerate() {
+                let _ = draw_role_text(
+                    renderer,
+                    assets,
+                    FontRole::Interface,
+                    640,
+                    line,
+                    Rect::new(
+                        rect.x + 5.0,
+                        rect.y + 6.0 + line_index as f32 * 18.0,
+                        rect.width - 10.0,
+                        18.0,
+                    ),
+                    &TextStyle::left().with_color(Color::WHITE),
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn draw_game_frame(
     renderer: &mut Renderer,
     ui: Option<&TextUiAssets>,
     session: &GameSession,
     world_resources: Option<&WorldRenderResources>,
-    paused: bool,
-    pause_yes: bool,
-    hovered_dialogue_row: Option<usize>,
-    number_choices: bool,
-    status: Option<&str>,
+    options: &GameFrameOptions<'_>,
 ) -> Result<(), String> {
     let snapshot = session
         .map_snapshot()
@@ -1253,7 +1596,9 @@ fn draw_game_frame(
             f32::from(character.position.y),
         )
     });
-    let view = compute_camera_view(&snapshot, frame_width as f32, frame_height as f32, focus);
+    let mut view = compute_camera_view(&snapshot, frame_width as f32, frame_height as f32, focus);
+    view.origin_x += options.camera_pan.0;
+    view.origin_y += options.camera_pan.1;
     draw_world_snapshot_view(renderer, &snapshot, world_resources, view)
         .map_err(|error| error.to_string())?;
     if let Some((fx, fy)) = focus {
@@ -1272,12 +1617,41 @@ fn draw_game_frame(
             .map_err(|error| error.to_string())?;
     }
     if ui.is_some() {
-        draw_session_overlays(renderer, session, ui, hovered_dialogue_row, number_choices)?;
+        draw_session_overlays_with_options(
+            renderer,
+            session,
+            ui,
+            options.hovered_dialogue_row,
+            options.number_choices,
+            options.dialogue,
+        )?;
     } else {
-        draw_fallback_dialogue(renderer, session, hovered_dialogue_row)?;
+        draw_fallback_dialogue(
+            renderer,
+            session,
+            options.hovered_dialogue_row,
+            options.number_choices,
+        )?;
     }
-    draw_status_line(renderer, ui, status)?;
-    if paused {
+    if options.dialogue_log_enabled && options.dialogue_log_open {
+        if let Some(assets) = ui {
+            draw_dialogue_log_screen(renderer, assets, session.dialogue_history())
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    if options.inventory_open {
+        draw_inventory_overlay(
+            renderer,
+            ui,
+            session,
+            options.inventory_options,
+            options.inventory_filter_category,
+            options.inventory_tooltips,
+            options.cursor,
+        )?;
+    }
+    draw_status_line(renderer, ui, options.status)?;
+    if options.paused {
         renderer
             .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 150))
             .map_err(|error| error.to_string())?;
@@ -1290,12 +1664,12 @@ fn draw_game_frame(
         draw_box(
             renderer,
             Rect::new(240.0, 210.0, 160.0, 36.0),
-            if pause_yes {
+            if options.pause_yes {
                 Color::rgba(86, 70, 28, 240)
             } else {
                 Color::rgba(24, 22, 30, 240)
             },
-            if pause_yes {
+            if options.pause_yes {
                 Color::rgb(255, 238, 176)
             } else {
                 Color::rgb(168, 138, 72)
@@ -1304,12 +1678,12 @@ fn draw_game_frame(
         draw_box(
             renderer,
             Rect::new(240.0, 258.0, 160.0, 36.0),
-            if !pause_yes {
+            if !options.pause_yes {
                 Color::rgba(86, 70, 28, 240)
             } else {
                 Color::rgba(24, 22, 30, 240)
             },
-            if !pause_yes {
+            if !options.pause_yes {
                 Color::rgb(255, 238, 176)
             } else {
                 Color::rgb(168, 138, 72)

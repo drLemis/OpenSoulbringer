@@ -72,10 +72,13 @@ pub use page::{
     page_number_material, page_uv_biased, page_uv_unbiased, uv_from_inclusive_pixels,
 };
 pub use render::{
-    DialogueView, HUD_PAGES, HudView, MENU_TILE_CELLS, MENU_TILE_PAGES, TextUiAssets, UI_BOX_FILL,
-    UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED,
-    draw_dialogue_screen, draw_hud_screen, draw_main_menu_screen, draw_role_text,
-    render_dialogue_frame, render_hud_frame, render_main_menu_frame,
+    DIALOGUE_LOG_VISIBLE_ROWS, DialogueRenderOptions, DialogueTextContrastPlan, DialogueView,
+    HUD_PAGES, HudView, MENU_TILE_CELLS, MENU_TILE_PAGES, TextUiAssets, UI_BOX_FILL,
+    UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED, choice_row_label,
+    dialogue_log_lines, dialogue_text_contrast_plan, draw_dialogue_log_screen,
+    draw_dialogue_screen, draw_dialogue_screen_with_options, draw_hud_screen,
+    draw_main_menu_screen, draw_role_text, render_dialogue_frame, render_hud_frame,
+    render_main_menu_frame,
 };
 pub use ui::{
     DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,

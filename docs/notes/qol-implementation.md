@@ -217,3 +217,66 @@ Environment: Windows, MSVC, rustc 1.100.0, `wgpu` 31.0.1 D3D12 default.
   `wsfx.dat` scheduling, cutscene decode/present/sync/skip (P6.5).
 - Input rebinding and gamepad/camera options remain out of first-batch engine
   scope.
+
+## P6.7b — input, dialogue, inventory view, and save QoL hooks
+
+Status: implemented in the second P6.7 batch. All options default to original
+behavior. Replay/headless frames, checkpoints, and save bytes are unchanged
+when any QoL option is toggled. No original game file was modified and the
+original game was not launched.
+
+Scope: `src/app/input.rs`, `src/app/inventory_view.rs`, `src/app/common.rs`,
+`src/app/window.rs`, `src/app/replay.rs`, `src/dialogue/**`, `src/session/mod.rs`,
+`src/text/render.rs`, `src/text/mod.rs`, `tests/qol.rs`, and
+`tests/qol_parity.rs`. `src/config/**`, `src/launcher/**`, `src/renderer/**`,
+`src/save/**`, and `src/world/**` are unchanged; the existing registry keys and
+`--parity` guard are consumed as-is.
+
+### Option -> behavior -> test table
+
+| Config key | Default | P6.7b behavior | Parity impact / tests |
+|---|---|---|---|
+| `qol.dialogue_log` | `false` | `Dialogue` keeps an in-memory bounded history (`DIALOGUE_HISTORY_CAPACITY = 64`) of `DialogueHistoryEntry { line_id, speaker, text }`, appended whenever `Say`/`QuickSay`/`UnimportantSay` starts a line. `Dialogue::history` / `history_snapshot` / `history_len` / `clear_history` and `GameSession::dialogue_history` / `clear_dialogue_history` expose it. The windowed overlay toggles with the `toggle_dialogue_log` action (default `L`) and draws the last `DIALOGUE_LOG_VISIBLE_ROWS = 12` lines through `draw_dialogue_log_screen` only when the option is on. History is not in `DialogueView`, `GameSnapshot`, `persistent_snapshot`, or save bytes; replay/headless never draws it. It clears on `reset_dialogue_transient` (save load) or `clear_history`. | Medium, blocked by `--parity`. Tests: `tests/qol.rs` (history recording, bound, view/snapshot independence, session accessor, log line formatting); `tests/qol_parity.rs` (replay frames/checkpoints/saves identical, parity rejection). |
+| `qol.number_choices` | `false` | `choice_row_label(index, text, numbered)` prefixes `N. ` only when on; the windowed dialogue overlay and fallback path use it. Keyboard digit/numpad `1..=9` (`InputAction::ChoiceRow(0..8)`) selects rows only when the option is on and a choice menu is active. With the default off, choice text/layout is the original click-only frame and digit keys do nothing in the window loop. Replay always passes `false`. | Low, blocked by `--parity`. Tests: `tests/qol.rs` label helper and binding defaults; `src/app/input.rs` choice key mapping; replay parity test. |
+| `qol.subtitle_contrast` | `original` | `original` keeps the exact original draw sequence. `outline` draws eight 1-pixel dark glyph offsets before the normal dialogue text. `backing` draws an expanded dark rectangle (`+8` width/height around `UI_LAYOUT.dialogue.text_box`) before the box. `DialogueRenderOptions` / `dialogue_text_contrast_plan` are applied only by the windowed `draw_session_overlays_with_options` path; `draw_session_overlays`, `draw_dialogue_screen`, and headless replay use the default original path. | Medium, blocked by `--parity`. Tests: `tests/qol.rs` contrast plan/default mapping; `tests/text.rs` and ignored `tests/text_real_data.rs` default dialogue frames; replay parity test. |
+| `qol.key_rebinding` | `false` | `src/app/input.rs` defines `InputAction`, `BindingMap`, and `parse_key_name`. Default bindings reproduce the original controls (arrows/WASD, Enter/NumpadEnter, Escape/Backspace, Escape pause, Y/N/Tab/arrows pause prompt, Space skip speech, digits/numpad choices, movement). New actions: `toggle_inventory` (`I`), `inventory_filter_cycle` (`F`), `save` (`F6`), `quicksave` (`F5`), `quickload` (`F9`), `toggle_dialogue_log` (`L`). The window loop routes menu, pause, movement, dialogue, inventory/log, and save actions through the map. When `key_rebinding = true`, optional custom bindings load from the preserved `[qol.bindings]` table (`action = "Key"` or `action = ["Key1", "Key2"]`, for example `confirm = "Space"`, `move_up = ["ArrowUp", "I"]`); unknown actions/keys produce startup warnings. With `false`, defaults are always used. The typed config schema/launcher does not expose a binding table yet; it is stored in the existing `[qol]` unknown-key map and documented here. Replay/headless ignore bindings. | Low, blocked by `--parity`. Tests: `src/app/input.rs` unit tests (defaults, key parser, conflict lookup, custom table load only when enabled); `tests/qol.rs` config TOML round trip through `QolSection.extra`. |
+| `qol.mouse_sensitivity` | `1` | `MouseSettings::from_qol` sanitizes to `0.1..=10.0` and `apply_delta` multiplies relative mouse motion. The window loop consumes `DeviceEvent::MouseMotion` only while the right mouse button drags in-game (unpaused) and offsets the world-view camera pan by the scaled delta (clamped to `+-640/480` canvas pixels). Default `1.0` is identity. Because the current window camera is a fixed top-down view with no orbit input, this right-drag pan is the only camera-delta consumer; replay has none. | Low, blocked by `--parity`. Tests: `src/app/input.rs` and `tests/qol.rs` sensitivity/invert math; replay parity test. |
+| `qol.invert_y` | `false` | Negates the vertical component of the same relative mouse delta after sensitivity scaling. Default `false` is identity. | Low, blocked by `--parity`. Tests: same as `mouse_sensitivity`. |
+| `qol.pointer_capture` | `false` | `PointerCaptureState` captures only when enabled, focused, right-drag camera active, in game, and unpaused. On an inactive->active transition the window requests `CursorGrabMode::Confined` and hides the cursor; on release/focus loss/pause/menu it restores `CursorGrabMode::None` and shows the cursor. With the default off, no cursor-grab calls are made. Grab errors are ignored (platform fallback). | Low, non-parity-affecting (allowed under `--parity`). Tests: `src/app/input.rs` and `tests/qol.rs` state transitions; `tests/qol_parity.rs` confirms `--parity` accepts it. |
+| `qol.inventory_sort` | `original` | `src/app/inventory_view.rs` builds an `InventoryListView` over `InventorySnapshot` + `ItemDatabase` definitions: `original` preserves occupied slot order; `name` sorts case-insensitively by `ItemDef.identified_name_key` (falling back to object id); `category` groups general/weapon/armor. Helpers also support `StackCount` and `Value` sort keys for the same view. Entries always retain their original `slot_index`; the authoritative snapshot and save data are never mutated. The window inventory overlay (toggle `I`) renders the view sorted only when the option is non-default; replay/headless and closed-overlay default frames are unchanged. | Low, blocked by `--parity`. Tests: `tests/qol.rs` default order, name/category/count/value sorting, snapshot immutability, session `persistent_snapshot` invariance; `tests/qol_parity.rs`. |
+| `qol.inventory_filter` | `false` | `InventoryFilter { enabled, query, category }` is applied view-only by `build_inventory_view`. With the option on, the window overlay passes `enabled = true` and cycles the category filter (`all` -> `general` -> `weapon` -> `armor`) with the `inventory_filter_cycle` action (`F`); query filtering is available to callers/tests. Default off keeps every occupied slot in original order. | Low, blocked by `--parity`. Tests: `tests/qol.rs` category/query filtering and disabled-filter behavior; replay parity test. |
+| `qol.item_tooltips` | `false` | `build_item_tooltip`, `equipped_comparison_target`, `item_tooltip_for_character`, `ItemTooltipData::lines`: tooltip data lists only verified fields (identified/unidentified name keys, category, weight, value, durability, armor rating/coefficient, stack, charges) and deltas against a matching equipped item from `CharacterInventorySnapshot.equipment` + `ItemPoolSnapshot` (same category, and same body slot for armor). No price or effect formulas are invented. The window overlay shows the tooltip for the hovered list row when on. | Low, blocked by `--parity`. Tests: `tests/qol.rs` verified-field tooltip, equipped target lookup, and delta math; replay parity test. |
+| `save.atomic` / `save.backups` | `true` / `true` | `write_options_from_save` maps them to `WriteOptions { atomic, backups, backup_retention: 3 }` (defaults equal `WriteOptions::default()`). `AppContext::save_session_slot` uses `*_with_options` for slot writes and `SaveDat::write_with_options` for slot metadata; `save_quick_session` uses them for quicksave files and `quicksave.json`; replay `--save-on-exit` uses `save_to_path_with_options`. Setting either to `false` disables that hardening layer without changing native save bytes. | None, non-parity-affecting. Tests: `tests/qol.rs` option mapping, backup created when enabled, no backup dir when disabled; `tests/qol_parity.rs` accepts both under `--parity`. |
+| `save.quicksave` | `false` | `AppContext::save_quick_session` / `load_quick_session` honor the toggle and the dedicated slot (`save/save-quick` plus `quicksave.json` sidecar; never `save.dat` or original slots). With `[save] dir`, `configured_quicksave_paths` places the bundle under `<dir>/save/save-quick`, writes the same `QuickSaveMetadata` JSON, and validates present metadata on load. Window actions `F5`/`F9` call these methods; disabled or failed loads (empty slot, missing component, corrupt metadata) show a clear status line instead of crashing or exiting. Headless tests call the same `AppContext` methods. | Low, non-parity-affecting (allowed under `--parity`). Tests: `tests/qol.rs` toggle disabled error, round trip, rolling backup, corrupt metadata, missing component, empty slot, save-dir override metadata/round trip; `tests/qol_parity.rs`. |
+
+### Window loop wiring
+
+- Menu, pause, and in-game input dispatch through `BindingMap` actions.
+  Movement checks held keys against `MoveLeft/Right/Up/Down` bindings.
+- `I` opens the view-only inventory overlay; `F` cycles the optional category
+  filter; `L` toggles the dialogue log when enabled; `F6` saves to the loaded
+  menu slot `0..=4` or auto slot `-1`; `F5`/`F9` quicksave/quickload when
+  `save.quicksave = true`.
+- Right-drag records scaled mouse motion and pans the windowed world view;
+  `qol.pointer_capture` confines/hides the cursor only during that drag while
+  focused and unpaused.
+- Dialogue overlay uses `qol.number_choices` for numbered row labels and
+  `qol.subtitle_contrast` for outline/backing; both are presentation-only.
+- Headless replay and `play --headless` never call the window input, overlay
+  log, present-pass, or inventory view code paths.
+
+### Tests and results
+
+| Command | Result |
+|---|---|
+| `cargo test --lib app::input` | 5 passed |
+| `cargo test --test qol -- --test-threads=1` | 7 passed |
+| `cargo test --test qol_parity -- --test-threads=1` | 2 passed |
+| `cargo test --test app_settings --test app_cli --test replay_cli --test dialogue --test text -- --test-threads=1` | 8 + 2 + 5 + 17 + 16 passed |
+| `cargo test --lib --tests -- --test-threads=1` | all default tests passed (152 lib incl. 5 new input tests; all test targets passed; 0 failed) |
+| `SOULBRINGER_GAME_DIR=... cargo test --test replay_real_data --test text_real_data -- --ignored --test-threads=1` | 2 + 2 passed (real-data replay determinism/load and default text/dialogue frames) |
+| `rustfmt --edition 2024` on touched Rust files | clean |
+
+The **Remaining hooks for P6.7b** list above is superseded by this section for
+input/dialogue/inventory/quicksave items. Remaining gaps are catalogued in
+`docs/notes/qol-batch.md`.

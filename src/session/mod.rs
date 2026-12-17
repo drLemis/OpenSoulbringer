@@ -409,6 +409,17 @@ impl GameSession {
         self.dialogue.view()
     }
 
+    /// Recent in-memory dialogue lines (QoL history; not part of simulation
+    /// snapshots or save data).
+    pub fn dialogue_history(&self) -> &[crate::dialogue::DialogueHistoryEntry] {
+        self.dialogue.history()
+    }
+
+    /// Clear the in-memory dialogue history.
+    pub fn clear_dialogue_history(&mut self) {
+        self.dialogue.clear_history();
+    }
+
     /// Script VM access.
     pub fn vm(&self) -> &ScriptVM {
         &self.vm

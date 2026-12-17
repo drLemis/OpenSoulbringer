@@ -25,9 +25,9 @@ mod voice;
 
 pub use dialogue::{
     CHOICE_CAPACITY, CachedPortraitView, ChoiceLayout, ChoiceView, CommandOutcome,
-    DEFAULT_CHOICE_PORTRAIT, DEFAULT_PORTRAIT_SLOT, Dialogue, DialogueView, LineView,
-    MAX_MESSAGE_LENGTH, MESSAGE_QUEUE_CAPACITY, PORTRAIT_CACHE_CAPACITY, PORTRAIT_CACHE_FIRST_SLOT,
-    TimingModel, chars_for_part,
+    DEFAULT_CHOICE_PORTRAIT, DEFAULT_PORTRAIT_SLOT, DIALOGUE_HISTORY_CAPACITY, Dialogue,
+    DialogueHistoryEntry, DialogueView, LineView, MAX_MESSAGE_LENGTH, MESSAGE_QUEUE_CAPACITY,
+    PORTRAIT_CACHE_CAPACITY, PORTRAIT_CACHE_FIRST_SLOT, TimingModel, chars_for_part,
 };
 pub use error::DialogueError;
 pub use profile::{Profile, ProfileRegistry};

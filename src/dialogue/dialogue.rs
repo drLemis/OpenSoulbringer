@@ -24,6 +24,8 @@ pub const PORTRAIT_CACHE_FIRST_SLOT: u32 = 0x6D;
 pub const PORTRAIT_CACHE_CAPACITY: usize = 3;
 /// Fallback portrait used by 1-argument `GetChoice` profiles (`tpage78.bin`).
 pub const DEFAULT_CHOICE_PORTRAIT: &str = "tpage78.bin";
+/// Maximum number of recent dialogue lines kept in the QoL in-memory history.
+pub const DIALOGUE_HISTORY_CAPACITY: usize = 64;
 
 /// Deterministic headless timing model for dialogue line parts.
 ///
@@ -153,6 +155,21 @@ pub struct LineView {
     pub part_duration_ticks: u64,
     pub hx_layout: bool,
     pub important: bool,
+}
+
+/// One recent dialogue line stored in the QoL in-memory history.
+///
+/// History is presentation-only state: it is never part of [`DialogueView`],
+/// the save format, or simulation snapshots, and recording it never changes
+/// ticks, RNG, scripts, or frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogueHistoryEntry {
+    /// Source line id passed to `Say` / `QuickSay` / `UnimportantSay`.
+    pub line_id: String,
+    /// Resolved speaker label when a profile matched, else `None`.
+    pub speaker: Option<String>,
+    /// Resolved localized line text.
+    pub text: String,
 }
 
 /// Read-only snapshot of one choice row in display order.
@@ -285,6 +302,7 @@ pub struct Dialogue {
     pending_controls: BTreeSet<String>,
     active_char_wait: Option<CharacterWait>,
     warnings: Vec<String>,
+    history: Vec<DialogueHistoryEntry>,
 }
 
 impl Default for Dialogue {
@@ -322,6 +340,7 @@ impl Dialogue {
             pending_controls: BTreeSet::new(),
             active_char_wait: None,
             warnings: Vec::new(),
+            history: Vec::new(),
         }
     }
 
@@ -533,6 +552,7 @@ impl Dialogue {
             .get(..2)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"hx"));
 
+        self.record_history(line_id, speaker.as_deref(), &text);
         self.speaking = true;
         self.current = Some(CurrentLine {
             id: line_id.to_owned(),
@@ -553,6 +573,39 @@ impl Dialogue {
             voice_path,
         });
         Ok(())
+    }
+
+    fn record_history(&mut self, line_id: &str, speaker: Option<&str>, text: &str) {
+        self.history.push(DialogueHistoryEntry {
+            line_id: line_id.to_owned(),
+            speaker: speaker.map(str::to_owned),
+            text: text.to_owned(),
+        });
+        if self.history.len() > DIALOGUE_HISTORY_CAPACITY {
+            let excess = self.history.len() - DIALOGUE_HISTORY_CAPACITY;
+            self.history.drain(..excess);
+        }
+    }
+
+    /// Recent dialogue lines in the order they started (oldest first, bounded
+    /// by [`DIALOGUE_HISTORY_CAPACITY`]).
+    pub fn history(&self) -> &[DialogueHistoryEntry] {
+        &self.history
+    }
+
+    /// Cloned snapshot of the recent dialogue history.
+    pub fn history_snapshot(&self) -> Vec<DialogueHistoryEntry> {
+        self.history.clone()
+    }
+
+    /// Number of entries currently held in the in-memory history.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Clear the in-memory dialogue history.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
     }
 
     fn resolve_text(&self, key: &str) -> String {

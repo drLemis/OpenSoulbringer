@@ -224,12 +224,15 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
 
     let save_path = args.save_on_exit.as_ref().or(args.save.as_ref());
     if let Some(path) = save_path {
-        session.save_to_path(path).map_err(|error| {
-            AppError::runtime(format!(
-                "save-on-exit failed for {}: {error}",
-                path.display()
-            ))
-        })?;
+        let options = ctx.write_options();
+        session
+            .save_to_path_with_options(path, &options)
+            .map_err(|error| {
+                AppError::runtime(format!(
+                    "save-on-exit failed for {}: {error}",
+                    path.display()
+                ))
+            })?;
     }
 
     let meta_dir = checkpoint_dir

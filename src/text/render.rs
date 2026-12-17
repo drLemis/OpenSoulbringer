@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::config::SubtitleContrast;
+use crate::dialogue::DialogueHistoryEntry;
 use crate::renderer::{Color, Quad, Rect, Renderer, TextureId, UvRect};
 
 use super::TextError;
@@ -557,6 +559,164 @@ pub fn draw_hud_screen(
     Ok(())
 }
 
+/// Presentation options for the windowed dialogue overlay.
+///
+/// The default value is the original layout/draw path and produces identical
+/// quads. Headless replay always passes the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DialogueRenderOptions {
+    /// Subtitle contrast treatment for the dialogue text.
+    pub contrast: SubtitleContrast,
+}
+
+impl DialogueRenderOptions {
+    /// Options for a subtitle contrast setting.
+    pub fn with_contrast(contrast: SubtitleContrast) -> Self {
+        Self { contrast }
+    }
+
+    /// True when every option matches the original draw path.
+    pub fn is_default(&self) -> bool {
+        self.contrast == SubtitleContrast::Original
+    }
+}
+
+/// Pure draw plan for dialogue text contrast.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogueTextContrastPlan {
+    /// Offsets for dark outline copies drawn before the normal glyphs.
+    pub outline_offsets: Vec<(f32, f32)>,
+    /// Optional backing rectangle drawn behind the dialogue box.
+    pub backing: Option<Rect>,
+    /// Fill color for the backing rectangle.
+    pub backing_color: Option<Color>,
+}
+
+/// Build the contrast plan for `contrast` around `text_box`.
+///
+/// `Original` returns an empty plan so the caller keeps the exact original
+/// draw sequence. `Outline` adds eight 1-pixel dark offsets. `Backing` extends
+/// a dark rectangle around the dialogue text box.
+pub fn dialogue_text_contrast_plan(
+    contrast: SubtitleContrast,
+    text_box: Rect,
+) -> DialogueTextContrastPlan {
+    match contrast {
+        SubtitleContrast::Original => DialogueTextContrastPlan {
+            outline_offsets: Vec::new(),
+            backing: None,
+            backing_color: None,
+        },
+        SubtitleContrast::Outline => DialogueTextContrastPlan {
+            outline_offsets: vec![
+                (1.0, 0.0),
+                (-1.0, 0.0),
+                (0.0, 1.0),
+                (0.0, -1.0),
+                (1.0, 1.0),
+                (-1.0, 1.0),
+                (1.0, -1.0),
+                (-1.0, -1.0),
+            ],
+            backing: None,
+            backing_color: None,
+        },
+        SubtitleContrast::Backing => DialogueTextContrastPlan {
+            outline_offsets: Vec::new(),
+            backing: Some(Rect::new(
+                text_box.x - 4.0,
+                text_box.y - 4.0,
+                text_box.width + 8.0,
+                text_box.height + 8.0,
+            )),
+            backing_color: Some(Color::rgba(0, 0, 0, 220)),
+        },
+    }
+}
+
+/// Prefix a choice row with its 1-based number when numbered choices are on.
+/// With `numbered == false` the original text is returned unchanged.
+pub fn choice_row_label(index: usize, text: &str, numbered: bool) -> String {
+    if numbered {
+        format!("{}. {}", index + 1, text)
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Number of dialogue history rows shown in the overlay.
+pub const DIALOGUE_LOG_VISIBLE_ROWS: usize = 12;
+
+/// Format the most recent history entries for the dialogue log overlay.
+pub fn dialogue_log_lines(entries: &[DialogueHistoryEntry], max_rows: usize) -> Vec<String> {
+    let start = entries.len().saturating_sub(max_rows);
+    entries[start..]
+        .iter()
+        .map(|entry| match entry.speaker.as_deref() {
+            Some(speaker) if !speaker.trim().is_empty() => format!("{speaker}: {}", entry.text),
+            _ => entry.text.clone(),
+        })
+        .collect()
+}
+
+/// Draw the toggleable in-memory dialogue history panel over the game frame.
+pub fn draw_dialogue_log_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    entries: &[DialogueHistoryEntry],
+) -> Result<(), TextError> {
+    let panel = Rect::new(24.0, 24.0, 592.0, 340.0);
+    renderer
+        .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 90))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        panel,
+        Color::rgba(8, 8, 12, 230),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_role_text(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        640,
+        "Dialogue Log",
+        Rect::new(panel.x + 8.0, panel.y + 6.0, panel.width - 16.0, 20.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    let lines = dialogue_log_lines(entries, DIALOGUE_LOG_VISIBLE_ROWS);
+    if lines.is_empty() {
+        draw_role_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            640,
+            "(no dialogue yet)",
+            Rect::new(panel.x + 8.0, panel.y + 30.0, panel.width - 16.0, 20.0),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+        return Ok(());
+    }
+    for (index, line) in lines.iter().enumerate() {
+        let rect = Rect::new(
+            panel.x + 8.0,
+            panel.y + 30.0 + index as f32 * 19.0,
+            panel.width - 16.0,
+            19.0,
+        );
+        draw_role_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            640,
+            line,
+            rect,
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    Ok(())
+}
+
 /// Values for one dialogue mock frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DialogueView {
@@ -588,12 +748,25 @@ impl DialogueView {
     }
 }
 
-/// Draw the conversation overlay: dim layer, letterbox bands, portrait panel,
-/// right-aligned wrapped `magc` dialogue text, and wrapped choice boxes.
+/// Draw the conversation overlay with the original (default) presentation.
 pub fn draw_dialogue_screen(
     renderer: &mut Renderer,
     assets: &TextUiAssets,
     view: &DialogueView,
+) -> Result<(), TextError> {
+    draw_dialogue_screen_with_options(renderer, assets, view, &DialogueRenderOptions::default())
+}
+
+/// Draw the conversation overlay with presentation-only QoL options.
+///
+/// With [`DialogueRenderOptions::default`] this follows the exact original
+/// draw sequence (overlay, bands, portrait, box, text, choices) and produces
+/// byte-identical quads.
+pub fn draw_dialogue_screen_with_options(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &DialogueView,
+    options: &DialogueRenderOptions,
 ) -> Result<(), TextError> {
     let layout = UI_LAYOUT.dialogue;
     let screen_width = 640u32;
@@ -629,6 +802,10 @@ pub fn draw_dialogue_screen(
     }
 
     let text = assets.localizer.resolve(&view.text);
+    let plan = dialogue_text_contrast_plan(options.contrast, layout.text_box);
+    if let (Some(backing), Some(color)) = (plan.backing, plan.backing_color) {
+        draw_box(renderer, backing, color, None)?;
+    }
     draw_box(
         renderer,
         layout.text_box,
@@ -636,6 +813,27 @@ pub fn draw_dialogue_screen(
         Some(UI_PLACEHOLDER_BORDER),
     )?;
     let text_rect = inset(layout.text_box, 3.0);
+    let text_style = TextStyle::right().with_color(UI_TEXT_NORMAL);
+    if !plan.outline_offsets.is_empty() {
+        let shadow_style = text_style.with_color(Color::BLACK);
+        for (dx, dy) in &plan.outline_offsets {
+            let shadow_rect = Rect::new(
+                text_rect.x + dx,
+                text_rect.y + dy,
+                text_rect.width,
+                text_rect.height,
+            );
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::MainMenu,
+                screen_width,
+                &text,
+                shadow_rect,
+                &shadow_style,
+            )?;
+        }
+    }
     draw_role_text(
         renderer,
         assets,
@@ -643,7 +841,7 @@ pub fn draw_dialogue_screen(
         screen_width,
         &text,
         text_rect,
-        &TextStyle::right().with_color(UI_TEXT_NORMAL),
+        &text_style,
     )?;
 
     let font = assets.fonts.role(FontRole::MainMenu, screen_width);

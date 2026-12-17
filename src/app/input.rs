@@ -1,0 +1,706 @@
+//! Action-based input mapping for the windowed game loop (QoL first batch).
+//!
+//! Default bindings reproduce the original hard-coded controls:
+//! arrows/WASD for menu and movement, Enter to confirm, Escape/Backspace to
+//! cancel, Space to skip speech, digit/numpad keys for choices, and Escape to
+//! pause. Optional rebinding loads from the documented `[qol.bindings]` table
+//! (stored in the preserved `[qol]` extra map) only when `qol.key_rebinding` is
+//! true. Replay and headless paths never read this module.
+//!
+//! Mouse helpers provide pure sensitivity/invert math and pointer-capture
+//! state transitions. Pointer capture is active only while the option is on,
+//! the window is focused, the game is unpaused, and the right mouse button is
+//! dragging the camera.
+
+use std::collections::BTreeMap;
+
+use winit::keyboard::KeyCode;
+
+use crate::config::QolSection;
+
+/// Logical input action consumed by the window loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InputAction {
+    /// Main-menu selection up.
+    MenuUp,
+    /// Main-menu selection down.
+    MenuDown,
+    /// Main-menu left/right (quit prompt toggle).
+    MenuLeft,
+    /// Main-menu right.
+    MenuRight,
+    /// Confirm/activate.
+    Confirm,
+    /// Cancel/back.
+    Back,
+    /// Pause toggle.
+    Pause,
+    /// Pause prompt Yes (save and quit).
+    PauseYes,
+    /// Pause prompt No (resume).
+    PauseNo,
+    /// Toggle pause prompt Yes/No.
+    PauseToggle,
+    /// Skip the active dialogue speech line.
+    SkipSpeech,
+    /// Move left.
+    MoveLeft,
+    /// Move right.
+    MoveRight,
+    /// Move up.
+    MoveUp,
+    /// Move down.
+    MoveDown,
+    /// Toggle the windowed inventory overlay.
+    ToggleInventory,
+    /// Cycle the view-only inventory category filter.
+    InventoryFilterCycle,
+    /// Save to the current slot (or auto slot).
+    Save,
+    /// Save to the dedicated QoL quicksave slot.
+    Quicksave,
+    /// Load from the dedicated QoL quicksave slot.
+    Quickload,
+    /// Toggle the dialogue history overlay.
+    ToggleDialogueLog,
+    /// Select dialogue choice row `0..=8` (keys 1..=9).
+    ChoiceRow(u8),
+}
+
+impl InputAction {
+    /// All actions in stable order, including choice rows `1..=9`.
+    pub fn all() -> Vec<Self> {
+        let mut actions = vec![
+            Self::MenuUp,
+            Self::MenuDown,
+            Self::MenuLeft,
+            Self::MenuRight,
+            Self::Confirm,
+            Self::Back,
+            Self::Pause,
+            Self::PauseYes,
+            Self::PauseNo,
+            Self::PauseToggle,
+            Self::SkipSpeech,
+            Self::MoveLeft,
+            Self::MoveRight,
+            Self::MoveUp,
+            Self::MoveDown,
+            Self::ToggleInventory,
+            Self::InventoryFilterCycle,
+            Self::Save,
+            Self::Quicksave,
+            Self::Quickload,
+            Self::ToggleDialogueLog,
+        ];
+        actions.extend((0..9u8).map(Self::ChoiceRow));
+        actions
+    }
+
+    /// Stable configuration name for this action.
+    pub fn name(self) -> String {
+        match self {
+            Self::MenuUp => "menu_up".to_owned(),
+            Self::MenuDown => "menu_down".to_owned(),
+            Self::MenuLeft => "menu_left".to_owned(),
+            Self::MenuRight => "menu_right".to_owned(),
+            Self::Confirm => "confirm".to_owned(),
+            Self::Back => "back".to_owned(),
+            Self::Pause => "pause".to_owned(),
+            Self::PauseYes => "pause_yes".to_owned(),
+            Self::PauseNo => "pause_no".to_owned(),
+            Self::PauseToggle => "pause_toggle".to_owned(),
+            Self::SkipSpeech => "skip_speech".to_owned(),
+            Self::MoveLeft => "move_left".to_owned(),
+            Self::MoveRight => "move_right".to_owned(),
+            Self::MoveUp => "move_up".to_owned(),
+            Self::MoveDown => "move_down".to_owned(),
+            Self::ToggleInventory => "toggle_inventory".to_owned(),
+            Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
+            Self::Save => "save".to_owned(),
+            Self::Quicksave => "quicksave".to_owned(),
+            Self::Quickload => "quickload".to_owned(),
+            Self::ToggleDialogueLog => "toggle_dialogue_log".to_owned(),
+            Self::ChoiceRow(row) => format!("choice_{}", row + 1),
+        }
+    }
+
+    /// Parse an action name from `[qol.bindings]`.
+    pub fn parse_name(name: &str) -> Option<Self> {
+        let normalized = name.trim().to_ascii_lowercase();
+        let action = match normalized.as_str() {
+            "menu_up" | "up" => Self::MenuUp,
+            "menu_down" | "down" => Self::MenuDown,
+            "menu_left" | "left" => Self::MenuLeft,
+            "menu_right" | "right" => Self::MenuRight,
+            "confirm" | "accept" => Self::Confirm,
+            "back" | "cancel" => Self::Back,
+            "pause" => Self::Pause,
+            "pause_yes" | "quit_yes" => Self::PauseYes,
+            "pause_no" | "quit_no" => Self::PauseNo,
+            "pause_toggle" => Self::PauseToggle,
+            "skip_speech" | "skip" => Self::SkipSpeech,
+            "move_left" | "left_move" => Self::MoveLeft,
+            "move_right" | "right_move" => Self::MoveRight,
+            "move_up" | "up_move" => Self::MoveUp,
+            "move_down" | "down_move" => Self::MoveDown,
+            "toggle_inventory" | "inventory" => Self::ToggleInventory,
+            "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
+            "save" => Self::Save,
+            "quicksave" | "quick_save" => Self::Quicksave,
+            "quickload" | "quick_load" => Self::Quickload,
+            "toggle_dialogue_log" | "dialogue_log" => Self::ToggleDialogueLog,
+            other => {
+                let row = other
+                    .strip_prefix("choice_")
+                    .or_else(|| other.strip_prefix("choice_row_"))
+                    .or_else(|| other.strip_prefix("choice"))
+                    .and_then(|suffix| suffix.parse::<u8>().ok())
+                    .filter(|row| (1..=9).contains(row))?;
+                Self::ChoiceRow(row - 1)
+            }
+        };
+        Some(action)
+    }
+}
+
+/// Physical-key binding map for logical actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingMap {
+    bindings: BTreeMap<InputAction, Vec<KeyCode>>,
+}
+
+impl Default for BindingMap {
+    fn default() -> Self {
+        Self::original()
+    }
+}
+
+impl BindingMap {
+    /// Original hard-coded controls.
+    pub fn original() -> Self {
+        let mut map = Self {
+            bindings: BTreeMap::new(),
+        };
+        map.bind(InputAction::MenuUp, KeyCode::ArrowUp);
+        map.add_binding(InputAction::MenuUp, KeyCode::KeyW);
+        map.bind(InputAction::MenuDown, KeyCode::ArrowDown);
+        map.add_binding(InputAction::MenuDown, KeyCode::KeyS);
+        map.bind(InputAction::MenuLeft, KeyCode::ArrowLeft);
+        map.add_binding(InputAction::MenuLeft, KeyCode::KeyA);
+        map.bind(InputAction::MenuRight, KeyCode::ArrowRight);
+        map.add_binding(InputAction::MenuRight, KeyCode::KeyD);
+        map.bind(InputAction::Confirm, KeyCode::Enter);
+        map.add_binding(InputAction::Confirm, KeyCode::NumpadEnter);
+        map.bind(InputAction::Back, KeyCode::Escape);
+        map.add_binding(InputAction::Back, KeyCode::Backspace);
+        map.bind(InputAction::Pause, KeyCode::Escape);
+        map.bind(InputAction::PauseYes, KeyCode::KeyY);
+        map.bind(InputAction::PauseNo, KeyCode::KeyN);
+        for key in [
+            KeyCode::ArrowLeft,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::Tab,
+        ] {
+            map.bind(InputAction::PauseToggle, key);
+        }
+        map.bind(InputAction::SkipSpeech, KeyCode::Space);
+        map.bind(InputAction::MoveLeft, KeyCode::ArrowLeft);
+        map.add_binding(InputAction::MoveLeft, KeyCode::KeyA);
+        map.bind(InputAction::MoveRight, KeyCode::ArrowRight);
+        map.add_binding(InputAction::MoveRight, KeyCode::KeyD);
+        map.bind(InputAction::MoveUp, KeyCode::ArrowUp);
+        map.add_binding(InputAction::MoveUp, KeyCode::KeyW);
+        map.bind(InputAction::MoveDown, KeyCode::ArrowDown);
+        map.add_binding(InputAction::MoveDown, KeyCode::KeyS);
+        map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
+        map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);
+        map.bind(InputAction::Save, KeyCode::F6);
+        map.bind(InputAction::Quicksave, KeyCode::F5);
+        map.bind(InputAction::Quickload, KeyCode::F9);
+        map.bind(InputAction::ToggleDialogueLog, KeyCode::KeyL);
+        let rows = [
+            (0u8, KeyCode::Digit1, KeyCode::Numpad1),
+            (1u8, KeyCode::Digit2, KeyCode::Numpad2),
+            (2u8, KeyCode::Digit3, KeyCode::Numpad3),
+            (3u8, KeyCode::Digit4, KeyCode::Numpad4),
+            (4u8, KeyCode::Digit5, KeyCode::Numpad5),
+            (5u8, KeyCode::Digit6, KeyCode::Numpad6),
+            (6u8, KeyCode::Digit7, KeyCode::Numpad7),
+            (7u8, KeyCode::Digit8, KeyCode::Numpad8),
+            (8u8, KeyCode::Digit9, KeyCode::Numpad9),
+        ];
+        for (row, digit, numpad) in rows {
+            map.bind(InputAction::ChoiceRow(row), digit);
+            map.add_binding(InputAction::ChoiceRow(row), numpad);
+        }
+        map
+    }
+
+    /// Keys bound to `action`.
+    pub fn keys_for(&self, action: InputAction) -> &[KeyCode] {
+        self.bindings.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// True when `key` is bound to `action`.
+    pub fn is_bound(&self, action: InputAction, key: KeyCode) -> bool {
+        self.keys_for(action).contains(&key)
+    }
+
+    /// All actions bound to `key`, in stable action order.
+    pub fn actions_for_key(&self, key: KeyCode) -> Vec<InputAction> {
+        self.bindings
+            .iter()
+            .filter(|(_, keys)| keys.contains(&key))
+            .map(|(action, _)| *action)
+            .collect()
+    }
+
+    /// Replace all keys for `action` with `key`.
+    pub fn bind(&mut self, action: InputAction, key: KeyCode) {
+        self.bindings.insert(action, vec![key]);
+    }
+
+    /// Add a key to `action` without removing existing keys.
+    pub fn add_binding(&mut self, action: InputAction, key: KeyCode) {
+        let keys = self.bindings.entry(action).or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+
+    /// Reset every action to the original hard-coded binding.
+    pub fn reset_defaults(&mut self) {
+        *self = Self::original();
+    }
+
+    /// Other actions currently bound to `key`.
+    pub fn conflicts(&self, action: InputAction, key: KeyCode) -> Vec<InputAction> {
+        self.actions_for_key(key)
+            .into_iter()
+            .filter(|candidate| *candidate != action)
+            .collect()
+    }
+
+    /// Apply bindings from a `[qol.bindings]` table. Each key is an action name
+    /// (for example `confirm` or `choice_1`) and each value is a key name or
+    /// array of key names (for example `"Space"` or `["ArrowUp", "W"]`).
+    /// Returns human-readable warnings for unknown actions/keys.
+    pub fn apply_custom_table(&mut self, table: &toml::Table) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (action_name, value) in table {
+            let Some(action) = InputAction::parse_name(action_name) else {
+                warnings.push(format!(
+                    "qol.bindings: unknown action '{action_name}' ignored"
+                ));
+                continue;
+            };
+            let key_names: Vec<String> = match value {
+                toml::Value::String(name) => vec![name.clone()],
+                toml::Value::Array(items) => items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect(),
+                _ => {
+                    warnings.push(format!(
+                        "qol.bindings.{action_name}: expected a key name or array of key names"
+                    ));
+                    continue;
+                }
+            };
+            let mut keys = Vec::new();
+            for key_name in key_names {
+                match parse_key_name(&key_name) {
+                    Some(key) => keys.push(key),
+                    None => warnings.push(format!(
+                        "qol.bindings.{action_name}: unknown key '{key_name}' ignored"
+                    )),
+                }
+            }
+            if keys.is_empty() {
+                warnings.push(format!(
+                    "qol.bindings.{action_name}: no valid keys; keeping default binding"
+                ));
+                continue;
+            }
+            self.bindings.insert(action, keys);
+        }
+        warnings
+    }
+
+    /// Build the binding map from a resolved `[qol]` section. Custom bindings
+    /// are loaded from `[qol.bindings]` only when `qol.key_rebinding` is true;
+    /// with the default `false` the original bindings are always used.
+    pub fn from_qol(qol: &QolSection) -> (Self, Vec<String>) {
+        let mut map = Self::original();
+        let mut warnings = Vec::new();
+        if qol.key_rebinding {
+            match qol.extra.get("bindings") {
+                Some(toml::Value::Table(table)) => {
+                    warnings.extend(map.apply_custom_table(table));
+                }
+                Some(_) => warnings
+                    .push("qol.bindings: expected a table of action = key bindings".to_owned()),
+                None => {}
+            }
+        }
+        (map, warnings)
+    }
+}
+
+/// Parse a human-readable key name (`Space`, `ArrowUp`, `W`, `Digit1`, `F5`,
+/// `NumpadEnter`, ...) into a winit physical key code.
+pub fn parse_key_name(name: &str) -> Option<KeyCode> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(|ch| !matches!(ch, ' ' | '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let code = match compact.as_str() {
+        "arrowup" | "up" => KeyCode::ArrowUp,
+        "arrowdown" | "down" => KeyCode::ArrowDown,
+        "arrowleft" | "left" => KeyCode::ArrowLeft,
+        "arrowright" | "right" => KeyCode::ArrowRight,
+        "enter" | "return" => KeyCode::Enter,
+        "numpadenter" | "numenter" => KeyCode::NumpadEnter,
+        "escape" | "esc" => KeyCode::Escape,
+        "backspace" | "back" => KeyCode::Backspace,
+        "space" | "spacebar" => KeyCode::Space,
+        "tab" => KeyCode::Tab,
+        "f1" => KeyCode::F1,
+        "f2" => KeyCode::F2,
+        "f3" => KeyCode::F3,
+        "f4" => KeyCode::F4,
+        "f5" => KeyCode::F5,
+        "f6" => KeyCode::F6,
+        "f7" => KeyCode::F7,
+        "f8" => KeyCode::F8,
+        "f9" => KeyCode::F9,
+        "f10" => KeyCode::F10,
+        "f11" => KeyCode::F11,
+        "f12" => KeyCode::F12,
+        "digit0" | "0" => KeyCode::Digit0,
+        "digit1" | "1" => KeyCode::Digit1,
+        "digit2" | "2" => KeyCode::Digit2,
+        "digit3" | "3" => KeyCode::Digit3,
+        "digit4" | "4" => KeyCode::Digit4,
+        "digit5" | "5" => KeyCode::Digit5,
+        "digit6" | "6" => KeyCode::Digit6,
+        "digit7" | "7" => KeyCode::Digit7,
+        "digit8" | "8" => KeyCode::Digit8,
+        "digit9" | "9" => KeyCode::Digit9,
+        "numpad0" | "num0" => KeyCode::Numpad0,
+        "numpad1" | "num1" => KeyCode::Numpad1,
+        "numpad2" | "num2" => KeyCode::Numpad2,
+        "numpad3" | "num3" => KeyCode::Numpad3,
+        "numpad4" | "num4" => KeyCode::Numpad4,
+        "numpad5" | "num5" => KeyCode::Numpad5,
+        "numpad6" | "num6" => KeyCode::Numpad6,
+        "numpad7" | "num7" => KeyCode::Numpad7,
+        "numpad8" | "num8" => KeyCode::Numpad8,
+        "numpad9" | "num9" => KeyCode::Numpad9,
+        "a" | "keya" => KeyCode::KeyA,
+        "b" | "keyb" => KeyCode::KeyB,
+        "c" | "keyc" => KeyCode::KeyC,
+        "d" | "keyd" => KeyCode::KeyD,
+        "e" | "keye" => KeyCode::KeyE,
+        "f" | "keyf" => KeyCode::KeyF,
+        "g" | "keyg" => KeyCode::KeyG,
+        "h" | "keyh" => KeyCode::KeyH,
+        "i" | "keyi" => KeyCode::KeyI,
+        "j" | "keyj" => KeyCode::KeyJ,
+        "k" | "keyk" => KeyCode::KeyK,
+        "l" | "keyl" => KeyCode::KeyL,
+        "m" | "keym" => KeyCode::KeyM,
+        "n" | "keyn" => KeyCode::KeyN,
+        "o" | "keyo" => KeyCode::KeyO,
+        "p" | "keyp" => KeyCode::KeyP,
+        "q" | "keyq" => KeyCode::KeyQ,
+        "r" | "keyr" => KeyCode::KeyR,
+        "s" | "keys" => KeyCode::KeyS,
+        "t" | "keyt" => KeyCode::KeyT,
+        "u" | "keyu" => KeyCode::KeyU,
+        "v" | "keyv" => KeyCode::KeyV,
+        "w" | "keyw" => KeyCode::KeyW,
+        "x" | "keyx" => KeyCode::KeyX,
+        "y" | "keyy" => KeyCode::KeyY,
+        "z" | "keyz" => KeyCode::KeyZ,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Mouse sensitivity and invert-Y settings mapped from `[qol]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouseSettings {
+    /// Relative motion multiplier (`0.1..=10.0`; default `1.0`).
+    pub sensitivity: f32,
+    /// Invert vertical relative motion.
+    pub invert_y: bool,
+}
+
+impl Default for MouseSettings {
+    fn default() -> Self {
+        Self {
+            sensitivity: 1.0,
+            invert_y: false,
+        }
+    }
+}
+
+impl MouseSettings {
+    /// Build sanitized mouse settings from the resolved `[qol]` section.
+    pub fn from_qol(qol: &QolSection) -> Self {
+        let sensitivity =
+            if qol.mouse_sensitivity.is_finite() && (0.1..=10.0).contains(&qol.mouse_sensitivity) {
+                qol.mouse_sensitivity
+            } else {
+                1.0
+            };
+        Self {
+            sensitivity,
+            invert_y: qol.invert_y,
+        }
+    }
+
+    /// True for the original 1.0 / non-inverted behavior.
+    pub fn is_default(&self) -> bool {
+        (self.sensitivity - 1.0).abs() < f32::EPSILON && !self.invert_y
+    }
+
+    /// Scale relative mouse motion by sensitivity and optionally invert Y.
+    /// Default settings return the input delta unchanged.
+    pub fn apply_delta(&self, delta: (f32, f32)) -> (f32, f32) {
+        let dx = delta.0 * self.sensitivity;
+        let dy = delta.1 * self.sensitivity;
+        (dx, if self.invert_y { -dy } else { dy })
+    }
+}
+
+/// Pointer capture state for `qol.pointer_capture`.
+///
+/// Capture is active only while enabled, focused, unpaused, in game, and the
+/// right mouse button is dragging the camera. With the option off (default)
+/// it is never active and the window makes no cursor-grab calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PointerCaptureState {
+    enabled: bool,
+    active: bool,
+}
+
+impl PointerCaptureState {
+    /// Create state with the option flag.
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            active: false,
+        }
+    }
+
+    /// Whether the option is enabled.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Whether capture should currently be applied.
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    /// Recompute active capture from window state and return the new value.
+    pub fn update(
+        &mut self,
+        focused: bool,
+        dragging_camera: bool,
+        in_game: bool,
+        paused: bool,
+    ) -> bool {
+        self.active = self.enabled && focused && dragging_camera && in_game && !paused;
+        self.active
+    }
+
+    /// Release capture immediately (focus loss, pause, menu).
+    pub fn release(&mut self) -> bool {
+        let was_active = self.active;
+        self.active = false;
+        was_active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_bindings_match_original_controls() {
+        let map = BindingMap::original();
+        assert!(map.is_bound(InputAction::MenuUp, KeyCode::ArrowUp));
+        assert!(map.is_bound(InputAction::MenuUp, KeyCode::KeyW));
+        assert!(map.is_bound(InputAction::MenuDown, KeyCode::KeyS));
+        assert!(map.is_bound(InputAction::MenuLeft, KeyCode::KeyA));
+        assert!(map.is_bound(InputAction::MenuRight, KeyCode::KeyD));
+        assert!(map.is_bound(InputAction::Confirm, KeyCode::Enter));
+        assert!(map.is_bound(InputAction::Confirm, KeyCode::NumpadEnter));
+        assert!(map.is_bound(InputAction::Back, KeyCode::Escape));
+        assert!(map.is_bound(InputAction::Back, KeyCode::Backspace));
+        assert!(map.is_bound(InputAction::Pause, KeyCode::Escape));
+        assert!(map.is_bound(InputAction::PauseYes, KeyCode::KeyY));
+        assert!(map.is_bound(InputAction::PauseNo, KeyCode::KeyN));
+        assert!(map.is_bound(InputAction::PauseToggle, KeyCode::Tab));
+        assert!(map.is_bound(InputAction::SkipSpeech, KeyCode::Space));
+        assert!(map.is_bound(InputAction::MoveLeft, KeyCode::ArrowLeft));
+        assert!(map.is_bound(InputAction::MoveLeft, KeyCode::KeyA));
+        assert!(map.is_bound(InputAction::MoveDown, KeyCode::KeyS));
+        assert!(map.is_bound(InputAction::MoveUp, KeyCode::KeyW));
+        assert!(map.is_bound(InputAction::MoveRight, KeyCode::KeyD));
+        let digits = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+        ];
+        let numpads = [
+            KeyCode::Numpad1,
+            KeyCode::Numpad2,
+            KeyCode::Numpad3,
+            KeyCode::Numpad4,
+            KeyCode::Numpad5,
+            KeyCode::Numpad6,
+            KeyCode::Numpad7,
+            KeyCode::Numpad8,
+            KeyCode::Numpad9,
+        ];
+        for row in 0..9u8 {
+            assert!(map.is_bound(InputAction::ChoiceRow(row), digits[row as usize]));
+            assert!(map.is_bound(InputAction::ChoiceRow(row), numpads[row as usize]));
+        }
+        assert!(map.is_bound(InputAction::ChoiceRow(0), KeyCode::Digit1));
+        assert!(map.is_bound(InputAction::ChoiceRow(8), KeyCode::Digit9));
+        assert!(map.is_bound(InputAction::ChoiceRow(0), KeyCode::Numpad1));
+        assert!(map.is_bound(InputAction::ChoiceRow(8), KeyCode::Numpad9));
+        assert!(
+            map.actions_for_key(KeyCode::Digit1)
+                .contains(&InputAction::ChoiceRow(0))
+        );
+        // Escape intentionally maps to both Back and Pause; each context uses
+        // only the action it handles.
+        let escape = map.actions_for_key(KeyCode::Escape);
+        assert!(escape.contains(&InputAction::Back));
+        assert!(escape.contains(&InputAction::Pause));
+        assert_eq!(
+            map.conflicts(InputAction::Pause, KeyCode::Escape),
+            vec![InputAction::Back]
+        );
+    }
+
+    #[test]
+    fn custom_rebinding_loads_only_when_enabled() {
+        let table: toml::Table =
+            toml::from_str("confirm = \"Space\"\nmove_up = [\"ArrowUp\", \"I\"]\nchoice_1 = \"Numpad1\"\nunknown_action = \"X\"\nconfirm_bad = 3\n").expect("table");
+        let mut map = BindingMap::original();
+        let warnings = map.apply_custom_table(&table);
+        assert_eq!(map.keys_for(InputAction::Confirm), &[KeyCode::Space]);
+        assert_eq!(
+            map.keys_for(InputAction::MoveUp),
+            &[KeyCode::ArrowUp, KeyCode::KeyI]
+        );
+        assert_eq!(map.keys_for(InputAction::ChoiceRow(0)), &[KeyCode::Numpad1]);
+        assert!(warnings.iter().any(|w| w.contains("unknown_action")));
+        assert!(warnings.iter().any(|w| w.contains("confirm_bad")));
+
+        let mut qol = QolSection::default();
+        qol.key_rebinding = true;
+        qol.extra
+            .insert("bindings".to_owned(), toml::Value::Table(table.clone()));
+        let (custom, warnings) = BindingMap::from_qol(&qol);
+        assert!(warnings.iter().any(|w| w.contains("unknown_action")));
+        assert_eq!(custom.keys_for(InputAction::Confirm), &[KeyCode::Space]);
+
+        let mut disabled = qol.clone();
+        disabled.key_rebinding = false;
+        let (original, warnings) = BindingMap::from_qol(&disabled);
+        assert!(warnings.is_empty());
+        assert_eq!(
+            original.keys_for(InputAction::Confirm),
+            &[KeyCode::Enter, KeyCode::NumpadEnter]
+        );
+    }
+
+    #[test]
+    fn mouse_sensitivity_and_invert_math() {
+        let original = MouseSettings::default();
+        assert!(original.is_default());
+        assert_eq!(original.apply_delta((10.0, -4.0)), (10.0, -4.0));
+
+        let scaled = MouseSettings {
+            sensitivity: 2.5,
+            invert_y: false,
+        };
+        assert_eq!(scaled.apply_delta((10.0, -4.0)), (25.0, -10.0));
+
+        let inverted = MouseSettings {
+            sensitivity: 0.5,
+            invert_y: true,
+        };
+        assert_eq!(inverted.apply_delta((10.0, -4.0)), (5.0, 2.0));
+
+        let mut qol = QolSection::default();
+        qol.mouse_sensitivity = 3.0;
+        qol.invert_y = true;
+        let settings = MouseSettings::from_qol(&qol);
+        assert_eq!(settings.sensitivity, 3.0);
+        assert!(settings.invert_y);
+        qol.mouse_sensitivity = f32::NAN;
+        assert_eq!(MouseSettings::from_qol(&qol).sensitivity, 1.0);
+    }
+
+    #[test]
+    fn pointer_capture_is_only_active_when_enabled_focused_and_dragging() {
+        let mut disabled = PointerCaptureState::new(false);
+        assert!(!disabled.update(true, true, true, false));
+        assert!(!disabled.active());
+
+        let mut enabled = PointerCaptureState::new(true);
+        assert!(enabled.update(true, true, true, false));
+        assert!(enabled.active());
+        assert!(!enabled.update(false, true, true, false));
+        assert!(!enabled.active());
+        assert!(!enabled.update(true, false, true, false));
+        assert!(!enabled.update(true, true, true, true));
+        assert!(!enabled.update(true, true, false, false));
+        assert!(enabled.update(true, true, true, false));
+        assert!(enabled.release());
+        assert!(!enabled.active());
+        assert!(!enabled.release());
+    }
+
+    #[test]
+    fn key_name_parser_covers_default_and_custom_keys() {
+        assert_eq!(parse_key_name("Space"), Some(KeyCode::Space));
+        assert_eq!(parse_key_name("arrow-up"), Some(KeyCode::ArrowUp));
+        assert_eq!(parse_key_name("F5"), Some(KeyCode::F5));
+        assert_eq!(parse_key_name("NumpadEnter"), Some(KeyCode::NumpadEnter));
+        assert_eq!(parse_key_name("KeyW"), Some(KeyCode::KeyW));
+        assert_eq!(parse_key_name("Digit1"), Some(KeyCode::Digit1));
+        assert_eq!(parse_key_name("NotAKey"), None);
+        for action in InputAction::all() {
+            assert_eq!(
+                InputAction::parse_name(&action.name()),
+                Some(action),
+                "action name round trip for {:?}",
+                action
+            );
+        }
+    }
+}

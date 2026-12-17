@@ -7,11 +7,18 @@
 //!   input, audio runtime, and save-on-exit.
 //! - [`common`]: shared settings resolution, save-target loading, UI asset
 //!   fallback, audio runtime, and session rendering helpers.
+//! - [`input`]: action-based binding map, mouse sensitivity/invert math, and
+//!   pointer-capture state for QoL input options.
+//! - [`inventory_view`]: view-only inventory sorting/filtering and verified
+//!   item comparison tooltip data over snapshots.
 //!
-//! See `docs/notes/game-loop-implementation.md`.
+//! See `docs/notes/game-loop-implementation.md` and
+//! `docs/notes/qol-implementation.md`.
 
 pub mod cli;
 pub mod common;
+pub mod input;
+pub mod inventory_view;
 pub mod replay;
 pub mod replay_input;
 pub mod window;

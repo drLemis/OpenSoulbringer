@@ -11,18 +11,20 @@ use crate::audio::{
 };
 use crate::config::root::find_child_ci;
 use crate::config::{
-    CliOverrides, Config, ConfigEnv, DisplaySection, LanguageSetting, ResolveRequest,
-    ResolvedConfig, normalize_root,
+    CliOverrides, Config, ConfigEnv, DisplaySection, LanguageSetting, QolSection, ResolveRequest,
+    ResolvedConfig, SaveSection, normalize_root,
 };
 use crate::dialogue::load_uni_dictionary;
 use crate::renderer::{Color, PresentOptions, PresentRect, Renderer, RgbaFrame, present_rect};
 use crate::save::{
-    SaveDat, configured_save_dat_path, configured_slot_paths, resolve_data_dir, save_folder,
+    QUICKSAVE_METADATA_FILE_NAME, QuickSaveMetadata, SaveDat, WriteOptions,
+    configured_quicksave_paths, configured_save_dat_path, configured_slot_paths, resolve_data_dir,
+    save_folder, write_file_with_options,
 };
 use crate::session::{GameSession, SessionConfig};
 use crate::text::{
-    DialogueView as TextDialogueView, HudView as TextHudView, TextUiAssets, draw_dialogue_screen,
-    draw_hud_screen,
+    DialogueRenderOptions, DialogueView as TextDialogueView, HudView as TextHudView, TextUiAssets,
+    choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
 };
 use crate::world::{WorldRenderResources, draw_world_snapshot};
 
@@ -169,21 +171,36 @@ impl AppContext {
         None
     }
 
-    /// Save the session to a slot under the configured save directory.
-    /// Returns the written slot directory.
+    /// Hardening options mapped from `[save] atomic` and `[save] backups`.
+    pub fn write_options(&self) -> WriteOptions {
+        write_options_from_save(&self.resolved.effective.save)
+    }
+
+    /// Whether `[save] quicksave` enables the dedicated QoL quicksave slot.
+    pub fn quicksave_enabled(&self) -> bool {
+        self.resolved.effective.save.quicksave
+    }
+
+    /// Save the session to a slot under the configured save directory using
+    /// the resolved `[save]` hardening options. Returns the written slot dir.
     pub fn save_session_slot(
         &self,
         session: &mut GameSession,
         slot: i32,
         metadata: Option<(&str, i16, u32)>,
     ) -> AppResult<PathBuf> {
+        let options = self.write_options();
         match self.save_dir_override() {
             None => {
                 let result = match metadata {
                     Some((name, level, timestamp)) => session
-                        .save_slot_with_metadata(slot, name, level, timestamp)
+                        .save_slot_with_metadata_with_options(
+                            slot, name, level, timestamp, &options,
+                        )
                         .map(|paths| paths.slot_dir),
-                    None => session.save_slot(slot).map(|paths| paths.slot_dir),
+                    None => session
+                        .save_slot_with_options(slot, &options)
+                        .map(|paths| paths.slot_dir),
                 };
                 result.map_err(|error| {
                     AppError::runtime(format!("save failed for slot {slot}: {error}"))
@@ -191,12 +208,14 @@ impl AppContext {
             }
             Some(dir) => {
                 let paths = configured_slot_paths(&self.game_root, Some(dir), slot);
-                session.save_to_path(&paths.slot_dir).map_err(|error| {
-                    AppError::runtime(format!(
-                        "save failed to {}: {error}",
-                        paths.slot_dir.display()
-                    ))
-                })?;
+                session
+                    .save_to_path_with_options(&paths.slot_dir, &options)
+                    .map_err(|error| {
+                        AppError::runtime(format!(
+                            "save failed to {}: {error}",
+                            paths.slot_dir.display()
+                        ))
+                    })?;
                 if let Some((name, level, timestamp)) = metadata {
                     if (0..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
                         let dat_path = configured_save_dat_path(&self.game_root, Some(dir));
@@ -214,18 +233,143 @@ impl AppContext {
                                     dat_path.display()
                                 ))
                             })?;
-                        table.write(&dat_path).map_err(|error| {
-                            AppError::runtime(format!(
-                                "cannot write save metadata {}: {error}",
-                                dat_path.display()
-                            ))
-                        })?;
+                        table
+                            .write_with_options(&dat_path, &options)
+                            .map_err(|error| {
+                                AppError::runtime(format!(
+                                    "cannot write save metadata {}: {error}",
+                                    dat_path.display()
+                                ))
+                            })?;
                     }
                 }
                 Ok(paths.slot_dir)
             }
         }
     }
+
+    /// Save to the dedicated QoL quicksave slot with a sidecar metadata file,
+    /// honoring `[save] dir`, `[save] atomic`, and `[save] backups`. Never
+    /// touches original slots or `save.dat`.
+    pub fn save_quick_session(&self, session: &mut GameSession) -> AppResult<PathBuf> {
+        if !self.quicksave_enabled() {
+            return Err(AppError::runtime(
+                "quicksave is disabled ([save] quicksave = false)",
+            ));
+        }
+        let options = self.write_options();
+        match self.save_dir_override() {
+            None => session
+                .save_quick_with_options(&options)
+                .map(|paths| paths.slot_dir)
+                .map_err(|error| AppError::runtime(format!("quicksave failed: {error}"))),
+            Some(dir) => {
+                let paths = configured_quicksave_paths(&self.game_root, Some(dir));
+                session
+                    .save_to_path_with_options(&paths.slot_dir, &options)
+                    .map_err(|error| {
+                        AppError::runtime(format!(
+                            "quicksave failed to {}: {error}",
+                            paths.slot_dir.display()
+                        ))
+                    })?;
+                let (area, map) = match session.map() {
+                    Some(world) => (world.entry().level.clone(), world.entry().map_file.clone()),
+                    None => (String::new(), String::new()),
+                };
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                let metadata = QuickSaveMetadata::new(
+                    timestamp,
+                    area,
+                    map,
+                    session.tick_count(),
+                    session.seed(),
+                    crate::VERSION,
+                );
+                let bytes = metadata.to_json().map_err(|error| {
+                    AppError::runtime(format!("quicksave metadata failed: {error}"))
+                })?;
+                let metadata_path = paths.slot_dir.join(QUICKSAVE_METADATA_FILE_NAME);
+                write_file_with_options(&metadata_path, &bytes, &options).map_err(|error| {
+                    AppError::runtime(format!(
+                        "cannot write quicksave metadata {}: {error}",
+                        metadata_path.display()
+                    ))
+                })?;
+                Ok(paths.slot_dir)
+            }
+        }
+    }
+
+    /// Load from the dedicated QoL quicksave slot. Empty slots, missing
+    /// components, and corrupt metadata return clear errors and leave the live
+    /// session unchanged.
+    pub fn load_quick_session(&self, session: &mut GameSession) -> AppResult<String> {
+        if !self.quicksave_enabled() {
+            return Err(AppError::runtime(
+                "quickload is disabled ([save] quicksave = false)",
+            ));
+        }
+        match self.save_dir_override() {
+            None => {
+                session
+                    .load_quick()
+                    .map_err(|error| AppError::runtime(format!("quickload failed: {error}")))?;
+                let dir = session.quicksave_paths().slot_dir;
+                Ok(format!(
+                    "slot {} ({})",
+                    crate::save::QUICKSAVE_SLOT,
+                    dir.display()
+                ))
+            }
+            Some(dir) => {
+                let paths = configured_quicksave_paths(&self.game_root, Some(dir));
+                let metadata_path = paths.slot_dir.join(QUICKSAVE_METADATA_FILE_NAME);
+                if metadata_path.is_file() {
+                    let bytes = std::fs::read(&metadata_path).map_err(|error| {
+                        AppError::runtime(format!(
+                            "quickload failed: cannot read quicksave metadata {}: {error}",
+                            metadata_path.display()
+                        ))
+                    })?;
+                    QuickSaveMetadata::from_json(&bytes).map_err(|error| {
+                        AppError::runtime(format!(
+                            "quickload failed: invalid quicksave metadata: {error}"
+                        ))
+                    })?;
+                }
+                session.load_from_path(&paths.slot_dir).map_err(|error| {
+                    AppError::runtime(format!(
+                        "quickload failed for {}: {error}",
+                        paths.slot_dir.display()
+                    ))
+                })?;
+                Ok(format!(
+                    "slot {} ({})",
+                    crate::save::QUICKSAVE_SLOT,
+                    paths.slot_dir.display()
+                ))
+            }
+        }
+    }
+}
+
+/// Map `[save] atomic` / `[save] backups` to save write options. Defaults
+/// (`true`/`true`) equal [`WriteOptions::default`].
+pub fn write_options_from_save(save: &SaveSection) -> WriteOptions {
+    WriteOptions {
+        atomic: save.atomic,
+        backups: save.backups,
+        backup_retention: crate::save::DEFAULT_BACKUP_RETENTION,
+    }
+}
+
+/// Map `[qol] subtitle_contrast` to windowed dialogue presentation options.
+pub fn dialogue_render_options_from_qol(qol: &QolSection) -> DialogueRenderOptions {
+    DialogueRenderOptions::with_contrast(qol.subtitle_contrast)
 }
 
 /// Load a save target into `session`, returning a short description.
@@ -492,13 +636,7 @@ pub fn dialogue_view_from_session(
         .choices
         .iter()
         .enumerate()
-        .map(|(index, choice)| {
-            if number_choices {
-                format!("{}. {}", index + 1, choice.text)
-            } else {
-                choice.text.clone()
-            }
-        })
+        .map(|(index, choice)| choice_row_label(index, &choice.text, number_choices))
         .collect();
     Some(TextDialogueView {
         text,
@@ -509,7 +647,8 @@ pub fn dialogue_view_from_session(
     })
 }
 
-/// Draw the HUD and active dialogue overlay onto the current renderer frame.
+/// Draw the HUD and active dialogue overlay onto the current renderer frame
+/// with the original (default) dialogue presentation.
 pub fn draw_session_overlays(
     renderer: &mut Renderer,
     session: &GameSession,
@@ -517,13 +656,34 @@ pub fn draw_session_overlays(
     hovered_row: Option<usize>,
     number_choices: bool,
 ) -> Result<(), String> {
+    draw_session_overlays_with_options(
+        renderer,
+        session,
+        ui,
+        hovered_row,
+        number_choices,
+        DialogueRenderOptions::default(),
+    )
+}
+
+/// Draw the HUD and active dialogue overlay with windowed QoL presentation
+/// options. Replay/headless paths always use the default options.
+pub fn draw_session_overlays_with_options(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+    hovered_row: Option<usize>,
+    number_choices: bool,
+    render_options: DialogueRenderOptions,
+) -> Result<(), String> {
     let Some(assets) = ui else {
         return Ok(());
     };
     let hud = hud_view_from_session(session);
     draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
     if let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
-        draw_dialogue_screen(renderer, assets, &dialogue).map_err(|error| error.to_string())?;
+        draw_dialogue_screen_with_options(renderer, assets, &dialogue, &render_options)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
