@@ -841,3 +841,13 @@ Verified with `SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer
 - Existing synthetic `session`, `session_integration`, `session_ai_combat`, and `session_hardening` tests passed.
 
 Remaining blockers are listed in `docs/notes/script-closure-implementation.md` section 7 (P1/P2 AI controller stack, save/QUESTLOG wiring, renderer/UI consumers, exact capture/fade/camera curves, deferred predicates, save-load hook path, and full all-map audit).
+## 9. P6.2 P1 Script Closure Status (2026-12-17)
+
+Status: P1 wave implemented on local branch `main` without a commit. Details, command semantics, before/after histograms, and test results are in `docs/notes/script-closure-p1.md`. No original game launch occurred.
+
+- All 114 P1 corpus commands and all 28 P2 corpus commands now route to typed state, recorded intents, or existing module handlers. All 267 corpus action commands are routed.
+- All-map SETUP/EnteringMap/TempSetup audit over 58 maps changed from 9 distinct failing commands and 19 error records across 13 maps to 0 errors. Remaining unsupported commands are 12 zero-use engine-only action commands listed in `docs/notes/script-closure-p1.md` section 1.2.
+- Typed save/load wiring covers `QUESTLOG`, `CHAR_MACRO_MAN`, `HEX_STONE`, `HEXCOMPLIST`, and `CHARSET`. Untouched `save-1` resave remains byte-identical.
+- G1 quest/reward/profile/message state, G2 macros/hex stones/hex compass/charset/mcap/GainMP, G6 panels/message pump/epilogue/credits/game over, G7 props/doves/lights/effects/theft records, G8 filters/controller wrappers/sight/alignment, and G9 cart positions/predicates/`CC-`/`HSACTIVE-`/`FLYING-`/`GOTORE-` are closed at session state level.
+- Deferred to later work: UI and renderer consumers for recorded state, full P6.4 AI execution for wrapper controls, save-load `EnteringMap`/`TempSetup` call-path decision, and typed persistence for profile flags and mcap overrides.
+- Tests: synthetic `tests/session_closure_p1.rs` (5 passed), ignored `tests/session_closure_p1_real_data.rs` (4 passed), existing closure/real-data ignored suites (14 total ignored passed), full `cargo test --lib --tests --no-fail-fast` (507 passed, 0 failed, 42 ignored), and `cargo fmt -- --check` clean.

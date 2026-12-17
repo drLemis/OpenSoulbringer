@@ -16,6 +16,7 @@ use super::GameSession;
 use super::events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 use super::host::SessionEntityContext;
 use super::presentation::{PresentationState, QuestLog};
+use super::script_state::ScriptMetaState;
 use super::state::PendingWait;
 
 /// Compact map header/summary derived from the active `WorldSnapshot`.
@@ -237,6 +238,8 @@ pub struct GameSnapshot {
     pub scripts: ScriptStateSnapshot,
     pub presentation: PresentationState,
     pub quest_log: QuestLog,
+    pub script_meta: ScriptMetaState,
+    pub remembered_ep: Option<u32>,
     pub audio: AudioSnapshot,
     pub audio_events: Vec<AudioEvent>,
     pub save: SaveInfo,
@@ -278,6 +281,11 @@ impl GameSnapshot {
         copy.ai_combat.recent_attack_requests.clear();
         copy.ai_combat.pending_rewards.clear();
         copy.ai_combat.recent_combat_events.clear();
+        copy.script_meta.profile_flags.clear();
+        copy.script_meta.mcap_overrides.clear();
+        for character in &mut copy.entities.characters {
+            character.ai = crate::entity::CharacterAiState::default();
+        }
         // Presentation/audio runtime state is regenerated on load, not stored
         // by the original save format.
         copy.presentation = PresentationState::default();
@@ -406,6 +414,8 @@ pub(crate) fn build_game_snapshot(session: &GameSession) -> GameSnapshot {
         },
         presentation: session.presentation.clone(),
         quest_log: session.quest_log.clone(),
+        script_meta: session.script_meta.clone(),
+        remembered_ep: session.remembered_ep,
         audio: {
             let mut audio = session.audio.snapshot();
             audio.event_count = session.audio.events().len();

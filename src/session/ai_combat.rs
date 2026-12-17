@@ -92,6 +92,27 @@ impl SessionCombatWorld<'_> {
     fn actor_id(&self, id: u32) -> Option<ActorId> {
         self.actor_map.get(&CharacterId(id)).copied()
     }
+
+    /// Apply a progression delta to `Character.ep` (`char+0x34`).
+    ///
+    /// The original `AwardEP`/`ChangeXP` field is open; this session uses the
+    /// verified `+0x34` EP field for both rewards so `RememberEP`/`EPCHANGED`
+    /// observe the mutation and it round-trips through the `P` save record.
+    fn apply_progression_delta(&mut self, target: &str, delta: i64) {
+        let Some(id) = self
+            .entities
+            .find_character_by_name(target)
+            .map(|character| character.id)
+        else {
+            return;
+        };
+        if let Ok(character) = self.entities.character_mut(id) {
+            let next = i64::from(character.ep)
+                .saturating_add(delta)
+                .clamp(0, i64::from(u32::MAX));
+            character.ep = next as u32;
+        }
+    }
 }
 
 fn packed_stat_from_float(value: f32) -> i16 {
@@ -246,6 +267,24 @@ impl CombatWorld for SessionCombatWorld<'_> {
             .get(&key.to_ascii_lowercase())
             .copied()
             .map(|value| value as i16)
+    }
+
+    fn on_award_ep(&mut self, key: &str) {
+        let value = self
+            .variables
+            .get(&key.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
+        self.apply_progression_delta("P", value);
+    }
+
+    fn on_change_xp(&mut self, target: &str, key: &str) {
+        let value = self
+            .variables
+            .get(&key.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
+        self.apply_progression_delta(target, value);
     }
 
     fn on_damaged_cleared(&mut self, id: u32) {
@@ -550,6 +589,30 @@ impl GameSession {
                 "AI command '{command}' rejected: {}",
                 reason.as_str()
             ))),
+            Err(AiError::UnknownActorName { name })
+                if matches!(
+                    command,
+                    "attackdemo"
+                        | "attackdemo2"
+                        | "attackdemoifprovoked"
+                        | "staticattack"
+                        | "meleeattack"
+                        | "staticmeleeattack"
+                        | "meleeattackblands"
+                        | "staticmeleeattackblands"
+                ) =>
+            {
+                // Several shipped scripts issue an attack order for a
+                // character that is not placed on this map (for example
+                // `AttackDemo2 FAY_GUARD_4` in tortoise SETUP). The original
+                // handler resolves the actor and performs no action; keep the
+                // script running and record the unresolved order.
+                self.pending_events.push(SessionEvent::ScriptCommand {
+                    command: command.to_owned(),
+                    args: vec![name],
+                });
+                Ok(())
+            }
             Err(error) => Err(SessionError::Ai(error.to_string())),
         }
     }
@@ -582,7 +645,12 @@ impl GameSession {
                 "AI command '{command}' rejected: {}",
                 reason.as_str()
             ))),
-            Err(AiError::UnsupportedCommand { .. }) => Ok(false),
+            Err(
+                AiError::UnsupportedCommand { .. }
+                | AiError::UnknownCommand { .. }
+                | AiError::UnknownPosition { .. }
+                | AiError::UnknownTargetName { .. },
+            ) => Ok(false),
             Err(error) => Err(SessionError::Ai(error.to_string())),
         }
     }
@@ -842,37 +910,41 @@ fn should_route_ai_script_command(lower: &str) -> bool {
     if !crate::ai::is_ai_command(lower) {
         return false;
     }
-    !matches!(
-        lower,
-        "addcontrol"
-            | "capture"
-            | "tcapture"
-            | "tdcapture"
-            | "sequenceloops"
-            | "sequencerandomlyselects"
-            | "movec_1tel"
-            | "freezec"
-            | "unfreezec"
-            | "canbehit"
-            | "cannotbehit"
-            | "lock"
-            | "unlock"
-            | "stopc"
-            | "setwalktype"
-            | "killc"
-            | "removec"
-            | "placec"
-            | "addfilter"
-            | "addfiltercompleteonsightofplayer"
-            | "delaycontrol"
-            | "pushcontrol"
-            | "popcontrol"
-            | "notificationcontrol"
-            | "setscriptflagcontrol"
-            | "switchonsightofplayer"
-            | "givesightofplayerto"
-            | "toscriptstancecontrol"
-            | "tostancecontrol"
-            | "waituntildamaged"
-    )
+    !matches!(lower, |"addcontrol"| "capture"
+        | "tcapture"
+        | "tdcapture"
+        | "sequenceloops"
+        | "sequencerandomlyselects"
+        | "movec_1tel"
+        | "freezec"
+        | "unfreezec"
+        | "canbehit"
+        | "cannotbehit"
+        | "lock"
+        | "unlock"
+        | "stopc"
+        | "setwalktype"
+        | "killc"
+        | "removec"
+        | "placec"
+        | "addfilter"
+        | "addfiltercompleteonsightofplayer"
+        | "filter"
+        | "delaycontrol"
+        | "pushcontrol"
+        | "popcontrol"
+        | "notificationcontrol"
+        | "setscriptflagcontrol"
+        | "switchonscriptflag"
+        | "switchonsightofplayer"
+        | "givesightofplayerto"
+        | "toscriptstancecontrol"
+        | "tostancecontrol"
+        | "synchronizewith"
+        | "aggressivespider"
+        | "runawayfrom"
+        | "spiderattack"
+        | "spideron"
+        | "spiderbite"
+        | "waituntildamaged")
 }

@@ -505,20 +505,14 @@ fn ai_and_combat_errors_are_explicit() {
     assert!(matches!(err, SessionError::Ai(_)));
     assert!(err.to_string().contains("GHOST"));
 
-    let err = session
-        .execute_action("SpiderAttack", &["P"])
-        .expect_err("unsupported AI command");
-    assert!(matches!(err, SessionError::Ai(_)));
-    assert!(err.to_string().to_lowercase().contains("unsupported"));
-
     session
-        .load_script_source("badai.s", "VIG BadAi FALSE\n    GameOver\nEND\n")
+        .load_script_source("badai.s", "VIG BadAi FALSE\n    ClearPCModel\nEND\n")
         .expect("load bad script");
     let err = session.run_vig_now("BadAi").expect_err("recorded error");
     assert!(matches!(err, SessionError::Script(_)));
     assert_eq!(session.script_errors().len(), 1);
     let record = &session.script_errors()[0];
-    assert_eq!(record.command.as_deref(), Some("gameover"));
+    assert_eq!(record.command.as_deref(), Some("clearpcmodel"));
     assert!(record.message.to_lowercase().contains("unsupported"));
 
     // AI busy guard rejects a controller command.

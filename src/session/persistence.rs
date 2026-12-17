@@ -55,7 +55,7 @@ impl GameSession {
             .unwrap_or(&[]);
         main.shops = self.build_shop_records(previous_shops);
 
-        let script = self.build_script_save();
+        let script = self.build_script_save()?;
         let ai = self
             .baseline_save
             .as_ref()
@@ -319,7 +319,7 @@ impl GameSession {
         records
     }
 
-    fn build_script_save(&self) -> ScriptSave {
+    fn build_script_save(&self) -> Result<ScriptSave, SessionError> {
         let mut script = self
             .baseline_save
             .as_ref()
@@ -343,6 +343,9 @@ impl GameSession {
             // Keep originally empty flag lists empty.
         }
         script.flags = self.build_script_flags(&script.flags);
+        if let Some(remembered) = self.remembered_ep {
+            script.header.unknown = remembered;
+        }
         if self.baseline_save.is_none() {
             script.script_files = self.loaded_script_files.iter().cloned().collect::<Vec<_>>();
             if script.script_files.is_empty() {
@@ -353,7 +356,49 @@ impl GameSession {
                     .collect::<Vec<_>>();
             }
         }
-        script
+        // Typed save sections: leave the baseline payload untouched when the
+        // decoded baseline matches live state so untouched saves stay
+        // byte-identical; otherwise serialize the typed state.
+        let baseline_questlog = self.baseline_save.as_ref().and_then(|save| {
+            super::script_state::decode_quest_log(&save.script.opaque.questlog).ok()
+        });
+        if baseline_questlog.as_ref() != Some(&self.quest_log) {
+            script.opaque.questlog = super::script_state::encode_quest_log(&self.quest_log)
+                .map_err(SessionError::InvalidState)?;
+        }
+        let baseline_macros = self.baseline_save.as_ref().and_then(|save| {
+            super::script_state::decode_macros(&save.script.opaque.char_macros).ok()
+        });
+        if baseline_macros.as_ref() != Some(&self.script_meta.macros) {
+            script.opaque.char_macros =
+                super::script_state::encode_macros(&self.script_meta.macros)
+                    .map_err(SessionError::InvalidState)?;
+        }
+        let baseline_hex_stones = self.baseline_save.as_ref().and_then(|save| {
+            super::script_state::decode_hex_stones(&save.script.opaque.hex_stones).ok()
+        });
+        if baseline_hex_stones.as_ref() != Some(&self.script_meta.hex_stones) {
+            script.opaque.hex_stones =
+                super::script_state::encode_hex_stones(&self.script_meta.hex_stones)
+                    .map_err(SessionError::InvalidState)?;
+        }
+        let baseline_hex_compass = self.baseline_save.as_ref().and_then(|save| {
+            super::script_state::decode_hex_compass(&save.script.opaque.hex_comp_list).ok()
+        });
+        if baseline_hex_compass.as_ref() != Some(&self.script_meta.hex_compass) {
+            script.opaque.hex_comp_list =
+                super::script_state::encode_hex_compass(&self.script_meta.hex_compass)
+                    .map_err(SessionError::InvalidState)?;
+        }
+        let baseline_charsets = self.baseline_save.as_ref().and_then(|save| {
+            super::script_state::decode_charsets(&save.script.opaque.charset).ok()
+        });
+        if baseline_charsets.as_ref() != Some(&self.script_meta.charsets) {
+            script.opaque.charset =
+                super::script_state::encode_charsets(&self.script_meta.charsets)
+                    .map_err(SessionError::InvalidState)?;
+        }
+        Ok(script)
     }
 
     fn build_script_flags(&self, previous: &[ScriptFlag]) -> Vec<ScriptFlag> {
@@ -464,9 +509,32 @@ impl GameSession {
         self.script_paused = false;
         self.script_logon = true;
         self.player_model = None;
-        self.profile_flags.clear();
-        self.remembered_ep = None;
+        self.script_meta = Default::default();
+        self.remembered_ep =
+            (save.script.header.unknown != 0).then_some(save.script.header.unknown);
         self.script_hooks = Default::default();
+        self.quest_log =
+            super::script_state::decode_quest_log(&save.script.opaque.questlog).unwrap_or_default();
+        if let Ok(macros) = super::script_state::decode_macros(&save.script.opaque.char_macros) {
+            self.script_meta.macros = macros;
+        }
+        if let Ok(hex_stones) =
+            super::script_state::decode_hex_stones(&save.script.opaque.hex_stones)
+        {
+            self.script_meta.hex_stones = hex_stones;
+        }
+        if let Ok(hex_compass) =
+            super::script_state::decode_hex_compass(&save.script.opaque.hex_comp_list)
+        {
+            self.script_meta.hex_compass = hex_compass;
+        }
+        if let Ok(charsets) = super::script_state::decode_charsets(&save.script.opaque.charset) {
+            self.script_meta.charsets = charsets;
+        }
+        self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
+        self.script_meta.refresh_counts(&mut self.script_hooks);
+        self.presentation.reset_for_map();
+        self.presentation.player_model = None;
         self.reset_dialogue_transient();
 
         // Items.
@@ -542,6 +610,7 @@ impl GameSession {
                 self.levels_setups_run.insert(level.to_ascii_lowercase());
             }
         }
+        self.init_cart_positions_for_map();
         // World placements for the active map (entity-side script objects).
         self.spawn_visible_objects_for_active_map()?;
         self.sync_inventory_gold_to_entities();

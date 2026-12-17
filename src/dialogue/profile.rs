@@ -22,6 +22,10 @@ pub struct Profile {
     pub portrait: Option<String>,
     /// Optional display/speaker name from the profile record.
     pub speaker: Option<String>,
+    /// Profile identified state updated by `ChangeProfileToIdentified`.
+    pub identified: bool,
+    /// Profile destiny state updated by `ChangeProfileToNotDestiny`.
+    pub destiny: bool,
 }
 
 impl Profile {
@@ -37,7 +41,23 @@ impl Profile {
             short_code: short_code.into(),
             portrait: portrait.map(Into::into),
             speaker: speaker.map(Into::into),
+            identified: false,
+            destiny: true,
         }
+    }
+
+    /// Set the identified flag and return the previous value.
+    pub fn set_identified(&mut self, value: bool) -> bool {
+        let previous = self.identified;
+        self.identified = value;
+        previous
+    }
+
+    /// Set the destiny flag and return the previous value.
+    pub fn set_destiny(&mut self, value: bool) -> bool {
+        let previous = self.destiny;
+        self.destiny = value;
+        previous
     }
 }
 
@@ -177,6 +197,61 @@ impl ProfileRegistry {
             || self.by_code.contains_key(&key)
     }
 
+    fn resolve_or_create_profile(&mut self, target: &str) -> String {
+        let key = target.to_ascii_lowercase();
+        if self.profiles.contains_key(&key) {
+            return key;
+        }
+        if let Some(profile_id) = self.by_code.get(&key).cloned() {
+            return profile_id;
+        }
+        if let Some(profile_id) = self.characters.get(&key).cloned() {
+            if self.profiles.contains_key(&profile_id) {
+                return profile_id;
+            }
+        }
+        let profile = Profile::new(target, "", Option::<String>::None, Option::<String>::None);
+        self.profiles.insert(key.clone(), profile);
+        key
+    }
+
+    /// Update the identified flag for a profile ID, short code, or character ID.
+    ///
+    /// Unknown targets receive a placeholder profile so the flag remains
+    /// observable and later profile updates can fill in the entry.
+    pub fn set_profile_identified(&mut self, target: &str, identified: bool) -> bool {
+        let profile_id = self.resolve_or_create_profile(target);
+        self.profiles
+            .get_mut(&profile_id)
+            .map(|profile| profile.set_identified(identified))
+            .unwrap_or(false)
+    }
+
+    /// Update the destiny flag for a profile ID, short code, or character ID.
+    pub fn set_profile_destiny(&mut self, target: &str, destiny: bool) -> bool {
+        let profile_id = self.resolve_or_create_profile(target);
+        self.profiles
+            .get_mut(&profile_id)
+            .map(|profile| profile.set_destiny(destiny))
+            .unwrap_or(false)
+    }
+
+    /// Identified flag lookup by profile ID, short code, or character ID.
+    pub fn profile_identified(&self, target: &str) -> Option<bool> {
+        self.profile_for_character(target)
+            .or_else(|| self.profile(target))
+            .or_else(|| self.profile_for_code(target))
+            .map(|profile| profile.identified)
+    }
+
+    /// Destiny flag lookup by profile ID, short code, or character ID.
+    pub fn profile_destiny(&self, target: &str) -> Option<bool> {
+        self.profile_for_character(target)
+            .or_else(|| self.profile(target))
+            .or_else(|| self.profile_for_code(target))
+            .map(|profile| profile.destiny)
+    }
+
     /// Replace a profile portrait by profile ID, short code, or character ID.
     ///
     /// An unknown target is stored as a direct character portrait override so a
@@ -236,6 +311,8 @@ impl ProfileRegistry {
                 short_code,
                 portrait,
                 speaker,
+                identified: false,
+                destiny: true,
             });
         }
         registry

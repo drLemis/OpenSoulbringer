@@ -181,6 +181,69 @@ impl EntityStore {
         self.definitions.get(&name_key(name))
     }
 
+    /// Update a character definition and any live character profile mapping.
+    ///
+    /// `ChangeProfile` updates the definition list; active characters are
+    /// updated in place as well so the script-visible profile follows the
+    /// definition immediately. Returns true when either target existed.
+    pub fn set_character_profile(&mut self, name: &str, profile: &str) -> bool {
+        let key = name_key(name);
+        let mut changed = false;
+        if let Some(definition) = self.definitions.get_mut(&key) {
+            definition.profile = profile.to_owned();
+            changed = true;
+        }
+        if let Some(id) = self.char_names.get(&key).copied() {
+            if let Some(character) = self.characters.get_mut(&id) {
+                character.profile = profile.to_owned();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Reset a character's script stats (`ResetStats`).
+    ///
+    /// The original clears `definition_node+0x14` before a later `PlaceC`.
+    /// This model resets the definition defaults (full HP, zero EP, default
+    /// flags, empty profile data) and, when the character is still live,
+    /// restores full HP and clears the damaged word. Returns true when a
+    /// definition or live character existed.
+    pub fn reset_character_stats(&mut self, name: &str) -> bool {
+        let key = name_key(name);
+        let mut changed = false;
+        if let Some(definition) = self.definitions.get_mut(&key) {
+            definition.default_hp = definition.default_max_hp.max(1);
+            definition.default_ep = 0;
+            definition.default_flags = 0x101;
+            definition.profile_data.clear();
+            changed = true;
+        }
+        if let Some(id) = self.char_names.get(&key).copied() {
+            if let Some(character) = self.characters.get_mut(&id) {
+                character.set_hp(character.max_hp);
+                character.unknown_a8 = 0;
+                character.ep = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Set script good/bad alignment on a live character. Returns false when
+    /// the character is not currently present.
+    pub fn set_character_alignment(&mut self, name: &str, alignment: super::Alignment) -> bool {
+        let key = name_key(name);
+        let Some(id) = self.char_names.get(&key).copied() else {
+            return false;
+        };
+        let Some(character) = self.characters.get_mut(&id) else {
+            return false;
+        };
+        character.ai.alignment = Some(alignment);
+        true
+    }
+
     /// All character definitions in case-folded ID order.
     pub fn definitions(&self) -> impl Iterator<Item = &CharacterDefinition> {
         self.definitions.values()

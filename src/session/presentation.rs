@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::entity::Alignment;
+
 /// One typed `QUESTLOG` entry: three counted strings plus two `u32` fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuestEntry {
@@ -390,6 +392,8 @@ pub struct CartState {
     pub id: i32,
     pub last_direction: String,
     pub move_count: u64,
+    /// World position in map units, initialized from `rtr.dat` when present.
+    pub position: Option<(i32, i32)>,
 }
 
 /// One generic `FX_*` effect invocation record.
@@ -485,6 +489,197 @@ pub struct UiPanelState {
     pub fields: Vec<String>,
 }
 
+/// Typed shop panel request (`ShopPanel <shop> <a> <b> <keeper> <mode>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShopPanelState {
+    pub shop: String,
+    /// First integer percent factor argument.
+    pub factor_a: i32,
+    /// Second integer percent factor argument.
+    pub factor_b: i32,
+    pub keeper: String,
+    pub mode: String,
+    pub active: bool,
+    pub request_count: u64,
+}
+
+/// Typed spell panel request (`SpellPanel <school>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SpellPanelState {
+    pub school: String,
+    pub fields: Vec<String>,
+    pub active: bool,
+    pub request_count: u64,
+}
+
+/// Typed message-pump request (`MessagePumpLongGreen <id>` and variants).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MessagePumpState {
+    pub kind: String,
+    pub message_id: String,
+    pub active: bool,
+    pub request_count: u64,
+}
+
+/// One active HUD message created by `Message` / `MessageId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudMessage {
+    pub text: String,
+    /// Raw duration argument from the script command, when present.
+    pub duration: Option<i64>,
+    pub remaining_ticks: Option<u32>,
+}
+
+/// Completed HUD message kept for inspection (bounded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudMessageRecord {
+    pub text: String,
+    pub duration: Option<i64>,
+    pub suppressed: bool,
+}
+
+/// One `sglcredit` line request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditLineRecord {
+    pub align: String,
+    pub duration: i64,
+    pub text_key: String,
+    pub active: bool,
+}
+
+/// Epilogue, credits, and game-over intent state.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EpilogueState {
+    pub active: bool,
+    pub text_key: Option<String>,
+    pub align: Option<String>,
+    pub align_left: bool,
+    pub left_portrait: Option<String>,
+    pub right_portrait: Option<String>,
+    pub left_visible: bool,
+    pub right_visible: bool,
+    pub next_portrait_count: u64,
+    pub reset_mouse_click_count: u64,
+    pub credit_lines: Vec<CreditLineRecord>,
+    pub credit_clear_count: u64,
+    pub credits_paused: bool,
+    pub credits_skip: bool,
+    pub credits_unpause_count: u64,
+    pub credits_reset_count: u64,
+    pub game_over_requested: bool,
+    pub uuepi_wait_count: u64,
+    pub command_count: u64,
+}
+
+/// Light-radius override state (`SetInsideLightRadius` etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LightRadiusState {
+    pub inside_value: Option<i32>,
+    pub inside_mode: Option<i32>,
+    pub outside_value: Option<i32>,
+    pub outside_mode: Option<i32>,
+    pub inside_restore_count: u64,
+    pub outside_restore_count: u64,
+    pub last_inside_restore_mode: Option<i32>,
+    pub last_outside_restore_mode: Option<i32>,
+}
+
+/// One placed ambient prop/creature/insect record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmbientRecord {
+    pub kind: String,
+    pub name: String,
+    pub position: Option<String>,
+    pub args: Vec<String>,
+}
+
+/// One dove state for `PlaceDove` / `MoveDove` / `CircleDove` / `RemoveDove`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DoveState {
+    pub name: String,
+    pub position: Option<String>,
+    pub target_position: Option<String>,
+    pub flying: bool,
+    pub flight_remaining_ticks: u32,
+    pub circling_radius: Option<i32>,
+    pub placed: bool,
+    pub moves: u64,
+}
+
+/// One `SetMCap` animation configuration entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McapOverride {
+    pub character: String,
+    pub animation: String,
+    pub value: i32,
+    pub mode: String,
+}
+
+/// Recorded `StealAllPlayersEquipmentAndPlaceAt` intent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EquipmentTheftRecord {
+    pub character: String,
+    pub position: String,
+    /// Item pool indices that were equipped on the player at theft time.
+    pub item_ids: Vec<u32>,
+    /// True when the live equipment references were cleared.
+    pub cleared: bool,
+}
+
+/// One inline `Filter <char> <kind> <action...>` wrapper state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineFilterRecord {
+    pub character: String,
+    pub kind: String,
+    pub parse_args: Vec<String>,
+    pub action_subcommand: String,
+    pub action_args: Vec<String>,
+    /// Timeout in session ticks for `Timeout <n>` filters.
+    pub remaining_ticks: Option<u32>,
+    pub timeout_ticks: Option<u32>,
+    pub active: bool,
+    pub completed: bool,
+    pub failed: bool,
+}
+
+/// One delayed control record (`DelayControl <char> <a> <b>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelayedControlRecord {
+    pub character: String,
+    pub first: i32,
+    pub second: i32,
+    pub active: bool,
+    pub completed_ticks: u32,
+}
+
+/// Typed push/pop controller stack for one character.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ControllerStackState {
+    pub character: String,
+    pub frames: Vec<Vec<ControlSpec>>,
+    pub push_count: u64,
+    pub pop_count: u64,
+}
+
+/// One `SwitchOnSightOfPlayer <char> <action...>` trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SightTriggerRecord {
+    pub character: String,
+    pub subcommand: String,
+    pub args: Vec<String>,
+    pub triggered: bool,
+    pub applied: bool,
+    pub trigger_count: u64,
+}
+
+/// One special control record (spider commands, sync, notification, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialControlRecord {
+    pub character: String,
+    pub kind: String,
+    pub args: Vec<String>,
+}
+
 /// Model/object swap record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwapRecord {
@@ -503,6 +698,8 @@ pub struct PresentationState {
     pub sword: SwordState,
     /// Latest capture animation per character (lowercase character key).
     pub captures: BTreeMap<String, String>,
+    /// Remaining capture duration in ticks per lowercase character key.
+    pub active_captures: BTreeMap<String, u32>,
     pub last_capture: Option<CaptureRecord>,
     pub scheduled_notifications: Vec<ScheduledNotification>,
     pub fired_notifications: Vec<String>,
@@ -516,12 +713,33 @@ pub struct PresentationState {
     pub teleports: TeleportState,
     pub filters: Vec<FilterRecord>,
     pub filter_controls: Vec<FilterControlRecord>,
+    pub inline_filters: Vec<InlineFilterRecord>,
+    pub delayed_controls: Vec<DelayedControlRecord>,
+    pub controller_stacks: BTreeMap<String, ControllerStackState>,
+    pub sight_triggers: Vec<SightTriggerRecord>,
+    pub special_controls: Vec<SpecialControlRecord>,
+    pub aggressive_spiders: BTreeSet<String>,
     pub wait_until_damaged: BTreeSet<String>,
     pub sight_of_player: BTreeSet<String>,
     pub pending_control_sequences: BTreeMap<String, Vec<ControlSpec>>,
     pub sequences: BTreeMap<String, SequenceState>,
     pub ui_panel: Option<UiPanelState>,
+    pub shop_panel: Option<ShopPanelState>,
+    pub spell_panel: Option<SpellPanelState>,
+    pub message_pump: Option<MessagePumpState>,
+    pub hud_messages: Vec<HudMessage>,
+    pub hud_message_history: Vec<HudMessageRecord>,
+    pub suppressed_message_count: u64,
+    pub epilogue: EpilogueState,
+    pub light_radii: LightRadiusState,
+    pub ambient_records: Vec<AmbientRecord>,
+    pub doves: BTreeMap<String, DoveState>,
+    pub equipment_theft: Option<EquipmentTheftRecord>,
+    pub factions: BTreeMap<String, Alignment>,
+    pub level_sets: BTreeMap<String, bool>,
+    pub crucibus_repaired: bool,
     pub destroyed_hex_compass: Option<String>,
+    pub hex_compass_destroy_count: u64,
     pub swaps: Vec<SwapRecord>,
     pub recording: bool,
     /// Ordered map-hook names executed for the most recent map load.
@@ -544,5 +762,41 @@ impl PresentationState {
     pub fn tick_clocks(&mut self) {
         self.fade.tick();
         self.camera.tick();
+        // Active HUD message durations (10 ticks per script duration unit).
+        self.hud_messages.retain_mut(|message| {
+            if let Some(remaining) = message.remaining_ticks.as_mut() {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                }
+                *remaining > 0
+            } else {
+                true
+            }
+        });
+        // Capture animation completion timers.
+        let mut finished_captures = Vec::new();
+        for (key, remaining) in &mut self.active_captures {
+            if *remaining > 0 {
+                *remaining -= 1;
+            }
+            if *remaining == 0 {
+                finished_captures.push(key.clone());
+            }
+        }
+        for key in finished_captures {
+            self.active_captures.remove(&key);
+        }
+        // Dove flight completion.
+        for dove in self.doves.values_mut() {
+            if dove.flying && dove.flight_remaining_ticks > 0 {
+                dove.flight_remaining_ticks -= 1;
+                if dove.flight_remaining_ticks == 0 {
+                    dove.flying = false;
+                    if let Some(target) = dove.target_position.clone() {
+                        dove.position = Some(target);
+                    }
+                }
+            }
+        }
     }
 }

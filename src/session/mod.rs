@@ -16,6 +16,7 @@ mod events;
 mod host;
 mod persistence;
 mod presentation;
+mod script_state;
 mod snapshot;
 mod state;
 
@@ -46,11 +47,18 @@ pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 pub use presentation::{
-    CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState, ControlSpec,
-    EffectRecord, FadeState, FilterControlRecord, FilterRecord, FireRecord, LiquidState,
-    PresentationState, QuestEntry, QuestLog, ScheduledNotification, SequenceMode, SequenceState,
-    SwapRecord, SwordState, TeleportMoveRecord, TeleportState, UiPanelState, UiToggles, WeatherCue,
-    WeatherState,
+    AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
+    ControlSpec, ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState,
+    EffectRecord, EpilogueState, EquipmentTheftRecord, FadeState, FilterControlRecord,
+    FilterRecord, FireRecord, HudMessage, HudMessageRecord, InlineFilterRecord, LightRadiusState,
+    LiquidState, McapOverride, MessagePumpState, PresentationState, QuestEntry, QuestLog,
+    ScheduledNotification, SequenceMode, SequenceState, ShopPanelState, SightTriggerRecord,
+    SpecialControlRecord, SpellPanelState, SwapRecord, SwordState, TeleportMoveRecord,
+    TeleportState, UiPanelState, UiToggles, WeatherCue, WeatherState,
+};
+pub use script_state::{
+    CharsetTable, HexCompassList, HexStoneEntry, HexStoneStore, MacroEntry, MacroStore,
+    ScriptMetaState,
 };
 pub use snapshot::{
     AiActorLinkSnapshot, AiCombatBridgeSnapshot, CharacterInventorySnapshot, EquipmentSnapshot,
@@ -114,9 +122,9 @@ pub struct GameSession {
     current_script: Option<String>,
     player_model: Option<String>,
     messages_enabled: bool,
-    profile_flags: BTreeMap<String, bool>,
     remembered_ep: Option<u32>,
     pub(crate) script_hooks: ScriptHookState,
+    script_meta: ScriptMetaState,
     presentation: PresentationState,
     quest_log: QuestLog,
     audio: SessionAudio,
@@ -220,9 +228,9 @@ impl GameSession {
             current_script: None,
             player_model: None,
             messages_enabled: true,
-            profile_flags: BTreeMap::new(),
             remembered_ep: None,
             script_hooks: ScriptHookState::default(),
+            script_meta: ScriptMetaState::default(),
             presentation: PresentationState::default(),
             quest_log: QuestLog::default(),
             audio,
@@ -526,6 +534,32 @@ impl GameSession {
         &self.quest_log
     }
 
+    /// Typed script bookkeeping (macros, hex stones, compass, charsets,
+    /// profile flags).
+    pub fn script_meta(&self) -> &ScriptMetaState {
+        &self.script_meta
+    }
+
+    /// Typed macro entries (`CHAR_MACRO_MAN`).
+    pub fn macros(&self) -> &MacroStore {
+        &self.script_meta.macros
+    }
+
+    /// Typed hex stone entries (`HEX_STONE`).
+    pub fn hex_stones(&self) -> &HexStoneStore {
+        &self.script_meta.hex_stones
+    }
+
+    /// Typed hex compass entries (`HEXCOMPLIST`).
+    pub fn hex_compass(&self) -> &HexCompassList {
+        &self.script_meta.hex_compass
+    }
+
+    /// Typed character set map (`CHARSET`).
+    pub fn charsets(&self) -> &CharsetTable {
+        &self.script_meta.charsets
+    }
+
     /// Session audio engine (headless `NullSoundBackend`).
     pub fn audio(&self) -> &AudioEngine<NullSoundBackend> {
         self.audio.engine()
@@ -571,10 +605,11 @@ impl GameSession {
     }
 
     /// Report that `character` now sees the player. Completes attached
-    /// `CompletesOnSightOfPlayer` filters and matching filter/control wrappers.
+    /// `CompletesOnSightOfPlayer` filters, matching filter/control wrappers,
+    /// inline filters and sight-trigger wrappers.
     pub fn notify_sight_of_player(&mut self, character: &str) -> bool {
         let key = character.to_ascii_lowercase();
-        let changed = self.presentation.sight_of_player.insert(key);
+        let changed = self.presentation.sight_of_player.insert(key.clone());
         let mut completions = Vec::new();
         let mut flags = Vec::new();
         for filter in &mut self.presentation.filters {
@@ -599,8 +634,71 @@ impl GameSession {
         for flag in flags {
             self.queue_flag_set(&flag, 0);
         }
+        let triggered = self.apply_sight_triggers_for(&key);
         self.apply_pending_flag_sets();
-        changed || !completions.is_empty()
+        changed || !completions.is_empty() || triggered
+    }
+
+    /// Apply sight-trigger wrappers for one lowercase character key.
+    /// Returns true when at least one trigger fired.
+    pub(crate) fn apply_sight_triggers_for(&mut self, character_key: &str) -> bool {
+        let mut fired = Vec::new();
+        for (index, trigger) in self.presentation.sight_triggers.iter_mut().enumerate() {
+            if !trigger.triggered && trigger.character.eq_ignore_ascii_case(character_key) {
+                trigger.triggered = true;
+                trigger.trigger_count = trigger.trigger_count.saturating_add(1);
+                fired.push((
+                    index,
+                    trigger.character.clone(),
+                    trigger.subcommand.clone(),
+                    trigger.args.clone(),
+                ));
+            }
+        }
+        if fired.is_empty() {
+            return false;
+        }
+        for (index, character, subcommand, args) in fired {
+            let mut applied = false;
+            match subcommand.to_ascii_lowercase().as_str() {
+                "setscriptflagcontrol" => {
+                    if let Some(flag) = args.first() {
+                        self.queue_flag_set(flag, 0);
+                        applied = true;
+                    }
+                }
+                "popcontrol" => {
+                    self.pop_control_stack(&character);
+                    applied = true;
+                }
+                _ => {}
+            }
+            if let Some(trigger) = self.presentation.sight_triggers.get_mut(index) {
+                trigger.applied = applied;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn pop_control_stack(&mut self, character: &str) {
+        let key = character.to_ascii_lowercase();
+        let frame = self
+            .presentation
+            .controller_stacks
+            .get_mut(&key)
+            .and_then(|stack| {
+                stack.pop_count = stack.pop_count.saturating_add(1);
+                stack.frames.pop()
+            });
+        if let Some(frame) = frame {
+            if frame.is_empty() {
+                self.presentation.pending_control_sequences.remove(&key);
+            } else {
+                self.presentation
+                    .pending_control_sequences
+                    .insert(key, frame);
+            }
+        }
     }
 
     /// Clear the reported sight-of-player state for a character.
@@ -874,6 +972,7 @@ impl GameSession {
         self.presentation.reset_for_map();
         self.world = Some(world);
         self.active_map = Some(level.clone());
+        self.init_cart_positions_for_map();
         self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;
         self.add_doors_from_level_text(&level)?;
@@ -890,6 +989,81 @@ impl GameSession {
             self.run_map_entry_hooks();
         }
         Ok(self.world.as_ref().expect("world was just assigned"))
+    }
+
+    /// Initialize cart records from `levels/<level>/rtr.dat` when present.
+    ///
+    /// Each `rtr.dat` record is `x,y,model` / name / terminator. Names of the
+    /// form `cart<N>` map to cart id `N`; `slaverstone`/`slave` maps to id 0.
+    /// Positions are kept in map units and updated by `MoveCart`.
+    pub(crate) fn init_cart_positions_for_map(&mut self) {
+        self.presentation.carts.clear();
+        let Some(level) = self.active_level() else {
+            return;
+        };
+        let Ok(level_dir) = crate::world::hed::resolve_level_dir(&self.config.data_root, &level)
+        else {
+            return;
+        };
+        let mut path = level_dir.join("rtr.dat");
+        if !path.is_file() {
+            if let Ok(entries) = fs::read_dir(&level_dir) {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("rtr.dat"))
+                    {
+                        path = entry.path();
+                        break;
+                    }
+                }
+            }
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let mut index = 0usize;
+        while index + 1 < lines.len() {
+            let coords: Vec<&str> = lines[index].split(',').collect();
+            if coords.len() < 3 {
+                index += 1;
+                continue;
+            }
+            let (Ok(x), Ok(y)) = (
+                coords[0].trim().parse::<i32>(),
+                coords[1].trim().parse::<i32>(),
+            ) else {
+                index += 1;
+                continue;
+            };
+            let name = lines[index + 1];
+            let lower = name.to_ascii_lowercase();
+            let id = if let Some(rest) = lower.strip_prefix("cart") {
+                rest.parse::<i32>().unwrap_or(0)
+            } else if lower.contains("slaver") || lower == "slave" {
+                0
+            } else {
+                index += 3;
+                continue;
+            };
+            self.presentation
+                .carts
+                .entry(id)
+                .or_insert_with(|| CartState {
+                    id,
+                    last_direction: String::new(),
+                    move_count: 0,
+                    position: None,
+                })
+                .position = Some((x, y));
+            index += 3;
+        }
     }
 
     /// Run the original `FUN_005f46e0` map-entry hook order after the level
@@ -1555,6 +1729,40 @@ impl GameSession {
         }
         for flag in flags {
             self.queue_flag_set(&flag, 0);
+        }
+
+        // Inline Filter wrappers and sight triggers.
+        for filter in &mut self.presentation.inline_filters {
+            if !filter.active {
+                continue;
+            }
+            let character = filter.character.to_ascii_lowercase();
+            if filter.kind.eq_ignore_ascii_case("CompletesOnDamaged")
+                && damaged.contains(&character)
+            {
+                filter.active = false;
+                filter.completed = true;
+                continue;
+            }
+            if filter.kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+                && sight.contains(&character)
+            {
+                filter.active = false;
+                filter.completed = true;
+                continue;
+            }
+            if let Some(remaining) = filter.remaining_ticks.as_mut() {
+                if *remaining > 0 {
+                    *remaining -= 1;
+                }
+                if *remaining == 0 {
+                    filter.active = false;
+                    filter.completed = true;
+                }
+            }
+        }
+        for key in sight.clone() {
+            self.apply_sight_triggers_for(&key);
         }
 
         let waiting: Vec<String> = self

@@ -85,6 +85,34 @@ pub enum WalkMode {
     Other(i32),
 }
 
+/// Script-set good/bad alignment for a character (`SetGoodBad`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alignment {
+    Good,
+    Bad,
+    Neutral,
+}
+
+impl Alignment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Bad => "bad",
+            Self::Neutral => "neutral",
+        }
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        let lower = token.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "good" | "friendly" | "peaceful" => Some(Self::Good),
+            "bad" | "hostile" => Some(Self::Bad),
+            "neutral" | "none" | "#" => Some(Self::Neutral),
+            _ => None,
+        }
+    }
+}
+
 /// Actor/AI state separate from the serialized character record.
 ///
 /// The original game stores these values inside the engine actor object behind
@@ -107,6 +135,8 @@ pub struct CharacterAiState {
     pub movement_target: Option<WorldPosition>,
     /// Animation or capture state name.
     pub animation: Option<String>,
+    /// Alignment set by `SetGoodBad`.
+    pub alignment: Option<Alignment>,
 }
 
 impl Default for CharacterAiState {
@@ -120,6 +150,7 @@ impl Default for CharacterAiState {
             target: None,
             movement_target: None,
             animation: None,
+            alignment: None,
         }
     }
 }

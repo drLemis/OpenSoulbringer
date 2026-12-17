@@ -26,7 +26,7 @@ pub mod snapshot;
 pub mod store;
 
 pub use character::{
-    ActorModelState, AiBehaviorMode, Character, CharacterAiState, CharacterDefinition,
+    ActorModelState, AiBehaviorMode, Alignment, Character, CharacterAiState, CharacterDefinition,
     CharacterSpawn, DEFAULT_CHARACTER_MAX_HP, DEFAULT_INVENTORY_CAPACITY, PendingCharacter,
     WalkMode,
 };
