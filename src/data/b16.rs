@@ -133,10 +133,7 @@ impl RawPage {
 
     /// Decode this page to 65,536 8-bit RGBA pixels in row-major order.
     pub fn rgba8(&self) -> Vec<Rgba8> {
-        self.pixels
-            .iter()
-            .map(|pixel| pixel.to_rgba8())
-            .collect()
+        self.pixels.iter().map(|pixel| pixel.to_rgba8()).collect()
     }
 
     /// Decode this page to a flat RGBA8 byte buffer (`r, g, b, a` per pixel).
@@ -240,9 +237,7 @@ impl ContainerHeader {
         self.slots
             .iter()
             .enumerate()
-            .filter_map(|(index, &page)| {
-                (page != SLOT_UNUSED).then_some(((index + 1) as u8, page))
-            })
+            .filter_map(|(index, &page)| (page != SLOT_UNUSED).then_some(((index + 1) as u8, page)))
             .collect()
     }
 

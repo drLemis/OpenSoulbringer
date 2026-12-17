@@ -345,9 +345,7 @@ fn parse_reader<R: Read>(reader: &mut R, file_len: u64, path: &Path) -> DataResu
     if frame_count > MAX_FRAMES {
         return Err(DataError::new(
             path,
-            format!(
-                "invalid Bink header: frame count {frame_count} exceeds maximum {MAX_FRAMES}"
-            ),
+            format!("invalid Bink header: frame count {frame_count} exceeds maximum {MAX_FRAMES}"),
         ));
     }
     if largest_frame_size == 0 {
@@ -409,7 +407,12 @@ fn parse_reader<R: Read>(reader: &mut R, file_len: u64, path: &Path) -> DataResu
         let mut max_sizes = vec![0u32; track_count];
         for value in &mut max_sizes {
             let mut field = [0u8; 4];
-            read_exact(reader, &mut field, path, "audio track max decoded size table")?;
+            read_exact(
+                reader,
+                &mut field,
+                path,
+                "audio track max decoded size table",
+            )?;
             *value = u32::from_le_bytes(field);
         }
 
@@ -765,9 +768,11 @@ mod tests {
         assert_eq!(metadata.revision_k_field, Some(0x1234_5678));
         assert_eq!(metadata.index_offset, 60);
         assert_eq!(metadata.first_frame_offset, 76);
-        assert!(metadata
-            .summary_lines()
-            .contains(&"revision_k_field: 0x12345678".to_owned()));
+        assert!(
+            metadata
+                .summary_lines()
+                .contains(&"revision_k_field: 0x12345678".to_owned())
+        );
     }
 
     #[test]
@@ -822,9 +827,11 @@ mod tests {
         assert!(metadata.has_alpha());
         assert!(metadata.is_grayscale());
         assert_eq!(metadata.scaling(), 3);
-        assert!(metadata.summary_lines().contains(
-            &"video_flags: 0x30120000 (alpha=yes, grayscale=yes, scaling=3)".to_owned()
-        ));
+        assert!(
+            metadata.summary_lines().contains(
+                &"video_flags: 0x30120000 (alpha=yes, grayscale=yes, scaling=3)".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -849,7 +856,10 @@ mod tests {
         let mut bytes = SyntheticSpec::default().build();
         bytes[3] = b'z';
         let message = parse_error(&bytes);
-        assert!(message.contains("unsupported Bink revision"), "message: {message}");
+        assert!(
+            message.contains("unsupported Bink revision"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -866,8 +876,14 @@ mod tests {
     fn rejects_truncated_body_with_declared_size() {
         let bytes = SyntheticSpec::default().build();
         let message = parse_error(&bytes[..44]);
-        assert!(message.contains("truncated Bink file"), "message: {message}");
-        assert!(message.contains("header declares 120 bytes"), "message: {message}");
+        assert!(
+            message.contains("truncated Bink file"),
+            "message: {message}"
+        );
+        assert!(
+            message.contains("header declares 120 bytes"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -875,7 +891,10 @@ mod tests {
         let mut bytes = SyntheticSpec::default().build();
         bytes.push(0);
         let message = parse_error(&bytes);
-        assert!(message.contains("invalid Bink file size"), "message: {message}");
+        assert!(
+            message.contains("invalid Bink file size"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -883,7 +902,10 @@ mod tests {
         let mut bytes = SyntheticSpec::default().build();
         put_u32(&mut bytes, 8, 0);
         let message = parse_error(&bytes);
-        assert!(message.contains("frame count is zero"), "message: {message}");
+        assert!(
+            message.contains("frame count is zero"),
+            "message: {message}"
+        );
 
         let mut bytes = SyntheticSpec::default().build();
         put_u32(&mut bytes, 8, MAX_FRAMES + 1);
@@ -929,7 +951,10 @@ mod tests {
         let truncated_len = bytes.len();
         put_u32(&mut bytes, 4, (truncated_len - 8) as u32);
         let message = parse_error(&bytes);
-        assert!(message.contains("truncated Bink file"), "message: {message}");
+        assert!(
+            message.contains("truncated Bink file"),
+            "message: {message}"
+        );
         assert!(message.contains("audio track"), "message: {message}");
     }
 
@@ -968,7 +993,10 @@ mod tests {
         let mut bytes = SyntheticSpec::default().build();
         put_u32(&mut bytes, 56, 40);
         let message = parse_error(&bytes);
-        assert!(message.contains("overlaps the header and index"), "message: {message}");
+        assert!(
+            message.contains("overlaps the header and index"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -977,7 +1005,10 @@ mod tests {
         let last_entry = 56 + 2 * 4;
         put_u32(&mut bytes, last_entry, 1000);
         let message = parse_error(&bytes);
-        assert!(message.contains("outside the 120-byte file"), "message: {message}");
+        assert!(
+            message.contains("outside the 120-byte file"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -986,7 +1017,10 @@ mod tests {
         let second_entry = 56 + 4;
         put_u32(&mut bytes, second_entry, 72 | 1);
         let message = parse_error(&bytes);
-        assert!(message.contains("does not follow previous offset"), "message: {message}");
+        assert!(
+            message.contains("does not follow previous offset"),
+            "message: {message}"
+        );
     }
 
     #[test]
@@ -995,17 +1029,25 @@ mod tests {
         let sentinel_offset = 56 + 3 * 4;
         put_u32(&mut bytes, sentinel_offset, 240);
         let message = parse_error(&bytes);
-        assert!(message.contains("final offset 240 does not match file size 120"), "message: {message}");
+        assert!(
+            message.contains("final offset 240 does not match file size 120"),
+            "message: {message}"
+        );
     }
 
     #[test]
     fn missing_file_reports_open_error() {
         let path = Path::new("opensoulbringer-bink-test-file-that-does-not-exist.bik");
         let error = readonly_metadata_error(path);
-        assert!(error.contains("failed to open Bink file"), "message: {error}");
+        assert!(
+            error.contains("failed to open Bink file"),
+            "message: {error}"
+        );
     }
 
     fn readonly_metadata_error(path: &Path) -> String {
-        read_metadata(path).expect_err("missing path must fail").message
+        read_metadata(path)
+            .expect_err("missing path must fail")
+            .message
     }
 }

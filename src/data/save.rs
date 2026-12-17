@@ -562,7 +562,11 @@ fn parse_i_section(
     Ok((items, table.to_vec()))
 }
 
-fn parse_character_record(index: usize, record: &[u8], offset: usize) -> Result<CharacterRecord, String> {
+fn parse_character_record(
+    index: usize,
+    record: &[u8],
+    offset: usize,
+) -> Result<CharacterRecord, String> {
     let name_bytes = record[0x00..0x18].to_vec();
     let name = c_string(&name_bytes, "P-record name")?;
     let mut stats = [0u16; 10];
@@ -927,8 +931,8 @@ fn parse_save_inner(bytes: &[u8]) -> Result<SaveFile, String> {
     });
 
     let l_start = pos;
-    let l_raw = parse_fixed_section(bytes, &mut pos, b"LSTART", b"LEND", L_BYTES, "L section")?
-        .to_vec();
+    let l_raw =
+        parse_fixed_section(bytes, &mut pos, b"LSTART", b"LEND", L_BYTES, "L section")?.to_vec();
     unknown.push(UnknownRange {
         offset: l_start,
         len: L_BYTES,
@@ -1067,11 +1071,7 @@ pub fn summary_lines(save: &SaveFile) -> FileSummary {
     ));
     lines.push(format!("release_marker: {}", save.release_marker));
 
-    let i_named = save
-        .items
-        .iter()
-        .filter(|slot| slot.name != "err")
-        .count();
+    let i_named = save.items.iter().filter(|slot| slot.name != "err").count();
     lines.push(format!("i_record_count: {}", save.items.len()));
     lines.push(format!("i_record_size: {I_RECORD_SIZE}"));
     lines.push(format!("i_named_records: {i_named}"));
@@ -1081,18 +1081,12 @@ pub fn summary_lines(save: &SaveFile) -> FileSummary {
             save.items
                 .iter()
                 .filter(|slot| slot.name != "err" || slot.index < 4)
-                .map(|slot| format!(
-                    "[{}] {} -> {}",
-                    slot.index, slot.name, slot.tag
-                )),
+                .map(|slot| format!("[{}] {} -> {}", slot.index, slot.name, slot.tag)),
             6
         )
     ));
     lines.push(format!("imid_table_bytes: {}", save.imid_table.len()));
-    lines.push(format!(
-        "imid_non_ff_bytes: {}",
-        save.imid_non_ff_bytes()
-    ));
+    lines.push(format!("imid_non_ff_bytes: {}", save.imid_non_ff_bytes()));
 
     lines.push(format!("p_record_count: {}", save.characters.len()));
     lines.push(format!("p_record_size: {P_RECORD_SIZE}"));
@@ -1169,7 +1163,10 @@ pub fn summary_lines(save: &SaveFile) -> FileSummary {
     lines.push(format!("linter_bytes: {}", save.linter_raw.len()));
     lines.push(format!("ad_bytes: {}", save.ad_raw.len()));
 
-    lines.push(format!("unknown_range_count: {}", save.unknown_ranges.len()));
+    lines.push(format!(
+        "unknown_range_count: {}",
+        save.unknown_ranges.len()
+    ));
     let mut sorted: Vec<&UnknownRange> = save.unknown_ranges.iter().collect();
     sorted.sort_by_key(|range| (range.offset, range.len));
     for (index, range) in sorted.iter().take(8).enumerate() {
@@ -1328,7 +1325,9 @@ mod tests {
         out.extend_from_slice(&build_character(
             &name0,
             [9; 10],
-            [0, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
+            [
+                0, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+            ],
             10_000,
         ));
         out.extend_from_slice(&build_character(
@@ -1461,11 +1460,18 @@ mod tests {
         assert!(lines.contains(&"p_record_count: 2".to_owned()));
         assert!(lines.contains(&"d_record_count: 2".to_owned()));
         assert!(lines.contains(&"shop_count: 2".to_owned()));
-        assert!(lines.iter().any(|line| line.starts_with("unknown_range_count: ")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("unknown_range_count: "))
+        );
         assert!(lines.iter().any(|line| line.starts_with("d_samples: ")));
         for line in &lines {
             assert!(!line.contains("secret"), "path leaked in line: {line}");
-            assert!(!line.contains("s_main.sav"), "filename leaked in line: {line}");
+            assert!(
+                !line.contains("s_main.sav"),
+                "filename leaked in line: {line}"
+            );
         }
     }
 
@@ -1492,17 +1498,15 @@ mod tests {
     #[test]
     fn rejects_truncated_files_at_many_lengths() {
         let bytes = synthetic_save();
-        let lengths = [
-            5,
-            bytes.len() / 4,
-            bytes.len() / 2,
-            bytes.len() - 1,
-        ];
+        let lengths = [5, bytes.len() / 4, bytes.len() / 2, bytes.len() - 1];
         for len in lengths {
             let err = inspect_bytes(Path::new("cut.sav"), &bytes[..len])
                 .expect_err("truncated file must fail");
-            assert!(err.message.contains("truncated") || err.message.contains("invalid"),
-                "len {len}: {}", err.message);
+            assert!(
+                err.message.contains("truncated") || err.message.contains("invalid"),
+                "len {len}: {}",
+                err.message
+            );
         }
     }
 

@@ -98,7 +98,10 @@ impl NwObjFile {
 
     /// Total number of contained-item rows across all objects.
     pub fn contained_item_count(&self) -> usize {
-        self.objects.iter().map(|object| object.contents.len()).sum()
+        self.objects
+            .iter()
+            .map(|object| object.contents.len())
+            .sum()
     }
 
     /// Exact-case map spellings and their object counts, sorted by spelling.
@@ -123,8 +126,8 @@ impl NwObjFile {
 
 /// Parse an `NWOBJ.DAT` file from disk.
 pub fn parse_file(path: &Path) -> DataResult<NwObjFile> {
-    let bytes = fs::read(path)
-        .map_err(|err| DataError::new(path, format!("cannot read file: {err}")))?;
+    let bytes =
+        fs::read(path).map_err(|err| DataError::new(path, format!("cannot read file: {err}")))?;
     parse_bytes(path, &bytes)
 }
 
@@ -299,10 +302,7 @@ pub fn inspect_file(path: &Path) -> DataResult<FileSummary> {
 fn summarize(parsed: &NwObjFile) -> FileSummary {
     let mut lines = Vec::new();
     lines.push("format: text object placement list (CRLF, ASCII)".to_owned());
-    lines.push(format!(
-        "header: declared_count={}",
-        parsed.declared_count
-    ));
+    lines.push(format!("header: declared_count={}", parsed.declared_count));
     lines.push(format!("records: {}", parsed.record_count()));
     lines.push(format!(
         "contained_items: {}",
@@ -314,7 +314,10 @@ fn summarize(parsed: &NwObjFile) -> FileSummary {
         .iter()
         .map(|object| (object.item_type.as_str(), object.id.as_str()))
         .collect();
-    lines.push(format!("distinct_type_id_pairs: {}", distinct_type_ids.len()));
+    lines.push(format!(
+        "distinct_type_id_pairs: {}",
+        distinct_type_ids.len()
+    ));
 
     // Group by exact spelling and include contained-item totals per map.
     let mut map_counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -435,15 +438,31 @@ mod tests {
         assert!(lines.contains(&"header: declared_count=3".to_owned()));
         assert!(lines.contains(&"records: 3".to_owned()));
         assert!(lines.contains(&"contained_items: 3".to_owned()));
-        assert!(lines.iter().any(|line| line == "map tpalace: objects=2, contained_items=3"));
-        assert!(lines.iter().any(|line| line == "map EXTRAS: objects=1, contained_items=0"));
-        assert!(lines
-            .iter()
-            .any(|line| line.starts_with("sample_object: line=2 type=gem id=tiger1 ")));
-        assert!(lines
-            .iter()
-            .any(|line| line.starts_with("sample_contained_item: line=4 parent=crate1 ")));
-        assert!(!lines.iter().any(|line| line.contains("synthetic_nwobj.dat")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "map tpalace: objects=2, contained_items=3")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "map EXTRAS: objects=1, contained_items=0")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("sample_object: line=2 type=gem id=tiger1 "))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("sample_contained_item: line=4 parent=crate1 "))
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("synthetic_nwobj.dat"))
+        );
     }
 
     #[test]
@@ -518,6 +537,10 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert!(lines.contains(&"records: 3".to_owned()));
         assert!(lines.contains(&"maps_found: 2 spellings, 2 case-insensitive".to_owned()));
-        assert!(!lines.iter().any(|line| line.contains("opensoulbringer_nwobj_test")));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("opensoulbringer_nwobj_test"))
+        );
     }
 }
