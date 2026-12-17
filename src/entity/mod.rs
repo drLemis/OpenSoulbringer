@@ -27,8 +27,9 @@ pub mod store;
 
 pub use character::{
     ActorModelState, AiBehaviorMode, Alignment, Character, CharacterAiState, CharacterDefinition,
-    CharacterSpawn, DEFAULT_CHARACTER_MAX_HP, DEFAULT_INVENTORY_CAPACITY, PendingCharacter,
-    WalkMode,
+    CharacterSpawn, DEFAULT_CHARACTER_MAX_HP, DEFAULT_INVENTORY_CAPACITY,
+    EP_HIGH_LEVEL_THRESHOLD_STEP, EP_LEVEL_THRESHOLDS, EP_LEVEL_UP_POINTS, PendingCharacter,
+    WalkMode, ep_level_threshold,
 };
 pub use context::{DeleteScope, EntityContext, EntityMessage, NamedPosition};
 pub use door::{

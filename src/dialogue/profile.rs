@@ -26,6 +26,14 @@ pub struct Profile {
     pub identified: bool,
     /// Profile destiny state updated by `ChangeProfileToNotDestiny`.
     pub destiny: bool,
+    /// Damage/team relation integer from cinfo token 8 (`+0x20`). `3` blocks
+    /// all damage; missing profiles return `-1` from `damage_relation` and
+    /// normalize to `0`.
+    pub relation: i32,
+    /// Profile flag read by `FUN_00689b20` from cinfo token 14 (`+0x34`).
+    pub special_death_flag: i32,
+    /// 4-byte field written by `ChangeXP` from cinfo token 19 (`+0x4c`).
+    pub change_xp_value: i32,
 }
 
 impl Profile {
@@ -43,6 +51,9 @@ impl Profile {
             speaker: speaker.map(Into::into),
             identified: false,
             destiny: true,
+            relation: 0,
+            special_death_flag: 0,
+            change_xp_value: 0,
         }
     }
 
@@ -143,6 +154,37 @@ impl ProfileRegistry {
     /// Look up a profile by ID.
     pub fn profile(&self, profile_id: &str) -> Option<&Profile> {
         self.profiles.get(&profile_id.to_ascii_lowercase())
+    }
+
+    /// Look up a profile mutably by ID.
+    pub fn profile_mut(&mut self, profile_id: &str) -> Option<&mut Profile> {
+        self.profiles.get_mut(&profile_id.to_ascii_lowercase())
+    }
+
+    /// Iterate profiles in case-folded ID order.
+    pub fn profiles(&self) -> impl Iterator<Item = &Profile> {
+        self.profiles.values()
+    }
+
+    /// Write `ChangeXP` value to the matched cinfo profile `+0x4c`.
+    ///
+    /// Matching is by profile ID only (case-insensitive), mirroring the
+    /// original scan of `*0x035565c8`. Returns true when a profile matched.
+    pub fn write_change_xp(&mut self, profile_id: &str, value: i32) -> bool {
+        let Some(profile) = self.profiles.get_mut(&profile_id.to_ascii_lowercase()) else {
+            return false;
+        };
+        profile.change_xp_value = value;
+        true
+    }
+
+    /// Map of `ChangeXP` profile field values (`+0x4c`) keyed by lowercase
+    /// profile ID for snapshots/tests.
+    pub fn change_xp_values(&self) -> BTreeMap<String, i32> {
+        self.profiles
+            .iter()
+            .map(|(id, profile)| (id.clone(), profile.change_xp_value))
+            .collect()
     }
 
     /// Look up a profile by its two-character short code.
@@ -306,6 +348,12 @@ impl ProfileRegistry {
             let speaker = clean_cinfo_field(fields[5]);
             let short_code = clean_cinfo_field(fields[6]).unwrap_or_default();
             let portrait = clean_cinfo_field(fields[7]);
+            let parse_i32 = |index: usize| -> i32 {
+                fields
+                    .get(index)
+                    .and_then(|token| token.parse::<i32>().ok())
+                    .unwrap_or(0)
+            };
             registry.register_profile(Profile {
                 id: id.to_owned(),
                 short_code,
@@ -313,6 +361,9 @@ impl ProfileRegistry {
                 speaker,
                 identified: false,
                 destiny: true,
+                relation: parse_i32(8),
+                special_death_flag: parse_i32(14),
+                change_xp_value: parse_i32(19),
             });
         }
         registry

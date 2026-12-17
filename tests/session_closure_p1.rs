@@ -204,7 +204,8 @@ fn p1_g1_quest_progression_profiles_and_messages_are_typed() {
     assert_eq!(flags.get("mcitizen_allisham"), Some(&false));
     assert_eq!(flags.get("destiny:mcitizen_allisham"), Some(&true));
 
-    // AwardEP/ChangeXP mutate Character.ep and still emit reward hooks.
+    // AwardEP mutates Character.ep (+0x34) and level progression; ChangeXP
+    // writes only the matched cinfo profile +0x4c. Both still emit reward hooks.
     session.set_flag("xp_p1", 40);
     session
         .execute_action("AwardEP", &["xp_p1"])
@@ -218,7 +219,7 @@ fn p1_g1_quest_progression_profiles_and_messages_are_typed() {
         .expect("ChangeXP");
     assert_eq!(
         session.entities().find_character_by_name("P").unwrap().ep,
-        80
+        40
     );
     assert_eq!(session.pending_rewards().len(), 2);
     let _ = session.take_pending_rewards();

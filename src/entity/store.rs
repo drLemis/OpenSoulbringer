@@ -36,6 +36,10 @@ pub struct EntityTickReport {
     pub characters_visited: usize,
     /// Number of objects visited by the update hook.
     pub objects_visited: usize,
+    /// Character visit order (reverse insertion / newest-first).
+    pub character_update_order: Vec<CharacterId>,
+    /// Object visit order (reverse insertion / newest-first).
+    pub object_update_order: Vec<ObjectId>,
     /// Door transitions that completed on this tick.
     pub door_transitions: Vec<DoorTransition>,
 }
@@ -242,6 +246,25 @@ impl EntityStore {
         };
         character.ai.alignment = Some(alignment);
         true
+    }
+
+    /// Write the `SetGoodBad` template field (`entry+0x18`) for a registered
+    /// character definition: `1` for good, `0` for bad. Returns false when no
+    /// definition with that name exists.
+    pub fn set_character_good_bad(&mut self, name: &str, value: i32) -> bool {
+        let key = name_key(name);
+        let Some(definition) = self.definitions.get_mut(&key) else {
+            return false;
+        };
+        definition.good_bad = value;
+        true
+    }
+
+    /// Read the template good/bad field for a registered definition.
+    pub fn character_good_bad(&self, name: &str) -> Option<i32> {
+        self.definitions
+            .get(&name_key(name))
+            .map(|definition| definition.good_bad)
     }
 
     /// All character definitions in case-folded ID order.
@@ -937,18 +960,20 @@ impl EntityStore {
 
     /// Advance the entity store by one deterministic tick.
     ///
-    /// Characters and objects are visited in ascending stable ID order. Later
-    /// AI, combat, and timer systems extend these hooks. Doors advance
-    /// transitional state in the same tick method.
+    /// Characters and objects are visited newest-first (reverse insertion /
+    /// descending stable ID order), matching the original AI/moving-object
+    /// list that prepends new nodes (`0x10038830`) and walks from the head.
+    /// Snapshots and save records keep ascending ID order for stable output.
+    /// Doors advance transitional state in ascending ID order.
     pub fn tick(&mut self) -> EntityTickReport {
         self.tick = self.tick.wrapping_add(1);
-        let character_ids: Vec<CharacterId> = self.characters.keys().copied().collect();
+        let character_ids: Vec<CharacterId> = self.characters.keys().rev().copied().collect();
         for _id in &character_ids {
-            // Characters are visited in stable ID order. Phase 4.3 adds AI updates here.
+            // Characters are visited newest-first. Later phases add AI updates here.
         }
-        let object_ids: Vec<ObjectId> = self.objects.keys().copied().collect();
+        let object_ids: Vec<ObjectId> = self.objects.keys().rev().copied().collect();
         for _id in &object_ids {
-            // Objects are visited in stable ID order. Later phases add timers here.
+            // Objects are visited newest-first. Later phases add timers here.
         }
         let door_ids: Vec<DoorId> = self.doors.keys().copied().collect();
         let mut door_transitions = Vec::new();
@@ -967,6 +992,8 @@ impl EntityStore {
             tick: self.tick,
             characters_visited: character_ids.len(),
             objects_visited: object_ids.len(),
+            character_update_order: character_ids,
+            object_update_order: object_ids,
             door_transitions,
         }
     }

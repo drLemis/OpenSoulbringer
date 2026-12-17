@@ -1,29 +1,33 @@
-//! Partial loaders for the original AI navigation cache files.
+//! Complete loaders for the original AI navigation cache files.
 //!
-//! `pathfind.tyy` and `pathfind.tyz` are read only by `data\ai.dll`
-//! (`ghidra/notes/ai-combat.md` section 2.1 and `docs/notes/map-format.md`).
+//! `pathfind.tyy` and `pathfind.tyz` are read by `data\ai.dll`
+//! (`ghidra/notes/ai-combat.md` section 2.5.3, `ghidra/notes/gameplay-gaps.md`
+//! section 2.5.3, and `docs/notes/map-format.md`).
 //!
-//! Confirmed `pathfind.tyy` layout:
+//! Confirmed `pathfind.tyy` layout (total size
+//! `20 + 4*a + 10*b + 48*c + 8*W*H`):
 //!
-//! - Offset `0`: five little-endian `u32` values `(a, b, c, W - 1, H - 1)`.
-//!   `W - 1` and `H - 1` match the `.hed` dimensions in all 58 maps.
-//! - The last `4 * W * H` bytes are a row-major `u32` grid with one value per
-//!   map cell (observed values `0..=a`).
-//! - The middle section starts at offset `20` and ends at the start of the
-//!   trailing grid. Known fragments (sampled maps): `b` ten-byte records
-//!   starting at offset `20`, each with a 2-byte header (`07` plus a direction
-//!   byte in `{0, 2, 4, 6}`) and four `u16` coordinates, followed by an
-//!   `FF FF FF FF` marker at `20 + b * 10`, then 20 zero bytes and further
-//!   variable records. The full meaning of `a`, `b`, `c`, and these records
-//!   is open, so this loader preserves the middle section as opaque bytes
-//!   and exposes only the validated header and trailing per-cell grid.
+//! ```text
+//! u32 a, b, c, W, H        // 20-byte header; W/H are level dimensions - 1
+//! byte[b][10]              // 10-byte edge/cell metadata records
+//! byte[c][0x30]            // 48-byte graph/cell records
+//! u32[a]                   // marker/portal array
+//! u32 field0[W * H]        // first per-cell pass
+//! u32 field1[W * H]        // second per-cell pass (cell stride 0x14)
+//! ```
 //!
-//! Confirmed `pathfind.tyz` layout:
+//! Confirmed `pathfind.tyz` layout (total size `6*E + 8*N`):
 //!
-//! - Offset `0`: two little-endian `u32` values (for example `(588, 3256)` in
-//!   `tpalace`, `(63, 490)` in `obelisk`).
-//! - All remaining bytes are preserved as opaque data because the record
-//!   layout is open.
+//! ```text
+//! u32 N                    // nav+0x74 node count
+//! u32 E                    // nav+0x7c edge count
+//! u16 neighbors[E]         // nav+0x68
+//! u32 weights[E]           // nav+0x70
+//! u16 table[4*N - 4]       // nav+0x6c
+//! ```
+//!
+//! Both parsers validate the exact complete length and return explicit errors
+//! for truncated input, size overflow, invalid headers, or trailing bytes.
 
 use std::fmt;
 use std::fs;
@@ -33,35 +37,46 @@ use std::path::{Path, PathBuf};
 pub const PATHFIND_TYY_HEADER_LEN: usize = 20;
 /// Length of the fixed `pathfind.tyz` header in bytes.
 pub const PATHFIND_TYZ_HEADER_LEN: usize = 8;
+/// Length of one `pathfind.tyy` `b` record in bytes.
+pub const PATHFIND_TYY_RECORD_B_LEN: usize = 10;
+/// Length of one `pathfind.tyy` `c` record in bytes.
+pub const PATHFIND_TYY_RECORD_C_LEN: usize = 48;
 const TYY_FILE: &str = "pathfind.tyy";
 const TYZ_FILE: &str = "pathfind.tyz";
 
 /// Parsed fixed `pathfind.tyy` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathfindTyyHeader {
-    /// First header word; observed as the maximum grid value/sentinel.
+    /// First header word `a`: marker array count and maximum grid sentinel.
     pub a: u32,
-    /// Second header word; observed to match the count of 10-byte records in
-    /// the middle section in sampled levels.
+    /// Second header word `b`: number of 10-byte records.
     pub b: u32,
-    /// Third header word; meaning open.
+    /// Third header word `c`: number of 48-byte records.
     pub c: u32,
-    /// Grid width (`W - 1 + 1`).
+    /// Header word `W` (level width minus 1); grid sections have `W * H`
+    /// entries.
     pub width: u32,
-    /// Grid height.
+    /// Header word `H` (level height minus 1).
     pub height: u32,
 }
 
-/// Parsed `pathfind.tyy` file with an opaque middle section and per-cell grid.
+/// Parsed complete `pathfind.tyy` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathfindTyy {
     /// Fixed header.
     pub header: PathfindTyyHeader,
-    /// Opaque bytes between offset `20` and the trailing grid.
-    pub middle: Vec<u8>,
-    /// Row-major per-cell grid (`width * height` values), read from the last
-    /// `4 * width * height` bytes of the file.
-    pub grid: Vec<u32>,
+    /// `b` raw 10-byte records.
+    pub records_b: Vec<[u8; PATHFIND_TYY_RECORD_B_LEN]>,
+    /// `c` raw 48-byte records.
+    pub records_c: Vec<[u8; PATHFIND_TYY_RECORD_C_LEN]>,
+    /// `a`-entry marker/portal `u32` array.
+    pub markers: Vec<u32>,
+    /// First per-cell `u32` grid (`W * H` entries).
+    pub grid0: Vec<u32>,
+    /// Second per-cell `u32` grid (`W * H` entries); this is the per-cell
+    /// value exposed by [`PathfindTyy::grid_value`] and matches the previous
+    /// parser's trailing grid.
+    pub grid1: Vec<u32>,
 }
 
 impl PathfindTyy {
@@ -79,50 +94,73 @@ impl PathfindTyy {
         Self::parse(&bytes)
     }
 
-    /// Per-cell value at `(x, y)` when in bounds.
+    /// Number of cells per grid section (`header.width * header.height`).
+    pub fn cell_count(&self) -> usize {
+        self.grid1.len()
+    }
+
+    /// Per-cell value at `(x, y)` from the second grid (`grid1`).
     pub fn grid_value(&self, x: u32, y: u32) -> Option<u32> {
         if x >= self.header.width || y >= self.header.height {
             return None;
         }
         let index = y as usize * self.header.width as usize + x as usize;
-        self.grid.get(index).copied()
+        self.grid1.get(index).copied()
     }
 
-    /// One row of per-cell values.
+    /// Per-cell value at `(x, y)` from the first grid (`grid0`).
+    pub fn grid0_value(&self, x: u32, y: u32) -> Option<u32> {
+        if x >= self.header.width || y >= self.header.height {
+            return None;
+        }
+        let index = y as usize * self.header.width as usize + x as usize;
+        self.grid0.get(index).copied()
+    }
+
+    /// One row of `grid1` values.
     pub fn grid_row(&self, y: u32) -> Option<&[u32]> {
         if y >= self.header.height {
             return None;
         }
         let width = self.header.width as usize;
         let start = y as usize * width;
-        self.grid.get(start..start + width)
+        self.grid1.get(start..start + width)
     }
 
-    /// Number of cells (`width * height`).
-    pub fn cell_count(&self) -> usize {
-        self.grid.len()
+    /// One row of `grid0` values.
+    pub fn grid0_row(&self, y: u32) -> Option<&[u32]> {
+        if y >= self.header.height {
+            return None;
+        }
+        let width = self.header.width as usize;
+        let start = y as usize * width;
+        self.grid0.get(start..start + width)
     }
 
-    /// Middle section length in bytes.
-    pub fn middle_len(&self) -> usize {
-        self.middle.len()
-    }
-
-    /// Total original file size reconstructed from the parsed parts.
+    /// Total original file size reconstructed from the parsed sections.
     pub fn total_len(&self) -> usize {
-        PATHFIND_TYY_HEADER_LEN + self.middle.len() + self.grid.len() * 4
+        PATHFIND_TYY_HEADER_LEN
+            + self.records_b.len() * PATHFIND_TYY_RECORD_B_LEN
+            + self.records_c.len() * PATHFIND_TYY_RECORD_C_LEN
+            + self.markers.len() * 4
+            + self.grid0.len() * 4
+            + self.grid1.len() * 4
     }
 }
 
-/// Parsed `pathfind.tyz` file with its two-word header and opaque tail.
+/// Parsed complete `pathfind.tyz` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathfindTyz {
-    /// First header word.
+    /// Node count `N` (`nav+0x74`); also the first header word.
     pub first: u32,
-    /// Second header word.
+    /// Edge count `E` (`nav+0x7c`); also the second header word.
     pub second: u32,
-    /// All bytes after the 8-byte header (record layout open).
-    pub data: Vec<u8>,
+    /// `E` neighbor node indices (`u16`).
+    pub neighbors: Vec<u16>,
+    /// `E` edge weights (`u32`).
+    pub weights: Vec<u32>,
+    /// `4*N - 4` entry `u16` section table.
+    pub table: Vec<u16>,
 }
 
 impl PathfindTyz {
@@ -140,9 +178,22 @@ impl PathfindTyz {
         Self::parse(&bytes)
     }
 
-    /// Total file size reconstructed from header and data.
+    /// Node count `N`.
+    pub fn node_count(&self) -> u32 {
+        self.first
+    }
+
+    /// Edge count `E`.
+    pub fn edge_count(&self) -> u32 {
+        self.second
+    }
+
+    /// Total file size reconstructed from the parsed sections.
     pub fn total_len(&self) -> usize {
-        PATHFIND_TYZ_HEADER_LEN + self.data.len()
+        PATHFIND_TYZ_HEADER_LEN
+            + self.neighbors.len() * 2
+            + self.weights.len() * 4
+            + self.table.len() * 2
     }
 }
 
@@ -169,13 +220,26 @@ pub enum PathfindError {
     },
     /// Header fields are structurally invalid.
     InvalidHeader { file: &'static str, message: String },
-    /// File is shorter than header plus the trailing per-cell grid.
+    /// A non-grid section is shorter than its declared records.
+    TruncatedSection {
+        file: &'static str,
+        section: &'static str,
+        needed: usize,
+        available: usize,
+    },
+    /// File is shorter than the header plus the complete grid sections.
     TruncatedGrid {
         file: &'static str,
         width: u32,
         height: u32,
         needed: usize,
         available: usize,
+    },
+    /// File has trailing bytes beyond the declared sections.
+    UnexpectedLength {
+        file: &'static str,
+        expected: usize,
+        actual: usize,
     },
     /// Header dimensions or byte sizes overflowed `usize`/`u32`.
     SizeOverflow { file: &'static str, message: String },
@@ -194,6 +258,15 @@ impl fmt::Display for PathfindError {
                 "{file}: truncated header: need {needed} bytes, got {available}"
             ),
             Self::InvalidHeader { file, message } => write!(f, "{file}: invalid header: {message}"),
+            Self::TruncatedSection {
+                file,
+                section,
+                needed,
+                available,
+            } => write!(
+                f,
+                "{file}: truncated {section}: need {needed} bytes, got {available}"
+            ),
             Self::TruncatedGrid {
                 file,
                 width,
@@ -203,6 +276,14 @@ impl fmt::Display for PathfindError {
             } => write!(
                 f,
                 "{file}: truncated grid for {width}x{height}: need {needed} bytes, got {available}"
+            ),
+            Self::UnexpectedLength {
+                file,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "{file}: unexpected trailing data: expected {expected} bytes, got {actual}"
             ),
             Self::SizeOverflow { file, message } => write!(f, "{file}: {message}"),
         }
@@ -222,59 +303,161 @@ fn parse_tyy_bytes(bytes: &[u8]) -> Result<PathfindTyy, PathfindError> {
     let a = read_u32_le(bytes, 0);
     let b = read_u32_le(bytes, 4);
     let c = read_u32_le(bytes, 8);
-    let w_minus_1 = read_u32_le(bytes, 12);
-    let h_minus_1 = read_u32_le(bytes, 16);
-    let width = w_minus_1
-        .checked_add(1)
-        .ok_or_else(|| PathfindError::SizeOverflow {
-            file: TYY_FILE,
-            message: format!("grid width word {w_minus_1} overflows u32"),
-        })?;
-    let height = h_minus_1
-        .checked_add(1)
-        .ok_or_else(|| PathfindError::SizeOverflow {
-            file: TYY_FILE,
-            message: format!("grid height word {h_minus_1} overflows u32"),
-        })?;
+    let width = read_u32_le(bytes, 12);
+    let height = read_u32_le(bytes, 16);
     if width == 0 || height == 0 {
         return Err(PathfindError::InvalidHeader {
             file: TYY_FILE,
-            message: format!("invalid grid dimensions {width}x{height}"),
+            message: format!("grid dimensions must be nonzero, got {width}x{height}"),
         });
     }
-    let cell_count = (width as usize)
-        .checked_mul(height as usize)
+    let a_len = usize::try_from(a).map_err(|_| PathfindError::SizeOverflow {
+        file: TYY_FILE,
+        message: format!("marker count {a} overflows usize"),
+    })?;
+    let b_len = usize::try_from(b).map_err(|_| PathfindError::SizeOverflow {
+        file: TYY_FILE,
+        message: format!("b record count {b} overflows usize"),
+    })?;
+    let c_len = usize::try_from(c).map_err(|_| PathfindError::SizeOverflow {
+        file: TYY_FILE,
+        message: format!("c record count {c} overflows usize"),
+    })?;
+    let records_b_bytes = b_len
+        .checked_mul(PATHFIND_TYY_RECORD_B_LEN)
         .ok_or_else(|| PathfindError::SizeOverflow {
             file: TYY_FILE,
-            message: format!("grid dimensions overflow: {width}x{height}"),
+            message: format!("b record size overflows for count {b}"),
         })?;
+    let records_c_bytes = c_len
+        .checked_mul(PATHFIND_TYY_RECORD_C_LEN)
+        .ok_or_else(|| PathfindError::SizeOverflow {
+            file: TYY_FILE,
+            message: format!("c record size overflows for count {c}"),
+        })?;
+    let marker_bytes = a_len
+        .checked_mul(4)
+        .ok_or_else(|| PathfindError::SizeOverflow {
+            file: TYY_FILE,
+            message: format!("marker array size overflows for count {a}"),
+        })?;
+    let width_usize = usize::try_from(width).map_err(|_| PathfindError::SizeOverflow {
+        file: TYY_FILE,
+        message: format!("grid width {width} overflows usize"),
+    })?;
+    let height_usize = usize::try_from(height).map_err(|_| PathfindError::SizeOverflow {
+        file: TYY_FILE,
+        message: format!("grid height {height} overflows usize"),
+    })?;
+    let cell_count =
+        width_usize
+            .checked_mul(height_usize)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYY_FILE,
+                message: format!("grid dimensions overflow: {width}x{height}"),
+            })?;
     let grid_bytes = cell_count
         .checked_mul(4)
         .ok_or_else(|| PathfindError::SizeOverflow {
             file: TYY_FILE,
             message: format!("grid byte size overflow for {width}x{height}"),
         })?;
-    let needed = PATHFIND_TYY_HEADER_LEN
-        .checked_add(grid_bytes)
+    let off_b = PATHFIND_TYY_HEADER_LEN;
+    let off_c = off_b
+        .checked_add(records_b_bytes)
         .ok_or_else(|| PathfindError::SizeOverflow {
             file: TYY_FILE,
-            message: format!("file size overflow for {width}x{height} grid"),
+            message: "offset overflow after b records".to_owned(),
         })?;
-    if bytes.len() < needed {
+    let off_markers =
+        off_c
+            .checked_add(records_c_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYY_FILE,
+                message: "offset overflow after c records".to_owned(),
+            })?;
+    let off_grid0 =
+        off_markers
+            .checked_add(marker_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYY_FILE,
+                message: "offset overflow after marker array".to_owned(),
+            })?;
+    let off_grid1 =
+        off_grid0
+            .checked_add(grid_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYY_FILE,
+                message: "offset overflow after first grid".to_owned(),
+            })?;
+    let expected =
+        off_grid1
+            .checked_add(grid_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYY_FILE,
+                message: "total file size overflow".to_owned(),
+            })?;
+
+    if bytes.len() < expected {
+        if bytes.len() < off_c {
+            return Err(PathfindError::TruncatedSection {
+                file: TYY_FILE,
+                section: "b records",
+                needed: expected,
+                available: bytes.len(),
+            });
+        }
+        if bytes.len() < off_markers {
+            return Err(PathfindError::TruncatedSection {
+                file: TYY_FILE,
+                section: "c records",
+                needed: expected,
+                available: bytes.len(),
+            });
+        }
+        if bytes.len() < off_grid0 {
+            return Err(PathfindError::TruncatedSection {
+                file: TYY_FILE,
+                section: "marker array",
+                needed: expected,
+                available: bytes.len(),
+            });
+        }
         return Err(PathfindError::TruncatedGrid {
             file: TYY_FILE,
             width,
             height,
-            needed,
+            needed: expected,
             available: bytes.len(),
         });
     }
-    let grid_start = bytes.len() - grid_bytes;
-    let middle = bytes[PATHFIND_TYY_HEADER_LEN..grid_start].to_vec();
-    let mut grid = Vec::with_capacity(cell_count);
-    for chunk in bytes[grid_start..].chunks_exact(4) {
-        grid.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    if bytes.len() > expected {
+        return Err(PathfindError::UnexpectedLength {
+            file: TYY_FILE,
+            expected,
+            actual: bytes.len(),
+        });
     }
+
+    let records_b = bytes[off_b..off_c]
+        .chunks_exact(PATHFIND_TYY_RECORD_B_LEN)
+        .map(|chunk| {
+            let mut record = [0u8; PATHFIND_TYY_RECORD_B_LEN];
+            record.copy_from_slice(chunk);
+            record
+        })
+        .collect();
+    let records_c = bytes[off_c..off_markers]
+        .chunks_exact(PATHFIND_TYY_RECORD_C_LEN)
+        .map(|chunk| {
+            let mut record = [0u8; PATHFIND_TYY_RECORD_C_LEN];
+            record.copy_from_slice(chunk);
+            record
+        })
+        .collect();
+    let markers = read_u32_vec(&bytes[off_markers..off_grid0]);
+    let grid0 = read_u32_vec(&bytes[off_grid0..off_grid1]);
+    let grid1 = read_u32_vec(&bytes[off_grid1..expected]);
     Ok(PathfindTyy {
         header: PathfindTyyHeader {
             a,
@@ -283,8 +466,11 @@ fn parse_tyy_bytes(bytes: &[u8]) -> Result<PathfindTyy, PathfindError> {
             width,
             height,
         },
-        middle,
-        grid,
+        records_b,
+        records_c,
+        markers,
+        grid0,
+        grid1,
     })
 }
 
@@ -296,10 +482,100 @@ fn parse_tyz_bytes(bytes: &[u8]) -> Result<PathfindTyz, PathfindError> {
             available: bytes.len(),
         });
     }
+    let nodes = read_u32_le(bytes, 0);
+    let edges = read_u32_le(bytes, 4);
+    if nodes == 0 {
+        return Err(PathfindError::InvalidHeader {
+            file: TYZ_FILE,
+            message: "node count N must be positive".to_owned(),
+        });
+    }
+    let nodes_usize = usize::try_from(nodes).map_err(|_| PathfindError::SizeOverflow {
+        file: TYZ_FILE,
+        message: format!("node count {nodes} overflows usize"),
+    })?;
+    let edges_usize = usize::try_from(edges).map_err(|_| PathfindError::SizeOverflow {
+        file: TYZ_FILE,
+        message: format!("edge count {edges} overflows usize"),
+    })?;
+    let neighbors_bytes =
+        edges_usize
+            .checked_mul(2)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYZ_FILE,
+                message: format!("neighbor table overflow for E={edges}"),
+            })?;
+    let weights_bytes = edges_usize
+        .checked_mul(4)
+        .ok_or_else(|| PathfindError::SizeOverflow {
+            file: TYZ_FILE,
+            message: format!("weight table overflow for E={edges}"),
+        })?;
+    let table_entries = nodes_usize
+        .checked_mul(4)
+        .and_then(|value| value.checked_sub(4))
+        .ok_or_else(|| PathfindError::SizeOverflow {
+            file: TYZ_FILE,
+            message: format!("table entry count overflow for N={nodes}"),
+        })?;
+    let table_bytes = table_entries
+        .checked_mul(2)
+        .ok_or_else(|| PathfindError::SizeOverflow {
+            file: TYZ_FILE,
+            message: format!("table byte size overflow for N={nodes}"),
+        })?;
+    let off_neighbors = PATHFIND_TYZ_HEADER_LEN;
+    let off_weights =
+        off_neighbors
+            .checked_add(neighbors_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYZ_FILE,
+                message: "offset overflow after neighbor table".to_owned(),
+            })?;
+    let off_table =
+        off_weights
+            .checked_add(weights_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYZ_FILE,
+                message: "offset overflow after weight table".to_owned(),
+            })?;
+    let expected =
+        off_table
+            .checked_add(table_bytes)
+            .ok_or_else(|| PathfindError::SizeOverflow {
+                file: TYZ_FILE,
+                message: "total file size overflow".to_owned(),
+            })?;
+    if bytes.len() < expected {
+        return Err(PathfindError::TruncatedSection {
+            file: TYZ_FILE,
+            section: "navigation tables",
+            needed: expected,
+            available: bytes.len(),
+        });
+    }
+    if bytes.len() > expected {
+        return Err(PathfindError::UnexpectedLength {
+            file: TYZ_FILE,
+            expected,
+            actual: bytes.len(),
+        });
+    }
+    let neighbors = bytes[off_neighbors..off_weights]
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    let weights = read_u32_vec(&bytes[off_weights..off_table]);
+    let table = bytes[off_table..expected]
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
     Ok(PathfindTyz {
-        first: read_u32_le(bytes, 0),
-        second: read_u32_le(bytes, 4),
-        data: bytes[PATHFIND_TYZ_HEADER_LEN..].to_vec(),
+        first: nodes,
+        second: edges,
+        neighbors,
+        weights,
+        table,
     })
 }
 
@@ -310,4 +586,11 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
         bytes[offset + 2],
         bytes[offset + 3],
     ])
+}
+
+fn read_u32_vec(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .chunks_exact(4)
+        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
 }

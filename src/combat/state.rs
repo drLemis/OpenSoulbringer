@@ -317,7 +317,8 @@ pub struct CombatTickReport {
 ///   "no relation table" path and normalizes to `0`; `3` blocks damage.
 /// - `death_animation_style`: simplified `FUN_0045fe8c` outcome.
 /// - `lookup_flag`: script flag/CFlags value for `AwardEP`/`ChangeXP`.
-/// - `on_award_ep` / `on_change_xp`: optional reward hooks for the session.
+/// - `on_award_ep` / `on_change_xp`: reward mutation hooks (`AwardEP` applies
+///   EP/level progression; `ChangeXP` writes the matched cinfo profile `+0x4c`).
 pub trait CombatWorld {
     fn resolve_name(&self, name: &str) -> Option<CombatantId>;
     fn contains(&self, id: CombatantId) -> bool;
@@ -807,6 +808,16 @@ impl CombatState {
                 DamageSkipReason::AlreadyDead,
             ));
         }
+        // Relation 3 is total damage immunity (`0x0045e1ac` returns before HP
+        // change). Check it before rolling damage so no RNG is consumed for a
+        // blocked target; `-1` normalizes to `0` inside `subtract_hp`.
+        if world.damage_relation(target) == 3 {
+            return Ok(Self::skip_outcome(
+                world,
+                target,
+                DamageSkipReason::RelationBlocked,
+            ));
+        }
         let profile = world.defense_profile(target);
         let delta = armored_damage(&profile, mode, base, weights, rng, na_bypass)?;
         self.subtract_hp(world, target, delta, attacker, rng)
@@ -855,9 +866,10 @@ impl CombatState {
         )
     }
 
-    /// Callback `+0xc8` (`0x00530dc0`): if the source actor kind is `4`, apply
-    /// base 50 with weights `0/1.0/0` and mode 1. Other actor kinds return a
-    /// skipped outcome without consuming RNG.
+    /// Callback `+0xc8` (`0x00530dc0`): AI debug/edit overlay contact response
+    /// only. If the source actor kind is `4`, apply base 50 with weights
+    /// `0/1.0/0` and mode 1. Other actor kinds return a skipped outcome without
+    /// consuming RNG. Normal combat must use [`CombatState::apply_hit_198`].
     pub fn apply_hit_c8(
         &mut self,
         world: &mut dyn CombatWorld,

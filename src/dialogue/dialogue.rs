@@ -215,6 +215,12 @@ pub struct DialogueView {
     pub player_control: bool,
     pub frozen: Vec<String>,
     pub cached_portraits: Vec<CachedPortraitView>,
+    /// Global skip flag (`0x0355910c`).
+    pub skip_flag: bool,
+    /// Global abort flag (`0x02b92004`).
+    pub abort_flag: bool,
+    /// `ChangeXP` profile field (`+0x4c`) values keyed by lowercase profile ID.
+    pub profile_change_xp: BTreeMap<String, i32>,
     pub tick: u64,
 }
 
@@ -301,8 +307,17 @@ pub struct Dialogue {
     current_portrait: PortraitState,
     pending_controls: BTreeSet<String>,
     active_char_wait: Option<CharacterWait>,
+    skip_flag: bool,
+    abort_flag: bool,
     warnings: Vec<String>,
     history: Vec<DialogueHistoryEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineStart {
+    Started,
+    Dropped,
+    Blocked,
 }
 
 impl Default for Dialogue {
@@ -339,6 +354,8 @@ impl Dialogue {
             current_portrait: PortraitState::default(),
             pending_controls: BTreeSet::new(),
             active_char_wait: None,
+            skip_flag: false,
+            abort_flag: false,
             warnings: Vec::new(),
             history: Vec::new(),
         }
@@ -469,42 +486,48 @@ impl Dialogue {
     /// Trigger a blocking `Say` line.
     ///
     /// A `Say` call overwrites an active line (`important=1`) and returns
-    /// [`CommandOutcome::WaitSpeech`]. The caller pumps [`Dialogue::tick`] until
-    /// [`Dialogue::is_speaking`] becomes false.
+    /// [`CommandOutcome::WaitSpeech`], unless the abort or skip flag is set;
+    /// in that case the original line-start path returns without changing any
+    /// state and this call returns [`CommandOutcome::Completed`]. The caller
+    /// pumps [`Dialogue::tick`] until [`Dialogue::is_speaking`] becomes false.
     pub fn say(
         &mut self,
         line_id: &str,
         portrait: Option<&str>,
     ) -> Result<CommandOutcome, DialogueError> {
-        self.start_line(line_id, portrait, true, "Say")?;
-        Ok(CommandOutcome::WaitSpeech)
+        match self.start_line(line_id, portrait, true, "Say")? {
+            LineStart::Started => Ok(CommandOutcome::WaitSpeech),
+            LineStart::Dropped | LineStart::Blocked => Ok(CommandOutcome::Completed),
+        }
     }
 
     /// Start a `QuickSay` line and return without waiting.
+    ///
+    /// Overwrites the active line and resets the voice part to `a` unless the
+    /// abort or skip flag is set.
     pub fn quick_say(
         &mut self,
         line_id: &str,
         portrait: Option<&str>,
     ) -> Result<CommandOutcome, DialogueError> {
-        self.start_line(line_id, portrait, true, "QuickSay")?;
+        let _ = self.start_line(line_id, portrait, true, "QuickSay")?;
         Ok(CommandOutcome::Completed)
     }
 
     /// Start an `UnimportantSay` line unless another line is active.
     ///
-    /// When a line is already active the call is dropped without changing any
-    /// state. Otherwise the line starts and the command returns immediately.
+    /// When a line is already active, or the abort/skip flag is set, the call
+    /// is dropped without changing any state. Otherwise the line starts and the
+    /// command returns immediately.
     pub fn unimportant_say(
         &mut self,
         line_id: &str,
         portrait: Option<&str>,
     ) -> Result<CommandOutcome, DialogueError> {
-        validate_key("line id", line_id)?;
-        if self.speaking {
-            return Ok(CommandOutcome::Dropped);
+        match self.start_line(line_id, portrait, false, "UnimportantSay")? {
+            LineStart::Started => Ok(CommandOutcome::Completed),
+            LineStart::Dropped | LineStart::Blocked => Ok(CommandOutcome::Dropped),
         }
-        self.start_line(line_id, portrait, false, "UnimportantSay")?;
-        Ok(CommandOutcome::Completed)
     }
 
     /// Blocking wait for any active speech (`UUSay`).
@@ -522,7 +545,7 @@ impl Dialogue {
         portrait_arg: Option<&str>,
         important: bool,
         command: &str,
-    ) -> Result<(), DialogueError> {
+    ) -> Result<LineStart, DialogueError> {
         validate_key("line id", line_id)?;
         if let Some(arg) = portrait_arg {
             if arg.trim().is_empty() {
@@ -531,6 +554,15 @@ impl Dialogue {
                     message: "portrait argument must not be empty".to_owned(),
                 });
             }
+        }
+        // Line start checks (`FUN_005444ac`): abort first, then skip; both
+        // return before any state mutation. Unimportant lines also drop while
+        // another line is already speaking.
+        if self.abort_flag || self.skip_flag {
+            return Ok(LineStart::Blocked);
+        }
+        if !important && self.speaking {
+            return Ok(LineStart::Dropped);
         }
 
         let text = self.resolve_text(line_id);
@@ -572,7 +604,7 @@ impl Dialogue {
             voice_file,
             voice_path,
         });
-        Ok(())
+        Ok(LineStart::Started)
     }
 
     fn record_history(&mut self, line_id: &str, speaker: Option<&str>, text: &str) {
@@ -797,6 +829,73 @@ impl Dialogue {
         self.tick
     }
 
+    /// True when the global skip flag (`0x0355910c`) is set.
+    pub fn skip_flag(&self) -> bool {
+        self.skip_flag
+    }
+
+    /// True when the global abort flag (`0x02b92004`) is set.
+    pub fn abort_flag(&self) -> bool {
+        self.abort_flag
+    }
+
+    /// Set or clear the global skip flag (`0x0355910c`).
+    ///
+    /// Setting skip while a choice menu is active forces `Choice = 0` and
+    /// closes the menu, matching the `GetChoice` skip/abort result rule.
+    pub fn set_skip_flag(&mut self, active: bool) {
+        self.skip_flag = active;
+        if active && self.menu_active {
+            self.cancel_choice();
+        }
+    }
+
+    /// Set or clear the global abort flag (`0x02b92004`).
+    ///
+    /// Setting abort clears the speaking flag (`0x0213f46c = 0`) and closes any
+    /// active choice menu with result `0`.
+    pub fn set_abort_flag(&mut self, active: bool) {
+        self.abort_flag = active;
+        if active {
+            self.speaking = false;
+            self.current = None;
+            if self.menu_active {
+                self.cancel_choice();
+            }
+        }
+    }
+
+    /// Clear both interrupt flags (for example when the dialogue/input mode
+    /// returns to `0`).
+    pub fn clear_interrupt_flags(&mut self) {
+        self.skip_flag = false;
+        self.abort_flag = false;
+    }
+
+    /// Per-frame interrupt flag update modeled on `0x58d900`.
+    ///
+    /// - `mode == 0`: clears both the skip flag and the abort flag.
+    /// - `mode != 0`: a held skip key sets the skip flag; a held abort key sets
+    ///   the abort flag and clears speaking only while no choice menu is
+    ///   active. Active choice menus are resolved with result `0` on skip/abort.
+    pub fn update_input_flags(&mut self, mode: u8, skip_held: bool, abort_held: bool) {
+        if mode == 0 {
+            self.clear_interrupt_flags();
+            return;
+        }
+        if skip_held {
+            self.skip_flag = true;
+        }
+        if abort_held && !self.menu_active {
+            self.speaking = false;
+            self.current = None;
+            self.abort_flag = true;
+        }
+        if self.menu_active && (self.skip_flag || skip_held || abort_held) {
+            self.cancel_choice();
+        }
+    }
+
     /// Finish the active speech line immediately.
     pub fn skip_speech(&mut self) -> bool {
         let was_speaking = self.speaking;
@@ -875,8 +974,11 @@ impl Dialogue {
     /// Enter the blocking choice menu (`GetChoice <char-id> [portrait]`).
     ///
     /// An unknown character ID records the original-style warning, writes
-    /// `Choice = 0`, and returns [`CommandOutcome::Completed`]. Otherwise the
-    /// menu becomes active and returns [`CommandOutcome::WaitChoice`].
+    /// `Choice = 0`, and returns [`CommandOutcome::Completed`]. If the skip or
+    /// abort flag is active on entry, `GetChoice` forces `Choice = 0`, clears
+    /// the abort flag (cleared on entry to `0x54a8c0`), and returns
+    /// [`CommandOutcome::Completed`]. Otherwise the menu becomes active and
+    /// returns [`CommandOutcome::WaitChoice`].
     pub fn get_choice(
         &mut self,
         char_id: &str,
@@ -890,6 +992,19 @@ impl Dialogue {
                     message: "portrait argument must not be empty".to_owned(),
                 });
             }
+        }
+
+        // Abort is cleared on entry to GetChoice/0x54a8c0; an active skip or
+        // abort state forces Choice = 0 without waiting.
+        let interrupted = self.skip_flag || self.abort_flag;
+        self.abort_flag = false;
+        if interrupted {
+            self.choice_result = 0;
+            self.menu_active = false;
+            self.selected_row = None;
+            self.selected_choice = None;
+            self.hovered_row = None;
+            return Ok(CommandOutcome::Completed);
         }
 
         let known = self.profiles.is_known_character(char_id);
@@ -1270,6 +1385,9 @@ impl Dialogue {
             player_control: self.player_control,
             frozen,
             cached_portraits,
+            skip_flag: self.skip_flag,
+            abort_flag: self.abort_flag,
+            profile_change_xp: self.profiles.change_xp_values(),
             tick: self.tick,
         }
     }

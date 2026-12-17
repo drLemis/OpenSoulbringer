@@ -715,7 +715,7 @@ fn ai_snapshot_contains_clock_controllers_paths_targets_and_passthrough() {
     assert_eq!(snap.actors[1].id, b);
     assert_eq!(snap.clock.frame_index, 1);
     assert_eq!(snap.clock.total_outer_substeps, 1);
-    assert_eq!(snap.clock.last_update_order, vec![a, b]);
+    assert_eq!(snap.clock.last_update_order, vec![b, a]);
     assert_eq!(snap.queued_attack_requests, Vec::new());
     let actor_snap = snap.actor(a).unwrap();
     assert_eq!(actor_snap.active_controller, ControllerLabel::Engage);

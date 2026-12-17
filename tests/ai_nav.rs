@@ -268,45 +268,79 @@ fn ai_path_provider_trait_object_works() {
     assert!(path.len() >= 11);
 }
 
-fn tyy_blob(
-    a: u32,
-    b: u32,
-    c: u32,
-    width: u32,
-    height: u32,
-    middle: &[u8],
-    grid: &[u32],
-) -> Vec<u8> {
+fn tyy_blob(a: u32, b: u32, c: u32, width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for value in [a, b, c, width - 1, height - 1] {
+    for value in [a, b, c, width, height] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    bytes.extend_from_slice(middle);
-    for value in grid {
+    for index in 0..b {
+        let mut record = [0u8; 10];
+        record[0] = 0x07;
+        record[1] = (index & 0xff) as u8;
+        record[2..].fill(index as u8);
+        bytes.extend_from_slice(&record);
+    }
+    for index in 0..c {
+        let mut record = [0u8; 48];
+        record[0..4].copy_from_slice(&index.to_le_bytes());
+        record[4..].fill(index as u8);
+        bytes.extend_from_slice(&record);
+    }
+    for index in 0..a {
+        bytes.extend_from_slice(&(1000 + index).to_le_bytes());
+    }
+    let cells = width * height;
+    for index in 0..cells {
+        bytes.extend_from_slice(&(2000 + index).to_le_bytes());
+    }
+    for index in 0..cells {
+        bytes.extend_from_slice(&(3000 + index).to_le_bytes());
+    }
+    bytes
+}
+
+fn tyz_blob(nodes: u32, edges: u32, neighbors: &[u16], weights: &[u32], table: &[u16]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&nodes.to_le_bytes());
+    bytes.extend_from_slice(&edges.to_le_bytes());
+    for value in neighbors {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in weights {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in table {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
 }
 
 #[test]
-fn ai_pathfind_tyy_parses_header_middle_and_grid() {
-    let middle = vec![0x07, 0x02, 1, 2, 3, 4, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
-    let grid = vec![0, 1, 2, 3, 4, 5];
-    let blob = tyy_blob(5, 1, 9, 3, 2, &middle, &grid);
+fn ai_pathfind_tyy_parses_complete_sections() {
+    let blob = tyy_blob(5, 2, 2, 3, 2);
+    assert_eq!(blob.len(), 20 + 4 * 5 + 10 * 2 + 48 * 2 + 8 * 3 * 2);
     let parsed = PathfindTyy::parse(&blob).unwrap();
     assert_eq!(parsed.header.a, 5);
-    assert_eq!(parsed.header.b, 1);
-    assert_eq!(parsed.header.c, 9);
+    assert_eq!(parsed.header.b, 2);
+    assert_eq!(parsed.header.c, 2);
     assert_eq!(parsed.header.width, 3);
     assert_eq!(parsed.header.height, 2);
-    assert_eq!(parsed.middle, middle);
-    assert_eq!(parsed.grid, grid);
-    assert_eq!(parsed.grid_value(0, 0), Some(0));
-    assert_eq!(parsed.grid_value(2, 1), Some(5));
+    assert_eq!(parsed.records_b.len(), 2);
+    assert_eq!(parsed.records_b[1][0], 0x07);
+    assert_eq!(parsed.records_b[1][1], 1);
+    assert_eq!(parsed.records_c.len(), 2);
+    assert_eq!(&parsed.records_c[1][0..4], &1u32.to_le_bytes());
+    assert_eq!(parsed.markers, vec![1000, 1001, 1002, 1003, 1004]);
+    assert_eq!(parsed.grid0, vec![2000, 2001, 2002, 2003, 2004, 2005]);
+    assert_eq!(parsed.grid1, vec![3000, 3001, 3002, 3003, 3004, 3005]);
+    assert_eq!(parsed.cell_count(), 6);
+    assert_eq!(parsed.grid_value(0, 0), Some(3000));
+    assert_eq!(parsed.grid_value(2, 1), Some(3005));
     assert_eq!(parsed.grid_value(3, 0), None);
-    assert_eq!(parsed.grid_row(1), Some(&grid[3..6]));
+    assert_eq!(parsed.grid_row(1), Some(&parsed.grid1[3..6]));
     assert_eq!(parsed.grid_row(2), None);
-    assert_eq!(parsed.middle_len(), middle.len());
+    assert_eq!(parsed.grid0_value(1, 0), Some(2001));
+    assert_eq!(parsed.grid0_row(1), Some(&parsed.grid0[3..6]));
     assert_eq!(parsed.total_len(), blob.len());
 }
 
@@ -322,9 +356,9 @@ fn ai_pathfind_tyy_rejects_malformed_input() {
         }
     );
 
-    // Width word u32::MAX overflows +1.
+    // Maximum dimensions overflow the grid byte size.
     let mut overflow = Vec::new();
-    for value in [1u32, 0, 0, u32::MAX, 0] {
+    for value in [1u32, 0, 0, u32::MAX, u32::MAX] {
         overflow.extend_from_slice(&value.to_le_bytes());
     }
     assert!(matches!(
@@ -335,26 +369,59 @@ fn ai_pathfind_tyy_rejects_malformed_input() {
         }
     ));
 
-    // Truncated trailing grid: header says 3x2 (24 bytes) but file only has 4.
-    let blob = tyy_blob(1, 0, 0, 3, 2, &[], &[0]);
-    let err = PathfindTyy::parse(&blob).unwrap_err();
+    // Zero dimension is invalid.
+    let mut zero = Vec::new();
+    for value in [1u32, 0, 0, 0, 4] {
+        zero.extend_from_slice(&value.to_le_bytes());
+    }
+    assert!(matches!(
+        PathfindTyy::parse(&zero).unwrap_err(),
+        PathfindError::InvalidHeader {
+            file: "pathfind.tyy",
+            ..
+        }
+    ));
+
+    // Truncated b records: declared count 1 needs 10 record bytes.
+    let full = tyy_blob(0, 1, 0, 1, 1);
+    let err = PathfindTyy::parse(&full[..25]).unwrap_err();
+    assert_eq!(
+        err,
+        PathfindError::TruncatedSection {
+            file: "pathfind.tyy",
+            section: "b records",
+            needed: 20 + 10 + 8,
+            available: 25
+        }
+    );
+
+    // Truncated trailing grids: header says 2x1 (two 8-byte grids) but only
+    // 4 grid bytes are present.
+    let full = tyy_blob(0, 0, 0, 2, 1);
+    let err = PathfindTyy::parse(&full[..24]).unwrap_err();
     assert_eq!(
         err,
         PathfindError::TruncatedGrid {
             file: "pathfind.tyy",
-            width: 3,
-            height: 2,
-            needed: 44,
+            width: 2,
+            height: 1,
+            needed: 20 + 8 + 8,
             available: 24
         }
     );
 
-    // Missing grid entirely.
-    let no_grid = tyy_blob(1, 0, 0, 1, 1, &[], &[]);
-    assert!(matches!(
-        PathfindTyy::parse(&no_grid).unwrap_err(),
-        PathfindError::TruncatedGrid { .. }
-    ));
+    // Trailing bytes are rejected by exact length validation.
+    let mut trailing = tyy_blob(1, 0, 0, 1, 1);
+    trailing.push(0);
+    let expected = trailing.len() - 1;
+    assert_eq!(
+        PathfindTyy::parse(&trailing).unwrap_err(),
+        PathfindError::UnexpectedLength {
+            file: "pathfind.tyy",
+            expected,
+            actual: trailing.len()
+        }
+    );
 }
 
 #[test]
@@ -376,26 +443,61 @@ fn ai_real_pathfind_files_parse() {
         }
         let tyy_path = dir.join("pathfind.tyy");
         if tyy_path.is_file() {
+            let file_len = std::fs::metadata(&tyy_path).expect("tyy metadata").len() as usize;
             let tyy = PathfindTyy::read(&tyy_path).expect("parse real pathfind.tyy");
-            let dx = tyy.header.width;
-            let dy = tyy.header.height;
+            let h = tyy.header;
+            let cells = h.width as usize * h.height as usize;
             assert!(
-                dx > 0 && dy > 0,
+                h.width > 0 && h.height > 0,
                 "zero dimensions in {}",
                 tyy_path.display()
             );
-            assert_eq!(tyy.grid.len(), dx as usize * dy as usize);
-            assert!(tyy.grid.iter().all(|value| *value <= tyy.header.a));
+            assert_eq!(
+                file_len,
+                20 + 4 * h.a as usize + 10 * h.b as usize + 48 * h.c as usize + 8 * cells,
+                "tyy size formula for {}",
+                tyy_path.display()
+            );
+            assert_eq!(tyy.records_b.len(), h.b as usize);
+            assert_eq!(tyy.records_c.len(), h.c as usize);
+            assert_eq!(tyy.markers.len(), h.a as usize);
+            assert_eq!(tyy.grid0.len(), cells);
+            assert_eq!(tyy.grid1.len(), cells);
+            assert_eq!(tyy.total_len(), file_len);
+            assert!(tyy.grid1.iter().all(|value| *value <= h.a));
+            if dir.file_name().and_then(|n| n.to_str()) == Some("altomb4") {
+                assert_eq!(
+                    (h.a, h.b, h.c, h.width, h.height),
+                    (1230, 318, 155, 127, 127)
+                );
+            }
             tyy_count += 1;
         }
         let tyz_path = dir.join("pathfind.tyz");
         if tyz_path.is_file() {
+            let file_len = std::fs::metadata(&tyz_path).expect("tyz metadata").len() as usize;
             let tyz = PathfindTyz::read(&tyz_path).expect("parse real pathfind.tyz");
-            assert!(
-                !tyz.data.is_empty(),
-                "empty tyz data in {}",
+            let nodes = tyz.node_count() as usize;
+            let edges = tyz.edge_count() as usize;
+            assert!(nodes > 0, "zero nodes in {}", tyz_path.display());
+            assert_eq!(
+                file_len,
+                6 * edges + 8 * nodes,
+                "tyz size formula for {}",
                 tyz_path.display()
             );
+            assert_eq!(tyz.neighbors.len(), edges);
+            assert_eq!(tyz.weights.len(), edges);
+            assert_eq!(tyz.table.len(), 4 * nodes - 4);
+            assert_eq!(tyz.total_len(), file_len);
+            assert!(
+                tyz.neighbors
+                    .iter()
+                    .all(|neighbor| u32::from(*neighbor) < tyz.node_count())
+            );
+            if dir.file_name().and_then(|n| n.to_str()) == Some("altomb4") {
+                assert_eq!((tyz.node_count(), tyz.edge_count()), (1061, 4824));
+            }
             tyz_count += 1;
         }
     }
@@ -445,16 +547,21 @@ fn ai_real_world_map_builds_nav_grid() {
 }
 
 #[test]
-fn ai_pathfind_tyz_parses_header_and_opaque_data() {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&588u32.to_le_bytes());
-    bytes.extend_from_slice(&3256u32.to_le_bytes());
-    bytes.extend_from_slice(&[1, 2, 3, 4, 5]);
+fn ai_pathfind_tyz_parses_complete_layout() {
+    let neighbors = [1u16, 2];
+    let weights = [100u32, 200];
+    let table: Vec<u16> = (0..8).collect();
+    let bytes = tyz_blob(3, 2, &neighbors, &weights, &table);
+    assert_eq!(bytes.len(), 6 * 2 + 8 * 3);
     let parsed = PathfindTyz::parse(&bytes).unwrap();
-    assert_eq!(parsed.first, 588);
-    assert_eq!(parsed.second, 3256);
-    assert_eq!(parsed.data, vec![1, 2, 3, 4, 5]);
-    assert_eq!(parsed.total_len(), 13);
+    assert_eq!(parsed.first, 3);
+    assert_eq!(parsed.second, 2);
+    assert_eq!(parsed.node_count(), 3);
+    assert_eq!(parsed.edge_count(), 2);
+    assert_eq!(parsed.neighbors, neighbors);
+    assert_eq!(parsed.weights, weights);
+    assert_eq!(parsed.table, table);
+    assert_eq!(parsed.total_len(), bytes.len());
 
     let short = [0u8; 7];
     assert_eq!(
@@ -463,6 +570,37 @@ fn ai_pathfind_tyz_parses_header_and_opaque_data() {
             file: "pathfind.tyz",
             needed: 8,
             available: 7
+        }
+    );
+
+    let zero_nodes = tyz_blob(0, 0, &[], &[], &[]);
+    assert!(matches!(
+        PathfindTyz::parse(&zero_nodes).unwrap_err(),
+        PathfindError::InvalidHeader {
+            file: "pathfind.tyz",
+            ..
+        }
+    ));
+
+    let full = tyz_blob(2, 1, &[1], &[50], &[0, 0, 0, 0]);
+    assert_eq!(
+        PathfindTyz::parse(&full[..20]).unwrap_err(),
+        PathfindError::TruncatedSection {
+            file: "pathfind.tyz",
+            section: "navigation tables",
+            needed: 8 + 2 + 4 + 8,
+            available: 20
+        }
+    );
+    let mut trailing = full;
+    trailing.push(0);
+    let expected = trailing.len() - 1;
+    assert_eq!(
+        PathfindTyz::parse(&trailing).unwrap_err(),
+        PathfindError::UnexpectedLength {
+            file: "pathfind.tyz",
+            expected,
+            actual: trailing.len()
         }
     );
 

@@ -91,23 +91,24 @@ fn assert_outcome_eq(a: opensoulbringer::ai::AiClock, b: opensoulbringer::ai::Ai
 }
 
 #[test]
-fn ai_update_order_is_stable_and_ascending_by_actor_id() {
+fn ai_update_order_is_newest_first_reverse_insertion() {
     let mut engine = AiEngine::new(AiConfig::default());
     let a = spawn_named(&mut engine, "A", 1, cell_center(1, 1));
     let b = spawn_named(&mut engine, "B", 2, cell_center(2, 1));
     let c = spawn_named(&mut engine, "C", 3, cell_center(3, 1));
     assert_eq!((a.0, b.0, c.0), (1, 2, 3));
     engine.tick(0.1);
-    assert_eq!(engine.clock().last_update_order, vec![a, b, c]);
+    // Original FUN_10038830 prepends nodes and FUN_1001a4b0 walks head->tail.
+    assert_eq!(engine.clock().last_update_order, vec![c, b, a]);
 
     engine.remove_actor(b);
     engine.tick(0.1);
-    assert_eq!(engine.clock().last_update_order, vec![a, c]);
+    assert_eq!(engine.clock().last_update_order, vec![c, a]);
 
     let d = spawn_named(&mut engine, "D", 4, cell_center(4, 1));
     assert_eq!(d.0, 4);
     engine.tick(0.1);
-    assert_eq!(engine.clock().last_update_order, vec![a, c, d]);
+    assert_eq!(engine.clock().last_update_order, vec![d, c, a]);
 }
 
 #[test]

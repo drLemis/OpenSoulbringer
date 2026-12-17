@@ -35,7 +35,7 @@ use crate::dialogue::{
 use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
-use crate::inventory::{CharacterInventory, ItemDatabase, ItemId, ItemPool, Shop};
+use crate::inventory::{CharacterInventory, ItemDatabase, ItemId, ItemPool, ItemUseOutcome, Shop};
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
     Block, BlockKind, Expr, Script, Statement, parse_script_file, parse_script_named,
@@ -145,6 +145,10 @@ pub struct GameSession {
     ai: AiEngine,
     combat: CombatState,
     combat_rng: MsVcRand,
+    /// Global level-up point counter analogous to `DAT_006b84b4`.
+    skill_points: u32,
+    /// Recent item-use outcomes (transient; not saved).
+    item_use_log: Vec<ItemUseOutcome>,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
     pending_rewards: Vec<RewardHook>,
@@ -251,6 +255,8 @@ impl GameSession {
             ai,
             combat: CombatState::new(),
             combat_rng,
+            skill_points: 0,
+            item_use_log: Vec::new(),
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
             pending_rewards: Vec::new(),
@@ -400,6 +406,76 @@ impl GameSession {
                 })?;
         entry.equipment.make_held(item);
         Ok(())
+    }
+
+    /// Use an item from a character's backpack using the verified
+    /// `actions.dat` action mapping (IDs `0..=81`).
+    ///
+    /// Consumption follows the action spec (stack decrement/delete or wand
+    /// charge). Immediate HP heals clamp to max HP; immediate mana adds/drains
+    /// on `secondary[0]` (clamped to the `i16` range). Timed effect counts,
+    /// status names, bomb/spell/message/hook labels are returned in the
+    /// outcome and logged; world spell/bomb callbacks and timed-effect ticking
+    /// remain a later sub-wave.
+    pub fn use_item(
+        &mut self,
+        character: &str,
+        object_id: &str,
+    ) -> Result<Option<ItemUseOutcome>, SessionError> {
+        let index =
+            self.inventory
+                .find_index(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        let outcome =
+            {
+                let GameSession {
+                    item_db,
+                    items,
+                    inventory,
+                    ..
+                } = self;
+                let entry = inventory.characters.get_mut(index).ok_or_else(|| {
+                    SessionError::MissingEntity {
+                        name: character.to_owned(),
+                    }
+                })?;
+                entry
+                    .inventory
+                    .use_backpack_item(items, item_db, object_id)?
+            };
+        let Some(outcome) = outcome else {
+            return Ok(None);
+        };
+        if outcome.applied {
+            let spec = outcome.spec;
+            if let Ok(entity) = self.entities.character_by_name_mut(character) {
+                if spec.hp_restore > 0 && entity.is_alive() {
+                    let max_hp = i32::from(entity.max_hp).max(0);
+                    let next =
+                        (i32::from(entity.hp) + i32::from(spec.hp_restore)).clamp(0, max_hp) as i16;
+                    entity.set_hp(next);
+                }
+                let mana_delta = i32::from(spec.mana_restore) - i32::from(spec.mana_drain);
+                if mana_delta != 0 {
+                    let next = i32::from(entity.secondary[0]) + mana_delta;
+                    entity.secondary[0] =
+                        next.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                }
+            }
+        }
+        if self.item_use_log.len() >= 64 {
+            let drain = self.item_use_log.len() - 63;
+            self.item_use_log.drain(0..drain);
+        }
+        self.item_use_log.push(outcome.clone());
+        Ok(Some(outcome))
+    }
+
+    /// Recent item-use outcomes (transient; not part of save data).
+    pub fn item_use_log(&self) -> &[ItemUseOutcome] {
+        &self.item_use_log
     }
 
     /// Dialogue state.
@@ -851,6 +927,12 @@ impl GameSession {
     /// Recent combat events drained into the session event stream.
     pub fn recent_combat_events(&self) -> &[CombatEvent] {
         &self.combat_event_log
+    }
+
+    /// Global level-up point counter (`DAT_006b84b4` analogue), credited by
+    /// `EP_LEVEL_UP_POINTS` per `AwardEP` level gain.
+    pub fn skill_points(&self) -> u32 {
+        self.skill_points
     }
 
     /// Advance the session by one deterministic tick.

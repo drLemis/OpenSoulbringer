@@ -1881,3 +1881,255 @@ fn inventory_error_cases_are_clear_and_non_panicking() {
         Err(InventoryError::ContainerNotFound { .. })
     ));
 }
+
+#[test]
+fn inventory_shop_pricing_formulas_durability_factors_and_clamps() {
+    let db = synthetic_db();
+    let mut pool = ItemPool::new();
+    let sword = new_pool_item(&db, &mut pool, "sword", "s", 1);
+    let knife = new_pool_item(&db, &mut pool, "knife", "k", 1);
+    let boots = new_pool_item(&db, &mut pool, "boots", "b", 1);
+    let sack = new_pool_item(&db, &mut pool, "sack", "bag", 1);
+    let ring = new_pool_item(&db, &mut pool, "ring_str", "r", 1);
+
+    let shop = Shop::new("HAMM_SHOP");
+    assert_eq!(shop.price_factors().0, 2.0 / 3.0);
+    assert_eq!(shop.price_factors().1, 1.0);
+    assert!(!shop.free_repair());
+
+    // Sell to shop (+0x24): floor(V/2) * (floor(d/D)+1) * F.
+    pool.get_mut(sword).unwrap().durability = 1000;
+    assert_eq!(shop.sell_price_for_item(&pool, &db, sword).unwrap(), 33);
+    pool.get_mut(sword).unwrap().durability = 500;
+    assert_eq!(shop.sell_price_for_item(&pool, &db, sword).unwrap(), 16);
+    pool.get_mut(sword).unwrap().durability = 2000;
+    assert_eq!(shop.sell_price_for_item(&pool, &db, sword).unwrap(), 50);
+    // D == 0 ignores durability ratio: P = V * F.
+    assert_eq!(shop.sell_price_for_item(&pool, &db, ring).unwrap(), 133);
+    // Minimum clamp to 1.0 before truncation.
+    pool.get_mut(knife).unwrap().durability = 0;
+    assert_eq!(shop.sell_price_for_item(&pool, &db, knife).unwrap(), 1);
+
+    // Buy from shop (+0x28): P = V * F with min clamp.
+    assert_eq!(shop.buy_price(&db, "sword").unwrap(), 50);
+    assert_eq!(shop.buy_price(&db, "ring_str").unwrap(), 200);
+    let low_buy = Shop::with_fields("LOW_BUY", 0, 0, 2.0 / 3.0, 0.01);
+    assert_eq!(low_buy.buy_price(&db, "sword").unwrap(), 1);
+    let low_sell = Shop::with_fields("LOW_SELL", 0, 0, 0.01, 1.0);
+    assert_eq!(low_sell.sell_price_for_item(&pool, &db, knife).unwrap(), 1);
+
+    // Zero factor returns 0 (no minimum clamp) for sell/buy/repair.
+    let zero = Shop::with_fields("ZERO", 0, 0, 0.0, 0.0);
+    assert_eq!(zero.sell_price_for_item(&pool, &db, sword).unwrap(), 0);
+    assert_eq!(zero.buy_price(&db, "sword").unwrap(), 0);
+    assert_eq!(zero.repair_price_for_item(&pool, &db, boots).unwrap(), 0);
+
+    // Repair (+0x28): P = V * 0.5 * F * ((D - d) / D), clamp min 1.0.
+    pool.get_mut(boots).unwrap().durability = 600;
+    assert_eq!(shop.repair_price_for_item(&pool, &db, boots).unwrap(), 3);
+    pool.get_mut(boots).unwrap().durability = 1200;
+    assert_eq!(shop.repair_price_for_item(&pool, &db, boots).unwrap(), 1);
+    pool.get_mut(boots).unwrap().durability = 0;
+    assert_eq!(shop.repair_price_for_item(&pool, &db, boots).unwrap(), 6);
+
+    // CRUC_SHOP gives free repairs regardless of damage.
+    let cruc = Shop::new("CRUC_SHOP");
+    assert!(cruc.free_repair());
+    pool.get_mut(boots).unwrap().durability = 600;
+    assert_eq!(cruc.repair_price_for_item(&pool, &db, boots).unwrap(), 0);
+    pool.get_mut(boots).unwrap().durability = 0;
+    assert_eq!(cruc.repair_price_for_item(&pool, &db, boots).unwrap(), 0);
+
+    // Identify: non-container V * 0.05 clamped to 1.0; containers return 0.
+    assert_eq!(shop.identify_price_for_id(&db, "sword").unwrap(), 2);
+    assert_eq!(shop.identify_price_for_id(&db, "knife").unwrap(), 1);
+    assert_eq!(shop.identify_price_for_id(&db, "ring_str").unwrap(), 10);
+    assert_eq!(shop.identify_price_for_id(&db, "sack").unwrap(), 0);
+    assert_eq!(zero.identify_price_for_id(&db, "sword").unwrap(), 2);
+    let _ = sack;
+}
+
+#[test]
+fn inventory_container_weight_is_not_enforced() {
+    let mut heavy = Spec::new(BUCKET_GENERAL, "heavy");
+    heavy.weight = 100;
+    let mut pouch = Spec::new(BUCKET_GENERAL, "pouch");
+    pouch.container = true;
+    pouch.container_max_weight = 50;
+    pouch.capacity = 25;
+    let db = ItemDatabase::parse_obj_str(&format!("{}\n{}", heavy.line(), pouch.line()))
+        .expect("custom db parses");
+    let pouch_def = db.find("pouch").expect("pouch");
+    assert_eq!(pouch_def.container_max_weight, 50);
+
+    let mut pool = ItemPool::new();
+    let mut inv = Inventory::new(1);
+    let pouch_id = new_pool_item(&db, &mut pool, "pouch", "bag", 1);
+    inv.add_item(&mut pool, &db, pouch_id).unwrap();
+    let first = new_pool_item(&db, &mut pool, "heavy", "anvil1", 1);
+    inv.add_item(&mut pool, &db, first).unwrap();
+    let second = new_pool_item(&db, &mut pool, "heavy", "anvil2", 1);
+    // The nested container rejects nothing on weight: total weight 200 exceeds
+    // the definition's container_max_weight 50.
+    inv.add_item(&mut pool, &db, second).unwrap();
+    assert_eq!(inv.count_item_recursive(&pool, &db, "heavy").unwrap(), 2);
+    let children = pool.get(pouch_id).unwrap().children.clone();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children.total_weight(&pool, &db).unwrap(), 200);
+    assert!(!children.fits_weight(&pool, &db, 50).unwrap());
+}
+
+#[test]
+fn inventory_item_use_action_mapping_matches_actions_dat_table() {
+    use opensoulbringer::inventory::{
+        ITEM_USE_ACTION_COUNT, ITEM_USE_OBJECT_IDS, action_id_for_object_id, item_use_spec,
+        item_use_spec_for_object_id,
+    };
+    assert_eq!(ITEM_USE_ACTION_COUNT, 82);
+    assert_eq!(ITEM_USE_OBJECT_IDS.len(), 82);
+    for id in 0..82u8 {
+        let spec = item_use_spec(id).expect("action exists");
+        assert_eq!(spec.action_id, id);
+        assert_eq!(spec.object_id, ITEM_USE_OBJECT_IDS[id as usize]);
+    }
+    assert_eq!(action_id_for_object_id("apple"), Some(0));
+    assert_eq!(action_id_for_object_id("PTN_HEAL_F"), Some(9));
+    assert_eq!(action_id_for_object_id("flute"), Some(60));
+    assert_eq!(action_id_for_object_id("missing"), None);
+    assert_eq!(item_use_spec_for_object_id("apple"), item_use_spec(0));
+
+    let apple = item_use_spec(0).unwrap();
+    assert_eq!(apple.hp_restore, 20);
+    assert_eq!(apple.consume_units, 1);
+    let ham = item_use_spec(4).unwrap();
+    assert_eq!(ham.hp_restore, 100);
+    let heal_f = item_use_spec(9).unwrap();
+    assert_eq!(heal_f.hp_restore, 2250);
+    assert_eq!(heal_f.timed_heal_effects, 4);
+    assert_eq!(heal_f.timed_strength, 0.5);
+    let mana_f = item_use_spec(13).unwrap();
+    assert_eq!(mana_f.mana_restore, 2500);
+    assert_eq!(mana_f.timed_mana_effects, 4);
+    let haste = item_use_spec(14).unwrap();
+    assert_eq!(haste.status_name, Some("haste"));
+    assert_eq!(haste.status_duration_seconds, 1000.0);
+    assert_eq!(haste.consume_units, 1);
+    let poison = item_use_spec(18).unwrap();
+    assert_eq!(poison.timed_status_effects, 2);
+    assert_eq!(poison.poison_strength, Some(50.0));
+    assert_eq!(item_use_spec(22).unwrap().bomb, Some("hurt_bomb"));
+    assert_eq!(item_use_spec(25).unwrap().bomb, Some("skeleton_bomb"));
+    assert_eq!(item_use_spec(31).unwrap().cures_affliction, true);
+    assert_eq!(item_use_spec(36).unwrap().key_door, None);
+    assert_eq!(item_use_spec(43).unwrap().key_door, None);
+    assert_eq!(item_use_spec(32).unwrap().key_door, Some("nf_tdoor"));
+    assert_eq!(item_use_spec(32).unwrap().consume_units, 0);
+    let scroll = item_use_spec(45).unwrap();
+    assert_eq!(scroll.spell, Some("banish"));
+    assert_eq!(scroll.timed_status_effects, 1);
+    assert_eq!(scroll.consume_units, 1);
+    let wand = item_use_spec(55).unwrap();
+    assert_eq!(wand.spell, Some("fireball"));
+    assert!(wand.consume_wand_charge);
+    assert_eq!(wand.consume_units, 0);
+    assert_eq!(item_use_spec(60).unwrap().message, Some("BFLUTE1"));
+    assert_eq!(item_use_spec(60).unwrap().consume_units, 0);
+    let bheal = item_use_spec(68).unwrap();
+    assert_eq!(bheal.hp_restore, 200);
+    assert_eq!(bheal.timed_heal_effects, 3);
+    assert_eq!(bheal.consume_units, 2);
+    let acid = item_use_spec(76).unwrap();
+    assert_eq!(acid.acid_damage, 50);
+    assert_eq!(acid.consume_units, 1);
+    let no_callback = item_use_spec(78).unwrap();
+    assert_eq!(no_callback.consume_units, 0);
+    assert_eq!(no_callback.hp_restore, 0);
+}
+
+#[test]
+fn inventory_item_use_consumes_stack_or_wand_charge() {
+    let db = synthetic_db();
+    let mut pool = ItemPool::new();
+    let mut inventory = opensoulbringer::inventory::CharacterInventory::new();
+
+    let apples = pool
+        .create_from_def_with_count(&db, db.resolve_ref("apple").unwrap(), "apples", 100, 3)
+        .unwrap();
+    inventory.backpack.add_item(&mut pool, &db, apples).unwrap();
+
+    let outcome = inventory
+        .use_backpack_item(&mut pool, &db, "apple")
+        .unwrap()
+        .expect("apple use");
+    assert!(outcome.applied);
+    assert_eq!(outcome.spec.action_id, 0);
+    assert_eq!(outcome.spec.hp_restore, 20);
+    assert_eq!(outcome.consumed_units, 1);
+    assert!(!outcome.charge_consumed);
+    assert_eq!(pool.get(apples).unwrap().stack_count, 2);
+
+    let outcome = inventory
+        .use_backpack_item(&mut pool, &db, "APPLE")
+        .unwrap()
+        .expect("case-insensitive second use");
+    assert_eq!(outcome.consumed_units, 1);
+    assert_eq!(pool.get(apples).unwrap().stack_count, 1);
+
+    let outcome = inventory
+        .use_backpack_item(&mut pool, &db, "apple")
+        .unwrap()
+        .expect("last apple");
+    assert!(outcome.applied);
+    assert_eq!(outcome.consumed_units, 1);
+    assert!(pool.get(apples).unwrap().is_deleted());
+    assert!(!inventory.backpack.contains(apples));
+    assert_eq!(
+        inventory.backpack.find_by_id(&pool, &db, "apple").unwrap(),
+        None
+    );
+    assert_eq!(
+        inventory
+            .use_backpack_item(&mut pool, &db, "apple")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        inventory
+            .use_backpack_item(&mut pool, &db, "not_an_item")
+            .unwrap(),
+        None
+    );
+
+    // Wand consumes one charge, keeps the stack unit, and an empty wand does
+    // not apply the effect.
+    let mut wand_spec = Spec::new(BUCKET_GENERAL, "wand_fireball");
+    wand_spec.class = 1;
+    wand_spec.charges = 5;
+    wand_spec.value = 2000;
+    let wand_db = ItemDatabase::parse_obj_str(&Spec::line(&wand_spec)).unwrap();
+    let mut wand_pool = ItemPool::new();
+    let mut wand_inventory = opensoulbringer::inventory::CharacterInventory::new();
+    let wand = new_pool_item(&wand_db, &mut wand_pool, "wand_fireball", "wand", 1);
+    wand_inventory
+        .backpack
+        .add_item(&mut wand_pool, &wand_db, wand)
+        .unwrap();
+    let outcome = wand_inventory
+        .use_backpack_item(&mut wand_pool, &wand_db, "wand_fireball")
+        .unwrap()
+        .expect("wand use");
+    assert!(outcome.applied);
+    assert!(outcome.charge_consumed);
+    assert_eq!(outcome.consumed_units, 0);
+    assert_eq!(outcome.spec.spell, Some("fireball"));
+    assert_eq!(wand_pool.get(wand).unwrap().charges, 4);
+    assert!(wand_inventory.backpack.contains(wand));
+    wand_pool.get_mut(wand).unwrap().charges = 0;
+    let outcome = wand_inventory
+        .use_backpack_item(&mut wand_pool, &wand_db, "wand_fireball")
+        .unwrap()
+        .expect("empty wand use");
+    assert!(!outcome.applied);
+    assert!(!outcome.charge_consumed);
+    assert!(wand_inventory.backpack.contains(wand));
+}

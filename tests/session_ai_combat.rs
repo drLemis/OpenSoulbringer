@@ -571,7 +571,7 @@ fn combat_damage_command_matrix_routes_through_host() {
 }
 
 #[test]
-fn actor_kind_four_attack_uses_contact_c8_damage() {
+fn actor_kind_four_attack_uses_contact_198_not_debug_c8() {
     let fixture = Fixture::new();
     let mut session = scenario(&fixture, 17);
     session
@@ -586,7 +586,9 @@ fn actor_kind_four_attack_uses_contact_c8_damage() {
             break;
         }
     }
-    assert_eq!(character_hp(&session, "TARGET"), 50);
+    // Normal collision always uses +0x198 base 30, even for actor kind 4.
+    // The +0xc8 base-50 path is debug-overlay-only.
+    assert_eq!(character_hp(&session, "TARGET"), 70);
 }
 
 #[test]

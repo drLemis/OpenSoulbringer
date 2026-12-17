@@ -5,8 +5,8 @@
 //! - `+0x00 char[32]`: shop ID.
 //! - `+0x20 u16`: `0x7FFF` or `0x00FF` in the retail save (role open).
 //! - `+0x22 u16`: 3, 7, 0x13, 0x1B in the retail save (role open).
-//! - `+0x24 f32`: constant `0.6666667` in retail data.
-//! - `+0x28 f32`: constant `1.0`.
+//! - `+0x24 f32`: sell-to-shop factor (default `0.6666667` = `0x3f2aaaab`).
+//! - `+0x28 f32`: buy-from-shop factor (default `1.0` = `0x3f800000`).
 //! - `+0x2C`: up to 1000 pool item pointers (saved as pool indices).
 //! - `+0xFCC i32`: stock item count.
 //!
@@ -14,16 +14,47 @@
 //! `+0x4A = n` and identified bit `0x02`. It does not merge with existing stock.
 //! `DelStock` removes one matching stock entry in first-match order.
 //!
-//! The exact buy/sell price formula lives in untraced UI code. These helpers
-//! expose the verified definition value and raw shop factors and do not invent
-//! a pricing equation.
+//! Pricing follows the reversed formulas at `0x0063cfe4` (sell) and
+//! `0x0063e910` (buy, repair, identify). The struct field names `buy_factor`
+//! (offset `+0x24`) and `sell_factor` (`+0x28`) are kept for API stability, but
+//! the formula assignment is by offset: `+0x24` is used when selling to a shop
+//! and `+0x28` when buying from or repairing at a shop.
 
 use crate::inventory::error::InventoryError;
-use crate::inventory::item::{ItemId, ItemPool};
+use crate::inventory::item::{ItemId, ItemInstance, ItemPool};
 use crate::inventory::obj::{DefRef, ItemDatabase};
 
 /// Maximum stock entries in a shop record (`+0x2C` pointer[1000]).
 pub const SHOP_STOCK_CAPACITY: usize = 1000;
+
+/// Repair price multiplier (`0x36a142c`, `0.5f`).
+pub const SHOP_REPAIR_PRICE_FACTOR: f64 = 0.5;
+/// Identify price multiplier (`0x36a1440`, `0.05f`).
+pub const SHOP_IDENTIFY_PRICE_FACTOR: f64 = 0.05;
+/// Shop ID that enables free repairs (`DAT_01e466b4` / `CRUC_SHOP`).
+pub const CRUC_SHOP_ID: &str = "CRUC_SHOP";
+
+fn clamp_price(price: f64, factor: Option<f32>) -> f64 {
+    if factor == Some(0.0) {
+        0.0
+    } else if price < 1.0 {
+        1.0
+    } else {
+        price
+    }
+}
+
+fn trunc_price(price: f64) -> i32 {
+    if !price.is_finite() {
+        0
+    } else if price >= f64::from(i32::MAX) {
+        i32::MAX
+    } else if price <= f64::from(i32::MIN) {
+        i32::MIN
+    } else {
+        price.trunc() as i32
+    }
+}
 
 /// Shop record with its stock list.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,14 +214,144 @@ impl Shop {
     }
 
     /// Base definition value (`+0x4C`) for an item sold by this shop UI.
-    /// This is verified item data; the final UI price formula is still open.
     pub fn base_value(&self, db: &ItemDatabase, object_id: &str) -> Result<i32, InventoryError> {
         Ok(db.resolve(object_id)?.value)
     }
 
-    /// Raw buy/sell factor pair (`+0x24`, `+0x28`) for callers implementing
-    /// the open price formula.
+    /// Raw factor pair `(shop+0x24, shop+0x28)`.
+    ///
+    /// The first value is used by the sell-to-shop formula and the second by
+    /// the buy-from-shop and repair formulas.
     pub fn price_factors(&self) -> (f32, f32) {
         (self.buy_factor, self.sell_factor)
+    }
+
+    /// True when this shop is `CRUC_SHOP` and repairs are free
+    /// (`DAT_01e466b4 != 0`).
+    pub fn free_repair(&self) -> bool {
+        self.id.eq_ignore_ascii_case(CRUC_SHOP_ID)
+    }
+
+    /// Sell-to-shop price (`FUN_0063cfe4`, factor `shop+0x24`).
+    ///
+    /// - `D == 0`: `P = V * F`.
+    /// - Else: `P = floor(V / 2) * (floor(d / D) + 1.0) * F`.
+    /// - `F == 0` yields `0`; otherwise `P < 1.0` clamps to `1.0`.
+    /// - Result is `trunc(P)`.
+    pub fn sell_price(
+        &self,
+        db: &ItemDatabase,
+        instance: &ItemInstance,
+    ) -> Result<i32, InventoryError> {
+        let def = db.require(instance.def_ref)?;
+        let value = f64::from(def.value);
+        let factor_f32 = self.buy_factor; // offset +0x24
+        let factor = f64::from(factor_f32);
+        let price = if def.durability == 0 {
+            value * factor
+        } else {
+            let base = f64::from(def.durability);
+            let current = f64::from(instance.durability);
+            let half = (value / 2.0).floor();
+            let durability_multiplier = (current / base).floor() + 1.0;
+            half * durability_multiplier * factor
+        };
+        Ok(trunc_price(clamp_price(price, Some(factor_f32))))
+    }
+
+    /// Sell-to-shop price for a pool item.
+    pub fn sell_price_for_item(
+        &self,
+        pool: &ItemPool,
+        db: &ItemDatabase,
+        item: ItemId,
+    ) -> Result<i32, InventoryError> {
+        let instance = pool.get_active(item)?;
+        self.sell_price(db, instance)
+    }
+
+    /// Buy-from-shop price (`FUN_0063e910` modes 2 and 7, factor `shop+0x28`).
+    ///
+    /// `P = V * F`; `F == 0` yields `0`; otherwise `P < 1.0` clamps to `1.0`;
+    /// result is `trunc(P)`.
+    pub fn buy_price_for_def(
+        &self,
+        db: &ItemDatabase,
+        def_ref: DefRef,
+    ) -> Result<i32, InventoryError> {
+        let def = db.require(def_ref)?;
+        let factor_f32 = self.sell_factor; // offset +0x28
+        let price = f64::from(def.value) * f64::from(factor_f32);
+        Ok(trunc_price(clamp_price(price, Some(factor_f32))))
+    }
+
+    /// Buy-from-shop price by object ID.
+    pub fn buy_price(&self, db: &ItemDatabase, object_id: &str) -> Result<i32, InventoryError> {
+        let def_ref = db.resolve_ref(object_id)?;
+        self.buy_price_for_def(db, def_ref)
+    }
+
+    /// Repair price (`FUN_0063e910` modes 4 and `0xd`, factor `shop+0x28`).
+    ///
+    /// `P = V * 0.5 * F * ((D - d) / D)`; clamp `P < 1.0` to `1.0`.
+    /// `CRUC_SHOP` (`free_repair`) returns `0`. A zero factor also returns `0`.
+    pub fn repair_price(
+        &self,
+        db: &ItemDatabase,
+        instance: &ItemInstance,
+    ) -> Result<i32, InventoryError> {
+        let def = db.require(instance.def_ref)?;
+        if self.free_repair() {
+            return Ok(0);
+        }
+        let factor_f32 = self.sell_factor; // offset +0x28
+        let base = f64::from(def.durability);
+        if def.durability <= 0 {
+            return Ok(0);
+        }
+        let current = f64::from(instance.durability);
+        let missing = (base - current) / base;
+        let price =
+            f64::from(def.value) * SHOP_REPAIR_PRICE_FACTOR * f64::from(factor_f32) * missing;
+        Ok(trunc_price(clamp_price(price, Some(factor_f32))))
+    }
+
+    /// Repair price for a pool item.
+    pub fn repair_price_for_item(
+        &self,
+        pool: &ItemPool,
+        db: &ItemDatabase,
+        item: ItemId,
+    ) -> Result<i32, InventoryError> {
+        let instance = pool.get_active(item)?;
+        self.repair_price(db, instance)
+    }
+
+    /// Identify price (`FUN_0063e910` mode 3).
+    ///
+    /// Non-containers cost `V * 0.05`, clamped to at least `1.0`; containers
+    /// and backpacks are excluded and return `0`.
+    pub fn identify_price(
+        &self,
+        db: &ItemDatabase,
+        def_ref: DefRef,
+    ) -> Result<i32, InventoryError> {
+        let def = db.require(def_ref)?;
+        if def.is_container() {
+            return Ok(0);
+        }
+        let price = f64::from(def.value) * SHOP_IDENTIFY_PRICE_FACTOR;
+        let clamped = if price < 1.0 { 1.0 } else { price };
+        Ok(trunc_price(clamped))
+    }
+
+    /// Identify price by object ID.
+    pub fn identify_price_for_id(
+        &self,
+        db: &ItemDatabase,
+        object_id: &str,
+    ) -> Result<i32, InventoryError> {
+        let def_ref = db.resolve_ref(object_id)?;
+        self.identify_price(db, def_ref)
     }
 }

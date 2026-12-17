@@ -22,6 +22,7 @@ pub mod error;
 pub mod gold;
 pub mod inventory;
 pub mod item;
+pub mod item_use;
 pub mod obj;
 pub mod shop;
 
@@ -45,8 +46,14 @@ pub use item::{
     DURABILITY_DAMAGE_SCALE, ItemId, ItemInstance, ItemInstanceFlags, ItemPool, ItemPoolSnapshot,
     ItemSnapshot, is_item_examined, mark_definition_examined, scale_durability,
 };
+pub use item_use::{
+    ITEM_USE_ACTION_COUNT, ITEM_USE_OBJECT_IDS, ItemUseOutcome, ItemUseSpec,
+    action_id_for_object_id, item_use_spec, item_use_spec_for_object_id,
+};
 pub use obj::{
     AmmoKind, BUCKET_ARMOR, BUCKET_COUNT, BUCKET_GENERAL, BUCKET_WEAPON, BodySlotClass, DefRef,
     IobjsTable, ItemCategory, ItemClass, ItemDatabase, ItemDef, ItemFlags, ParseAnomaly,
 };
-pub use shop::{SHOP_STOCK_CAPACITY, Shop};
+pub use shop::{
+    CRUC_SHOP_ID, SHOP_IDENTIFY_PRICE_FACTOR, SHOP_REPAIR_PRICE_FACTOR, SHOP_STOCK_CAPACITY, Shop,
+};

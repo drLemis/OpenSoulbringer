@@ -16,6 +16,34 @@ pub const DEFAULT_CHARACTER_MAX_HP: i16 = 100;
 /// Default inventory slot count (`+0x164`).
 pub const DEFAULT_INVENTORY_CAPACITY: u8 = 25;
 
+/// EP/level threshold table at `0x006b8410` (41 entries for levels `0..=40`).
+pub const EP_LEVEL_THRESHOLDS: [u32; 41] = [
+    0, 75, 150, 250, 400, 600, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 7500, 9000, 11000,
+    13000, 15000, 17000, 20000, 25000, 30000, 35000, 40000, 45000, 50000, 55000, 60000, 65000,
+    75000, 85000, 95000, 110000, 130000, 150000, 170000, 190000, 210000, 230000, 250000,
+];
+
+/// Added threshold for each level above 40 (`AwardEP` loop from `level` down
+/// to `41`, adding `1,000,000` per iteration).
+pub const EP_HIGH_LEVEL_THRESHOLD_STEP: u64 = 1_000_000;
+
+/// Global skill/stat point increment at `DAT_006b84b4` per level gained.
+pub const EP_LEVEL_UP_POINTS: u32 = 6;
+
+/// Threshold needed to advance from `level` to `level + 1`.
+///
+/// Levels `0..=40` read [`EP_LEVEL_THRESHOLDS`]; levels above 40 add
+/// `1,000,000` per level above 40 to the level-40 threshold (`level 41` needs
+/// `1,250,000`).
+pub fn ep_level_threshold(level: u8) -> u64 {
+    let level = u32::from(level);
+    if level <= 40 {
+        u64::from(EP_LEVEL_THRESHOLDS[level as usize])
+    } else {
+        u64::from(EP_LEVEL_THRESHOLDS[40]) + EP_HIGH_LEVEL_THRESHOLD_STEP * u64::from(level - 40)
+    }
+}
+
 /// Actor-model state attached to a character (`0x44`-byte record at `+0xAC`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActorModelState {
@@ -174,6 +202,10 @@ pub struct CharacterDefinition {
     pub default_ep: u32,
     /// Default character flags (`+0x38`).
     pub default_flags: u32,
+    /// Template good/bad field `+0x18` written by `SetGoodBad`: `1` for good,
+    /// `0` for bad. This is distinct from the cinfo profile relation at
+    /// `+0x20`.
+    pub good_bad: i32,
 }
 
 impl CharacterDefinition {
@@ -188,6 +220,7 @@ impl CharacterDefinition {
             default_hp: DEFAULT_CHARACTER_MAX_HP,
             default_ep: 0,
             default_flags: 0x101,
+            good_bad: 0,
         }
     }
 }
@@ -521,6 +554,39 @@ impl Character {
     pub fn set_hp(&mut self, hp: i16) {
         self.hp = hp;
         self.alive = hp > 0;
+    }
+
+    /// Character level byte at `+0x38` (low byte of the flag word).
+    pub fn level(&self) -> u8 {
+        (self.flags & 0xFF) as u8
+    }
+
+    /// Replace the level byte at `+0x38`, preserving the upper flag bytes.
+    pub fn set_level(&mut self, level: u8) {
+        self.flags = (self.flags & 0xFFFF_FF00) | u32::from(level);
+    }
+
+    /// Apply `AwardEP` progression to this character.
+    ///
+    /// Adds the signed flag value to the EP field at `+0x34` (wrapping add as
+    /// in the original `i32` mutation), then while `EP >= threshold(level)`
+    /// increments the level byte at `+0x38`. Returns the number of levels
+    /// gained; the caller credits `EP_LEVEL_UP_POINTS` per level to the global
+    /// `DAT_006b84b4` counter.
+    pub fn award_ep(&mut self, value: i16) -> u32 {
+        self.ep = self.ep.wrapping_add(i32::from(value) as i32 as u32);
+        let mut level = self.level();
+        let mut gained = 0u32;
+        while u64::from(self.ep) >= ep_level_threshold(level) {
+            let next = level.wrapping_add(1);
+            if next == 0 {
+                break;
+            }
+            level = next;
+            gained = gained.saturating_add(1);
+        }
+        self.set_level(level);
+        gained
     }
 
     /// Restore HP to maximum when the character is alive.

@@ -779,3 +779,56 @@ u16 table[4*N - 4]                      // nav+0x6c (2*N-2 pairs / 4x(N-1) index
     `0x58A100`/`0x58A820`/`0x58AC70`; `0x10038830` prepend proves AI/moving
     list order, but full cross-system tick order and timer interaction remain
     to be matched to `GameSession::tick`.
+
+---
+
+## 5. P6.4 wave 0 implementation status
+
+Status: wave 0 core fixes implemented and documented in
+`docs/notes/gameplay-fidelity.md` (no commit made; original game not launched).
+
+Implemented:
+
+- **Update order**: AI actor update list is newest-first/reverse insertion
+  (`actor_update_order` prepend, `last_update_order`), and `EntityStore::tick`
+  visits characters/objects newest-first while snapshots/save records keep
+  ascending ID. Spawn order maps to descending ID in normal play.
+- **Combat contact**: normal AI attack/contact always uses callback `+0x198`
+  (base 30, weights `0.1/0.1/0.8`), including actor kind `4`; `+0xc8` remains
+  an explicit debug-overlay/test API only.
+- **Damage relation + SetGoodBad**: cinfo token 8 is parsed into profile
+  `+0x20`, session relation `3` blocks damage before HP/RNG and `-1` normalizes
+  to `0`; `SetGoodBad` writes template `+0x18` (`1` good / `0` bad) separately
+  from the damage relation.
+- **EP/XP**: `AwardEP` adds flag `i16` to player `char+0x34`, level byte is
+  `char+0x38` low byte, thresholds use `0x6b8410` (41 entries) plus
+  `1,000,000/level` above 40, and `DAT_006b84b4`-equivalent `skill_points`
+  gains 6 per level; `ChangeXP` writes matched cinfo profile `+0x4c` only.
+- **Shop pricing**: exact sell (`0x63cfe4`), buy/repair/identify (`0x63e910`)
+  formulas with durability ratios, `+0x24`/`+0x28` factors, `CRUC_SHOP` free
+  repair, 5% identify, zero-factor and minimum-1 clamps.
+- **Pathfind parsers**: complete exact-length `.tyy` (`20+4a+10b+48c+8WH`) and
+  `.tyz` (`6E+8N`) parsing with sections, counts, records/grids, and clear
+  errors; fallback nav unchanged; ignored test parses all 58 maps.
+- **Container weight**: no weight enforcement on insert; `fits_weight` stays a
+  query helper; container max weight remains the retail `u16` parse.
+- **Dialogue**: skip/abort flags with mode-0 clear and mode-nonzero set rules;
+  `Say`/`QuickSay` overwrite unless blocked and reset voice part to `a`;
+  `UnimportantSay` drops while speaking; `GetChoice`/menu skip/abort force
+  `Choice = 0`; mouse-only default selection; 17th `AddChoice` returns safe
+  `ChoiceListFull` without mutation.
+- **Item-use effects (partial)**: action IDs `0..=81` mapping and verified
+  specs (HP/mana, timed effect counts/strength/status, bombs/spells/statuses,
+  consume units/charge) in `inventory/item_use.rs`, plus
+  `CharacterInventory::use_backpack_item` and `GameSession::use_item`
+  immediate HP/mana effects/logging. Timed slot ticks, bomb/spell callbacks,
+  message/key hooks and poison/sickness semantics remain next sub-wave.
+
+Tests: all default `cargo test --lib --tests` passed and the relevant
+`SOULBRINGER_GAME_DIR` ignored suites passed (`ai_nav` all 58 pathfind files,
+`session_fidelity` `eriv` scenario + byte-identical `save-1` resave,
+`session_ai_combat`, `session_real_data`, `inventory_real_data`,
+`dialogue_real_data`, `save_original_data`, `session_closure_real_data`).
+Remaining P6.4 work: full item-use effects, AI controller state machines,
+original pathfinding algorithm/graph search, attack action timing mapping,
+collision geometry, death animation tail, and cross-system tick order.

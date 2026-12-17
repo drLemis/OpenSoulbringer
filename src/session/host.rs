@@ -1846,6 +1846,15 @@ impl GameSession {
                     .factions
                     .insert(args[0].to_ascii_lowercase(), alignment);
                 self.entities.set_character_alignment(&args[0], alignment);
+                // `SetGoodBad` writes `1` (good) or `0` (bad) to the character
+                // template entry `+0x18` (`0x673d20`), distinct from the cinfo
+                // profile damage relation at `+0x20`.
+                let template_value = match alignment {
+                    Alignment::Good => 1,
+                    Alignment::Bad | Alignment::Neutral => 0,
+                };
+                self.entities
+                    .set_character_good_bad(&args[0], template_value);
                 continue_outcome(ActionOutcome::Continue)
             }
             "filter" => {

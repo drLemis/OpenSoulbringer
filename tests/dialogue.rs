@@ -1185,5 +1185,208 @@ fn dialogue_profile_registry_parses_cinfo_records() {
     let spider = registry.profile("Sspider_death").expect("spider");
     assert_eq!(spider.short_code, "");
     assert_eq!(spider.portrait, None);
+    assert_eq!(spider.relation, 2);
     assert_eq!(registry.portrait_for_code("#"), None);
+
+    let mut registry = registry;
+    registry.register_profile(Profile::new(
+        "Test_Rel",
+        "TR",
+        Some("tr.bin"),
+        Some("Tester"),
+    ));
+    let full = ProfileRegistry::parse_cinfo(
+        "START Test_Rel s a b speaker SR port.bin 3 0 0 0 0 0 7 0 0 0 0 42 0 0 END\r\n",
+    );
+    let parsed = full.profile("Test_Rel").expect("full profile");
+    assert_eq!(parsed.relation, 3);
+    assert_eq!(parsed.special_death_flag, 7);
+    assert_eq!(parsed.change_xp_value, 42);
+    assert!(registry.write_change_xp("test_rel", 99));
+    assert_eq!(registry.profile("Test_Rel").unwrap().change_xp_value, 99);
+    assert_eq!(
+        registry.change_xp_values().get("test_rel").copied(),
+        Some(99)
+    );
+    assert!(!registry.write_change_xp("missing", 5));
+}
+
+#[test]
+fn dialogue_quicksay_overwrites_active_line_and_resets_voice_part() {
+    let mut parts = VoicePartMap::new();
+    parts.insert("as0001", 3).expect("parts");
+    let mut dialogue = Dialogue::with_dictionary(TextDictionary::from_entries([
+        ("as0001", "First line"),
+        ("as0002", "Second line"),
+        ("as0003", "Third line"),
+    ]))
+    .with_voice_parts(parts);
+
+    assert_eq!(dialogue.say("as0001", None), Ok(CommandOutcome::WaitSpeech));
+    // "First line" (10 chars) over 3 parts => part 0 has 4 chars = 4 ticks.
+    dialogue.advance_ticks(4);
+    let advanced = dialogue.view();
+    assert_eq!(advanced.current_line.as_ref().unwrap().voice_part, 'b');
+    assert_eq!(advanced.current_line.as_ref().unwrap().part_index, 1);
+
+    // QuickSay overwrites the active line and resets voice part to 'a'.
+    assert_eq!(
+        dialogue.quick_say("as0002", None),
+        Ok(CommandOutcome::Completed)
+    );
+    let view = dialogue.view();
+    let line = view.current_line.as_ref().expect("active line");
+    assert_eq!(line.id, "as0002");
+    assert_eq!(line.voice_part, 'a');
+    assert_eq!(line.part_index, 0);
+    assert_eq!(line.part_elapsed_ticks, 0);
+    assert_eq!(line.voice_file, "as0002a.wav");
+    assert!(line.important);
+
+    // UnimportantSay is dropped while speaking without mutating state.
+    let before = dialogue.view();
+    assert_eq!(
+        dialogue.unimportant_say("as0003", None),
+        Ok(CommandOutcome::Dropped)
+    );
+    assert_eq!(dialogue.view(), before);
+
+    // Say overwrites as an important line.
+    assert_eq!(dialogue.say("as0003", None), Ok(CommandOutcome::WaitSpeech));
+    assert_eq!(dialogue.view().current_text.as_deref(), Some("Third line"));
+}
+
+#[test]
+fn dialogue_skip_and_abort_flags_follow_frame_set_clear_rules() {
+    let mut dialogue = Dialogue::with_dictionary(TextDictionary::from_entries([
+        ("as0001", "First line"),
+        ("as0002", "Second line"),
+    ]));
+    assert!(!dialogue.skip_flag());
+    assert!(!dialogue.abort_flag());
+
+    // Skip flag set while mode != 0 stays set across frames until mode == 0.
+    dialogue.set_skip_flag(true);
+    assert!(dialogue.skip_flag());
+    assert_eq!(dialogue.say("as0001", None), Ok(CommandOutcome::Completed));
+    assert_eq!(
+        dialogue.quick_say("as0002", None),
+        Ok(CommandOutcome::Completed)
+    );
+    assert_eq!(
+        dialogue.unimportant_say("as0001", None),
+        Ok(CommandOutcome::Dropped)
+    );
+    assert!(!dialogue.is_speaking());
+    dialogue.update_input_flags(1, false, false);
+    assert!(dialogue.skip_flag(), "skip clears only when mode == 0");
+    dialogue.update_input_flags(0, false, false);
+    assert!(!dialogue.skip_flag());
+    assert_eq!(dialogue.say("as0001", None), Ok(CommandOutcome::WaitSpeech));
+
+    // Abort flag clears speaking and blocks new lines until cleared.
+    dialogue.update_input_flags(1, false, true);
+    assert!(dialogue.abort_flag());
+    assert!(!dialogue.is_speaking());
+    assert!(dialogue.view().current_line.is_none());
+    assert_eq!(dialogue.say("as0002", None), Ok(CommandOutcome::Completed));
+    assert!(!dialogue.is_speaking());
+    assert_eq!(dialogue.say("as0002", None), Ok(CommandOutcome::Completed));
+    dialogue.update_input_flags(0, true, true);
+    assert!(!dialogue.abort_flag() && !dialogue.skip_flag());
+    assert_eq!(dialogue.say("as0002", None), Ok(CommandOutcome::WaitSpeech));
+
+    // Mode != 0 with neither key held preserves existing flags.
+    dialogue.update_input_flags(1, true, false);
+    assert!(dialogue.skip_flag());
+    dialogue.update_input_flags(1, false, false);
+    assert!(dialogue.skip_flag());
+    dialogue.clear_interrupt_flags();
+    assert!(!dialogue.skip_flag() && !dialogue.abort_flag());
+}
+
+#[test]
+fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
+    let mut dialogue = dialogue_with_npc();
+    dialogue.add_choice(5, "tx0001").expect("row 0");
+    dialogue.add_choice(8, "tx0002").expect("row 1");
+    dialogue.set_choice_layout(ChoiceLayout {
+        first_row_top: 100,
+        row_height: 20,
+    });
+
+    // Mouse-only default: ticks do not select a row until a mouse click.
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    dialogue.advance_ticks(5);
+    assert!(dialogue.menu_active());
+    assert_eq!(dialogue.view().selected_row, None);
+    assert_eq!(dialogue.last_choice(), 0);
+    assert_eq!(dialogue.click_choice_at(125), Ok(Some(8)));
+    assert_eq!(dialogue.last_choice(), 8);
+    assert!(!dialogue.menu_active());
+
+    // Skip held while menu active forces Choice = 0 and closes the menu.
+    dialogue.reset_choice();
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    dialogue.update_input_flags(1, true, false);
+    assert!(dialogue.skip_flag());
+    assert_eq!(dialogue.last_choice(), 0);
+    assert!(!dialogue.menu_active());
+    dialogue.update_input_flags(0, false, false);
+
+    // Abort held while menu active also resolves with 0.
+    dialogue.reset_choice();
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    dialogue.update_input_flags(1, false, true);
+    assert_eq!(dialogue.last_choice(), 0);
+    assert!(!dialogue.menu_active());
+    assert!(
+        !dialogue.abort_flag(),
+        "abort flag is not set while menu active"
+    );
+
+    // GetChoice entry clears abort and forces result 0 on skip/abort.
+    dialogue.set_abort_flag(true);
+    dialogue.reset_choice();
+    assert_eq!(dialogue.last_choice(), -1);
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::Completed)
+    );
+    assert_eq!(dialogue.last_choice(), 0);
+    assert!(!dialogue.menu_active());
+    assert!(!dialogue.abort_flag());
+    dialogue.set_skip_flag(true);
+    dialogue.reset_choice();
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::Completed)
+    );
+    assert_eq!(dialogue.last_choice(), 0);
+    assert!(dialogue.skip_flag());
+    dialogue.clear_interrupt_flags();
+
+    // 17th AddChoice through the command path returns a safe error, no panic.
+    dialogue.clear_choices();
+    for index in 0..CHOICE_CAPACITY {
+        dialogue
+            .add_choice(index as u8, "tx0001")
+            .expect("row within capacity");
+    }
+    assert_eq!(dialogue.choice_count(), CHOICE_CAPACITY);
+    assert_eq!(
+        dialogue.handle_command("AddChoice", &["99", "tx0002"]),
+        Err(DialogueError::ChoiceListFull { capacity: 16 })
+    );
+    assert_eq!(dialogue.choice_count(), CHOICE_CAPACITY);
+    assert_eq!(dialogue.view().choices[15].declared_index, 15);
 }

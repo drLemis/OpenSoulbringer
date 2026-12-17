@@ -26,6 +26,8 @@ pub struct CharacterSnapshot {
     pub max_hp: i16,
     pub secondary: [i16; 2],
     pub ep: u32,
+    /// Level byte at `+0x38` (low byte of `flags`).
+    pub level: u8,
     pub gold: u32,
     pub flags: u32,
     pub stats: [u16; 10],
@@ -70,6 +72,7 @@ impl From<&Character> for CharacterSnapshot {
             max_hp: character.max_hp,
             secondary: character.secondary,
             ep: character.ep,
+            level: character.level(),
             gold: character.gold,
             flags: character.flags,
             stats: character.stats,

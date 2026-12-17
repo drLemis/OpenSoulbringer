@@ -18,9 +18,11 @@
 //! - Uses `context_0x24 = 24.0` by default, which makes the verified test
 //!   stop at an outer step of `0.1` seconds (`2 * 0.1 * 120 = 24`).
 //! - Splits each outer step into inner substeps of at most `0.1` seconds.
-//! - Updates actors in ascending [`ActorId`] order (creation order in normal
-//!   play), which is stable across insertions/removals because actors live in
-//!   a `BTreeMap`.
+//! - Updates actors in newest-first / reverse-insertion order, matching
+//!   `FUN_10038830` prepending each node to `map+0x3c`/`map+0x54` and
+//!   `FUN_1001a4b0` walking from the list head. Normal monotonic spawns map to
+//!   descending [`ActorId`]; explicit restore order is tracked separately so
+//!   the update list always reflects insertion order.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -315,6 +317,8 @@ pub struct AiEngine {
     config: AiConfig,
     clock: AiClock,
     actors: BTreeMap<ActorId, AiActor>,
+    /// Actor insertion order, newest first (original prepended list order).
+    actor_update_order: Vec<ActorId>,
     next_actor_id: u32,
     nav: Option<Box<dyn PathProvider>>,
     rng: AiRng,
@@ -347,6 +351,7 @@ impl AiEngine {
             config,
             clock: AiClock::default(),
             actors: BTreeMap::new(),
+            actor_update_order: Vec::new(),
             next_actor_id: 1,
             nav: None,
             rng,
@@ -443,6 +448,7 @@ impl AiEngine {
         self.next_actor_id = self.next_actor_id.wrapping_add(1).max(1);
         let actor = AiActor::from_spawn(id, spawn);
         self.actors.insert(id, actor);
+        self.actor_update_order.insert(0, id);
         Ok(id)
     }
 
@@ -461,6 +467,7 @@ impl AiEngine {
         }
         let actor = AiActor::from_spawn(id, spawn);
         self.actors.insert(id, actor);
+        self.actor_update_order.insert(0, id);
         self.next_actor_id = self.next_actor_id.max(id.0.saturating_add(1)).max(1);
         Ok(())
     }
@@ -468,6 +475,8 @@ impl AiEngine {
     /// Remove an actor and clear targets that point to it.
     pub fn remove_actor(&mut self, actor: ActorId) -> Option<AiActor> {
         let removed = self.actors.remove(&actor)?;
+        self.actor_update_order
+            .retain(|existing| *existing != actor);
         for other in self.actors.values_mut() {
             other.clear_target_if(actor);
         }
@@ -642,7 +651,7 @@ impl AiEngine {
     ///
     /// `dt` is overridden by [`AiConfig::forced_dt`] when set, added to the
     /// double clock, split into outer/inner substeps, and each inner substep
-    /// updates actors in stable ascending ID order.
+    /// updates actors newest-first (reverse insertion order).
     pub fn tick(&mut self, dt: f32) {
         let frame_dt = self.config.forced_dt.unwrap_or(dt);
         let effective = if frame_dt.is_finite() && frame_dt > 0.0 {
@@ -676,7 +685,9 @@ impl AiEngine {
     }
 
     fn run_inner_substep(&mut self, dt: f32) {
-        let ids: Vec<ActorId> = self.actors.keys().copied().collect();
+        // Original `FUN_1001a4b0` walks the prepended list from head to tail:
+        // newest inserted actor updates first.
+        let ids: Vec<ActorId> = self.actor_update_order.clone();
         let views: BTreeMap<ActorId, ActorView> = self
             .actors
             .iter()

@@ -17,7 +17,10 @@ use crate::combat::{
     AttackCommand, AttackIssueOutcome, AttackRequest as CombatAttackRequest, AttackTiming,
     CombatEvent, CombatState, CombatWorld, DefenseGroup, DefenseProfile, Element, MsVcRand,
 };
-use crate::entity::{Character, CharacterId, WalkMode as EntityWalkMode, WorldPosition};
+use crate::dialogue::{Profile, ProfileRegistry};
+use crate::entity::{
+    Character, CharacterId, EP_LEVEL_UP_POINTS, WalkMode as EntityWalkMode, WorldPosition,
+};
 use crate::world::WorldMap;
 
 use super::events::{SessionEvent, TimerAtoms};
@@ -79,6 +82,12 @@ impl ScriptWorld for SessionAiScriptWorld<'_> {
 ///   `profile_floats[0..3]`, `[4..7]`, `[8..11]`, and `[12..15]`.
 /// - `elemental_resistance` maps fire/spirit/air/earth/water at `+0x90..+0xa0`
 ///   to `profile_floats[20..25]`.
+/// - `damage_relation` maps the character's matched cinfo profile `+0x20`
+///   token 8; a missing profile returns `-1` (normalized to `0`).
+/// - `on_award_ep` applies `AwardEP` to player `char+0x34` / level byte
+///   `+0x38` with the `0x6b8410` threshold table and credits
+///   `EP_LEVEL_UP_POINTS` per level to the session `skill_points` counter.
+/// - `on_change_xp` writes the flag value to the matched cinfo profile `+0x4c`.
 /// - `actor_kind`, `ai_busy`, `clear_controller`, and AI notifications bridge
 ///   to the linked AI actor through `ai_actor_for_character`.
 pub(crate) struct SessionCombatWorld<'a> {
@@ -86,6 +95,8 @@ pub(crate) struct SessionCombatWorld<'a> {
     pub ai: &'a mut AiEngine,
     pub actor_map: &'a BTreeMap<CharacterId, ActorId>,
     pub variables: &'a HashMap<String, i64>,
+    pub profiles: &'a mut ProfileRegistry,
+    pub skill_points: &'a mut u32,
 }
 
 impl SessionCombatWorld<'_> {
@@ -93,25 +104,12 @@ impl SessionCombatWorld<'_> {
         self.actor_map.get(&CharacterId(id)).copied()
     }
 
-    /// Apply a progression delta to `Character.ep` (`char+0x34`).
-    ///
-    /// The original `AwardEP`/`ChangeXP` field is open; this session uses the
-    /// verified `+0x34` EP field for both rewards so `RememberEP`/`EPCHANGED`
-    /// observe the mutation and it round-trips through the `P` save record.
-    fn apply_progression_delta(&mut self, target: &str, delta: i64) {
-        let Some(id) = self
-            .entities
-            .find_character_by_name(target)
-            .map(|character| character.id)
-        else {
-            return;
-        };
-        if let Ok(character) = self.entities.character_mut(id) {
-            let next = i64::from(character.ep)
-                .saturating_add(delta)
-                .clamp(0, i64::from(u32::MAX));
-            character.ep = next as u32;
-        }
+    fn profile_for_character(&self, character: &Character) -> Option<&Profile> {
+        let profiles = &*self.profiles;
+        profiles
+            .profile_for_character(&character.script_id)
+            .or_else(|| profiles.profile_for_character(&character.profile))
+            .or_else(|| profiles.profile(&character.profile))
     }
 }
 
@@ -256,6 +254,14 @@ impl CombatWorld for SessionCombatWorld<'_> {
         }
     }
 
+    fn damage_relation(&self, id: u32) -> i32 {
+        let Some(character) = self.entities.find_character(CharacterId(id)) else {
+            return -1;
+        };
+        self.profile_for_character(character)
+            .map_or(-1, |profile| profile.relation)
+    }
+
     fn in_combat(&self, id: u32) -> bool {
         self.actor_id(id)
             .and_then(|actor_id| self.ai.actor(actor_id))
@@ -270,21 +276,33 @@ impl CombatWorld for SessionCombatWorld<'_> {
     }
 
     fn on_award_ep(&mut self, key: &str) {
-        let value = self
-            .variables
-            .get(&key.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
-        self.apply_progression_delta("P", value);
+        // `FUN_0060bc14` requires the flag to exist before reading its i16.
+        let Some(value) = self.variables.get(&key.to_ascii_lowercase()).copied() else {
+            return;
+        };
+        let Some(player_id) = self
+            .entities
+            .find_character_by_name("P")
+            .map(|character| character.id)
+        else {
+            return;
+        };
+        if let Ok(character) = self.entities.character_mut(player_id) {
+            let gained = character.award_ep(value as i16);
+            let points = gained.saturating_mul(EP_LEVEL_UP_POINTS);
+            *self.skill_points = self.skill_points.saturating_add(points);
+        }
     }
 
     fn on_change_xp(&mut self, target: &str, key: &str) {
-        let value = self
-            .variables
-            .get(&key.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
-        self.apply_progression_delta(target, value);
+        // `0x5f8d58`: flag must exist; writes the i16 value to the cinfo
+        // profile with ID equal to the target name at profile `+0x4c`.
+        let Some(value) = self.variables.get(&key.to_ascii_lowercase()).copied() else {
+            return;
+        };
+        let _ = self
+            .profiles
+            .write_change_xp(target, i32::from(value as i16));
     }
 
     fn on_damaged_cleared(&mut self, id: u32) {
@@ -670,6 +688,8 @@ impl GameSession {
                 ai_actor_for_character,
                 combat,
                 combat_rng,
+                skill_points,
+                dialogue,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -677,6 +697,8 @@ impl GameSession {
                 ai,
                 actor_map: ai_actor_for_character,
                 variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
             };
             combat.handle_command(command, &refs, &mut world, combat_rng)
         };
@@ -719,6 +741,8 @@ impl GameSession {
             ai,
             ai_actor_for_character,
             combat,
+            skill_points,
+            dialogue,
             ..
         } = self;
         let world = SessionCombatWorld {
@@ -726,6 +750,8 @@ impl GameSession {
             ai,
             actor_map: ai_actor_for_character,
             variables,
+            profiles: dialogue.profiles_mut(),
+            skill_points,
         };
         combat
             .handle_predicate(atom, &world)
@@ -782,6 +808,8 @@ impl GameSession {
                 ai_actor_for_character,
                 combat,
                 combat_rng,
+                skill_points,
+                dialogue,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -789,6 +817,8 @@ impl GameSession {
                 ai,
                 actor_map: ai_actor_for_character,
                 variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,
@@ -799,17 +829,12 @@ impl GameSession {
             let started = matches!(issued, Ok(AttackIssueOutcome::Started { .. }));
             if started {
                 if let Some(target) = hit_target {
-                    let result = if request.actor_kind.is_combat_callback() {
-                        combat
-                            .apply_hit_c8(&mut world, attacker.0, target.0, &mut *combat_rng)
-                            .map(Some)
-                    } else if request.actor_kind.is_script_fx() {
-                        Ok(None)
-                    } else {
-                        combat
-                            .apply_hit_198(&mut world, target.0, &mut *combat_rng)
-                            .map(Some)
-                    };
+                    // Normal collision only routes through engine callback
+                    // `+0x198` (base 30, weights 0.1/0.1/0.8). Actor kind 4 no
+                    // longer diverts to the AI debug overlay callback `+0xc8`.
+                    let result = combat
+                        .apply_hit_198(&mut world, target.0, &mut *combat_rng)
+                        .map(Some);
                     match result {
                         Ok(Some(damage)) => {
                             if damage.applied && !damage.died && !damage.respawned {
