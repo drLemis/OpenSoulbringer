@@ -1,0 +1,38 @@
+# OpenSoulbringer parity replay input script.
+# Format matches src/app/replay_input.rs:
+#   tick <n>                  set scheduling tick for following events
+#   tick <n> <event> [args]   schedule one event at tick <n>
+#   wait [n]                  advance scheduling tick by n (default 1)
+#   <event> [args]            schedule an event at current tick
+# Events accepted by the replay parser: choose <row> | choose_row <row>,
+#   choose_declared <n>, post_message <text>, move <dx_cells> <dy_cells>,
+#   move_fixed <dx> <dy>, skip_speech, skip_dialogue, cancel_choice, quit.
+# Map/load/save are selected by the replay CLI (for example --load save-1,
+# --map tpalace); events below only schedule deterministic inputs.
+# Capture tick and frame names come from parity/checkpoints.toml.
+# Checkpoint: journal-open
+# Replay setup: --load save-1, --seed 0, --ticks 80, --checkpoint-ticks 80.
+# Advance the arrival dialogue. Opening the journal requires a replay input
+# event for P6.1/P6.2 UI actions; add it here when the input layer lands.
+tick 1 skip_speech
+tick 2 skip_speech
+tick 3 skip_speech
+tick 4 skip_speech
+tick 5 skip_speech
+tick 6 skip_speech
+tick 7 skip_speech
+tick 8 skip_speech
+tick 9 skip_speech
+tick 10 skip_speech
+tick 11 skip_speech
+tick 12 skip_speech
+tick 13 skip_speech
+tick 14 skip_speech
+tick 15 skip_speech
+tick 16 skip_speech
+tick 17 skip_speech
+tick 18 skip_speech
+tick 19 skip_speech
+tick 20 skip_speech
+tick 21 skip_dialogue
+# tick 70 open_journal      (pending P6.1/P6.2 replay input event)

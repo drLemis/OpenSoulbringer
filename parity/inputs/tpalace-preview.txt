@@ -1,0 +1,15 @@
+# OpenSoulbringer parity replay input script.
+# Format matches src/app/replay_input.rs:
+#   tick <n>                  set scheduling tick for following events
+#   tick <n> <event> [args]   schedule one event at tick <n>
+#   wait [n]                  advance scheduling tick by n (default 1)
+#   <event> [args]            schedule an event at current tick
+# Events accepted by the replay parser: choose <row> | choose_row <row>,
+#   choose_declared <n>, post_message <text>, move <dx_cells> <dy_cells>,
+#   move_fixed <dx> <dy>, skip_speech, skip_dialogue, cancel_choice, quit.
+# Map/load/save are selected by the replay CLI (for example --load save-1,
+# --map tpalace); events below only schedule deterministic inputs.
+# Capture tick and frame names come from parity/checkpoints.toml.
+# Checkpoint: tpalace-preview
+# Replay setup: --map tpalace, --seed 0, --ticks 0, --checkpoint-ticks 0.
+# Static preview checkpoint; no scheduled input events.

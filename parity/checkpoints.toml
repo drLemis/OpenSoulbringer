@@ -1,0 +1,326 @@
+# OpenSoulbringer parity checkpoint manifest.
+#
+# Committed contracts only. Original captures, reimplementation frames, state
+# snapshots, and diff images live outside tracked files under
+# captures/parity/ or $OPENSOULBRINGER_PARITY_DIR.
+#
+# Runner: tools/parity_run.py (see docs/notes/parity-harness.md).
+# Capture layout per checkpoint:
+#   <parity-dir>/<id>/original/frame_<tick>.png
+#   <parity-dir>/<id>/original/state.json          (state_comparator = "exact")
+#   <parity-dir>/<id>/reimpl/frame_<tick>.png
+#   <parity-dir>/<id>/reimpl/state.json            (state_comparator = "exact")
+#   <parity-dir>/<id>/diff/frame_<tick>.png        (written with --write-diff)
+#   <parity-dir>/<id>/meta.json
+#   <parity-dir>/<id>/bug-ids.txt                  (optional)
+#
+# Gate defaults: threshold 2% (strictly below), tolerance 2 per channel,
+# 640x480 RGBA PNG. Do not scale, filter, or crop frames for comparison.
+
+schema_version = 1
+gate_threshold = 2.0
+gate_tolerance = 2
+
+[[checkpoints]]
+id = "main-menu"
+title = "Main menu with default New Game selection"
+part = "P6.1"
+category = "menu"
+setup = '''
+Cold start with the default profile and no save loaded. Reach the main menu
+and leave the default New Game selection highlighted. Input: none after the
+menu appears. Seed 0. Capture at tick 0 (static screen).
+'''
+input_script = "main-menu.txt"
+seed = 0
+capture_tick = 0
+expected_frames = ["frame_0.png"]
+state_comparator = "none"
+capture_mode = "example"
+notes = '''
+ORIGINAL RECIPE (available locally, not tracked):
+captures/original/main-menu-windowed.png is a 656x519 window grab from the
+verified windowed/soundless recipe (docs/setup/windowed-soundless.md section
+8): %APPDATA%\GOG\SoulBringer\Config.ini has [Video] Windowed=1,
+WindowWidth=640, WindowHeight=480, ScaleMode=0 and [Misc] SkipIntro=1;
+LauncherConfig.ini has Device=4; flags.dat has SFX=0 and MUSIC=0. The client
+area is 640x480 at client origin (8,31), so crop (8,31)-(648,511) and save as
+<parity-dir>/main-menu/original/frame_0.png without scaling.
+
+REIMPL INTERIM RECIPE:
+cargo run --example text_demo -- --data 'E:\SteamLibrary\steamapps\common\Soulbringer\data' --out captures/text
+Copy captures/text/main_menu.png (640x480 RGBA) to
+<parity-dir>/main-menu/reimpl/frame_0.png. This is an interim mock, not a
+full parity result; use headless replay/menu capture once the P6.1 menu
+replay path lands.
+
+META: meta.json must record 640x480 dimensions, profile "default", and
+parity_affecting []. Link P6-BUG-003 for the launcher/engine CLI gap.
+'''
+replay_ticks = 0
+
+[[checkpoints]]
+id = "eriv-arrival"
+title = "Eriv gameplay view after ferryman arrival dialogue"
+part = "P6.3"
+category = "world"
+setup = '''
+Load oracle save slot 1 (data/save/save-1), which starts at ER_JETTY in area
+eriv with the ferryman arrival dialogue active. Advance the dialogue until it
+closes, then capture the normal gameplay view with HUD (right action panel and
+bottom HUD visible, no dialogue portrait or letterbox). Seed 0. Capture at
+tick 100 after the arrival sequence.
+'''
+input_script = "eriv-arrival.txt"
+seed = 0
+capture_tick = 100
+expected_frames = ["frame_100.png"]
+state_comparator = "none"
+capture_mode = "example"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+ORIGINAL RECIPE (available locally, not tracked):
+captures/original/map-eriv.png is the 640x480 client crop captured after the
+ferryman dialogue ended (docs/setup/windowed-soundless.md sections 8.4-8.5).
+Copy it to <parity-dir>/eriv-arrival/original/frame_100.png. It shows the
+gameplay HUD, active eriv world, player character, and right action panel.
+
+REIMPL INTERIM RECIPE:
+cargo run --example render_world -- 'E:\SteamLibrary\steamapps\common\Soulbringer' eriv captures/world/eriv.png
+Copy captures/world/eriv.png to <parity-dir>/eriv-arrival/reimpl/frame_100.png
+only for a diagnostic baseline. The preview is orthographic/top-down and is
+known to fail the gate at 97% (P6-BUG-001). The real replay capture uses the
+reimpl_command template (opensoulbringer replay --inputs ... --load save-1 ...)
+and is tracked by P6-BUG-002 until original captures and deterministic replay
+outputs are staged and verified.
+'''
+replay_ticks = 100
+
+[[checkpoints]]
+id = "tpalace-preview"
+title = "Tpalace gameplay preview"
+part = "P6.3"
+category = "world"
+setup = '''
+Reach the Tpalace area with the default profile (oracle save or console-free
+scripted route documented when replay lands). Capture the normal gameplay
+view with HUD at a pinned tick. Seed 0. Capture at tick 0 (static preview
+planning checkpoint).
+'''
+input_script = "tpalace-preview.txt"
+seed = 0
+capture_tick = 0
+expected_frames = ["frame_0.png"]
+state_comparator = "none"
+capture_mode = "example"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --map tpalace --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+ORIGINAL RECIPE (pending):
+No original tpalace gameplay capture is staged yet. Capture a 640x480 client
+crop with the windowed/soundless recipe (docs/setup/windowed-soundless.md
+section 8) while in tpalace with the normal HUD, and save it as
+<parity-dir>/tpalace-preview/original/frame_0.png. Record the route, save slot,
+and install flavor in meta.json.
+
+REIMPL INTERIM RECIPE:
+cargo run --example render_world -- 'E:\SteamLibrary\steamapps\common\Soulbringer' tpalace captures/world/tpalace.png
+captures/world/tpalace.png exists as a Phase 4.1 diagnostic preview. It is not
+pixel parity and must not be treated as passing.
+'''
+replay_ticks = 0
+
+[[checkpoints]]
+id = "hud-static"
+title = "Normal gameplay HUD (static bars and panels)"
+part = "P6.1"
+category = "hud"
+setup = '''
+Load oracle save slot 1, advance the ferryman dialogue to normal gameplay,
+and capture the HUD with pinned health, mana, enemy bar, compass, portrait,
+and action-panel values. Seed 0. Capture at tick 60 after the dialogue closes.
+'''
+input_script = "hud-static.txt"
+seed = 0
+capture_tick = 60
+expected_frames = ["frame_60.png"]
+state_comparator = "none"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original and replay captures.
+ORIGINAL RECIPE: capture the 640x480 client crop during normal gameplay after
+the arrival dialogue; copy to <parity-dir>/hud-static/original/frame_60.png.
+Record the save slot, tick, and windowed/soundless settings in meta.json.
+
+REIMPL: captures/text/hud.png from examples/text_demo.rs is a mock only; it is
+not a replay capture of the session state. Headless replay must produce an
+identical frame twice with parity profile default and parity_affecting [].
+'''
+
+[[checkpoints]]
+id = "dialogue-ferryman"
+title = "Eriv ferryman arrival dialogue with portrait and letterbox"
+part = "P6.1"
+category = "dialogue"
+setup = '''
+Load oracle save slot 1 into the ER_JETTY arrival dialogue. Before advancing
+the first line, capture the dialogue state: portrait top-right, dialogue text,
+letterbox bars, and active choice or speech state. Seed 0. Capture at tick 2.
+'''
+input_script = "dialogue-ferryman.txt"
+seed = 0
+capture_tick = 2
+expected_frames = ["frame_2.png"]
+state_comparator = "none"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original capture (related to P6-BUG-002).
+ORIGINAL RECIPE: load data/save/save-1 with the windowed/soundless recipe and
+capture the first stable ferryman dialogue frame in eriv within the 640x480
+client crop; save as <parity-dir>/dialogue-ferryman/original/frame_2.png.
+Pin the exact dialogue line and tick in meta.json.
+
+REIMPL: replay loads the same save, reaches the same dialogue line at tick 2,
+and writes frame_2.png plus meta.json. Do not approximate with the mock
+captures/text/dialogue.png.
+'''
+
+[[checkpoints]]
+id = "inventory-open"
+title = "Inventory screen with loaded slot contents"
+part = "P6.1"
+category = "inventory"
+setup = '''
+Load oracle save slot 1, finish the arrival dialogue, then open the inventory
+screen with its default selection/keyboard focus and no QoL sorting or
+filtering. Seed 0. Capture at tick 80. state.json compares the authoritative
+inventory slots and equipment snapshot exactly.
+'''
+input_script = "inventory-open.txt"
+seed = 0
+capture_tick = 80
+expected_frames = ["frame_80.png"]
+state_comparator = "exact"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original and replay captures (P6.1 inventory screen).
+ORIGINAL RECIPE: load save-1, advance the ferryman dialogue, open the inventory
+screen, and capture the 640x480 client crop as
+<parity-dir>/inventory-open/original/frame_80.png. Write a discrete
+original/state.json record of slot order, item ids/counts, and equipment.
+
+REIMPL: write reimpl/frame_80.png and reimpl/state.json with the same schema.
+state_comparator = "exact" requires JSON equality; snapshot fields must not be
+reordered by QoL view sorting/filtering.
+'''
+
+[[checkpoints]]
+id = "combat-basic"
+title = "Basic melee combat frame at a pinned tick"
+part = "P6.4"
+category = "combat"
+setup = '''
+Load oracle save slot 1, finish the arrival dialogue, move next to a hostile
+eriv creature (or trigger the documented eriv combat encounter), start one
+basic melee attack, and capture at the pinned tick during the attack. Seed 0.
+Capture at tick 100 with the simulation frozen for capture.
+'''
+input_script = "combat-basic.txt"
+seed = 0
+capture_tick = 100
+expected_frames = ["frame_100.png"]
+state_comparator = "none"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original capture and exact encounter route (P6.4).
+ORIGINAL RECIPE: capture the 640x480 client crop at the pinned attack tick,
+record the target, HP, RNG seed, input route, and save in meta.json, and save
+as <parity-dir>/combat-basic/original/frame_100.png.
+
+REIMPL: replay the same input script and seed, freeze the simulation at tick
+100, and write frame_100.png. Do not loosen tolerance or mask regions for
+animated content; if the pinned frame is nondeterministic, open a bug.
+'''
+
+[[checkpoints]]
+id = "save-roundtrip"
+title = "Save and reload round-trip state checkpoint"
+part = "P6.6"
+category = "save"
+setup = '''
+Load oracle save slot 1, save to a scratch slot through the save path, return
+to play, reload the scratch slot, and capture the loaded view at tick 40.
+State comparison compares persistent state JSON (character/inventory/flags/
+quest/dialogue/menu/save fields and save-bundle hashes) exactly.
+'''
+input_script = "save-roundtrip.txt"
+seed = 0
+capture_tick = 40
+expected_frames = ["frame_40.png"]
+state_comparator = "exact"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original observations and replay capture (P6.6).
+ORIGINAL RECIPE: record original/state.json from discrete original
+observations or save parsing (slot order, items/counts, equipment, flags,
+quest log, current dialogue/menu state, save fields) and capture the 640x480
+client crop to original/frame_40.png. Use only the original save slot copy.
+
+REIMPL: produce reimpl/frame_40.png and reimpl/state.json. exact equality is
+required for state.json. The scratch slot must not modify the original install
+or original save slot in default mode. Untouched saves must round-trip
+byte-identically per docs/notes/save-implementation.md.
+'''
+
+[[checkpoints]]
+id = "options-menu"
+title = "Options screen with default values"
+part = "P6.1"
+category = "menu"
+setup = '''
+From the main menu, select Options and capture the default options screen
+without changing any value. Seed 0. Capture at tick 10.
+'''
+input_script = "options-menu.txt"
+seed = 0
+capture_tick = 10
+expected_frames = ["frame_10.png"]
+state_comparator = "none"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original capture and P6.1 options screen.
+ORIGINAL RECIPE: reach Options from the main menu with default profile and
+capture the 640x480 client crop as <parity-dir>/options-menu/original/frame_10.png.
+REIMPL: replay main-menu navigation to Options and write frame_10.png and
+meta.json. All parity-affecting options must remain at defaults.
+'''
+
+[[checkpoints]]
+id = "journal-open"
+title = "Journal / quest log screen"
+part = "P6.1"
+category = "journal"
+setup = '''
+Load oracle save slot 1 so the quest log and flags are populated, finish the
+arrival dialogue, open the journal/quest log, and capture the default view.
+Seed 0. Capture at tick 80.
+'''
+input_script = "journal-open.txt"
+seed = 0
+capture_tick = 80
+expected_frames = ["frame_80.png"]
+state_comparator = "none"
+capture_mode = "pending"
+reimpl_command = "opensoulbringer replay --inputs {input_script} --load save-1 --checkpoint-dir {out_dir} --frames-dir {out_dir} --checkpoint-ticks {tick} --parity --seed {seed} --ticks {ticks}"
+notes = '''
+STATUS: pending original capture and P6.1/P6.2 journal screen.
+ORIGINAL RECIPE: load save-1, open the journal/quest log without QoL sorting
+or overlays, and capture the 640x480 client crop as
+<parity-dir>/journal-open/original/frame_80.png.
+REIMPL: replay the same slot and input, write frame_80.png and meta.json.
+'''
