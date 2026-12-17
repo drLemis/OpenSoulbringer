@@ -6,3 +6,9 @@ description = "Clean-room reimplementation of the Soulbringer game engine"
 publish = false
 
 [dependencies]
+
+[profile.dev]
+# Fast local rebuilds. See docs/notes/build-speed.md for measurements and
+# alternatives when line-level debug info is needed.
+debug = 0
+codegen-units = 16

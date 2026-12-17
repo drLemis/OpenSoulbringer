@@ -26,6 +26,16 @@ cargo run -- inspect --data-root $env:SOULBRINGER_GAME_DIR
 
 Format reference: `docs/FORMATS.md`. Script language reference: `docs/SCRIPT_LANG.md`.
 
+## Build speed
+
+Dev builds use `lld-link`, `debug = 0`, and `codegen-units = 16` for fast local rebuilds. Measurements and alternatives are in `docs/notes/build-speed.md`. When you need source line information for a debug session, override the profile for one command:
+
+```powershell
+cargo build --config 'profile.dev.debug="line-tables-only"'
+```
+
+The `lld-link` setting in `.cargo/config.toml` requires `lld-link` in `PATH`.
+
 ## Data policy
 
 Original game files, extracted assets, reference screenshots, and save files stay outside version control. Set `SOULBRINGER_GAME_DIR` to the local Soulbringer installation when later tools and tests need original data.

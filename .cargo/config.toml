@@ -1,0 +1,4 @@
+# Use LLVM's lld-link for faster Windows MSVC linking.
+# Requires lld-link in PATH (LLVM install or Visual Studio component).
+[target.x86_64-pc-windows-msvc]
+linker = "lld-link"
