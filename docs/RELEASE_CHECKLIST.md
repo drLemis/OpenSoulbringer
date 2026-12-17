@@ -71,7 +71,7 @@ binaries and `Cargo.toml`, or a failed cargo build.
       `dist/opensoulbringer-<version>-windows-x64/`.
 - [ ] Confirm these files are present:
       `opensoulbringer.exe`, `opensoulbringer-launcher.exe`,
-      `config.example.toml`, `README.md`, `QUICKSTART.txt`,
+      `config.example.toml`, `README.md`, `QUICKSTART.txt`, `PLAY_GUIDE.md`,
       `DATA_POLICY.md`, `THIRD_PARTY_NOTICES.md`, `RELEASE_CHECKLIST.md`,
       `version.json`, and `SHA256SUMS.txt`.
 - [ ] Confirm the dist folder contains no original game data, save files,

@@ -294,6 +294,7 @@ you select.
 | `opensoulbringer-launcher.exe` | Launcher GUI and headless modes |
 | `config.example.toml` | Example configuration matching schema version 1 |
 | `QUICKSTART.txt` | Short quick-start text |
+| `PLAY_GUIDE.md` | Player controls, screens, saves, attack/talk, and preview limitations |
 | `README.md` | This file |
 | `DATA_POLICY.md` | Data, write, config, log, and license-status policy |
 | `THIRD_PARTY_NOTICES.md` | Dependency versions and license metadata |
@@ -326,6 +327,28 @@ The project license decision is pending. This preview release has no project
 Default config location: `%APPDATA%\OpenSoulbringer\config.toml`.
 Selection order: `--config <PATH>` > `OPENSOULBRINGER_CONFIG` >
 `--portable` (`<exe_dir>\config.toml`) > `%APPDATA%`.
+
+## Playing the preview
+
+Start a playable windowed session from the extracted folder (keep saves in a
+separate folder so the original install stays unchanged):
+
+```powershell
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --save-dir "$env:TEMP\opensoulbringer-save"
+```
+
+Or start `opensoulbringer-launcher.exe`, pick the game root, and launch play.
+The intro cutscene (`data\intro.bik`) needs FFmpeg: set `OPENSOULBRINGER_FFMPEG`
+to `ffmpeg.exe`, place `ffmpeg.exe` beside `opensoulbringer.exe`, or have
+`ffmpeg` on `PATH`. Press any key or click to skip the intro.
+
+Preview controls: `W`/`A`/`S`/`D` or arrow keys walk with a follow camera;
+`F` or left click attacks the nearest target; `E` talks to the nearest
+character; `Space` or left click advances dialogue and clicks select choices;
+`Esc` opens pause; `I` opens inventory; `J` opens journal; `F6` saves, `F5`
+quicksaves and `F9` quickloads when `[save] quicksave = true`. New Game starts
+on `eriv`; use Load Game or `--load save-1` for the shipped save. See
+`PLAY_GUIDE.md` for the full guide and preview limitations.
 
 ## Launcher headless flags
 
@@ -491,6 +514,7 @@ $trackedDocs = [ordered]@{
     'DATA_POLICY.md' = Join-Path $repoRoot 'docs\DATA_POLICY.md'
     'THIRD_PARTY_NOTICES.md' = Join-Path $repoRoot 'docs\THIRD_PARTY_NOTICES.md'
     'RELEASE_CHECKLIST.md' = Join-Path $repoRoot 'docs\RELEASE_CHECKLIST.md'
+    'PLAY_GUIDE.md' = Join-Path $repoRoot 'docs\PLAY_GUIDE.md'
 }
 foreach ($entry in $trackedDocs.GetEnumerator()) {
     if (-not (Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
@@ -564,6 +588,7 @@ $preChecksumFiles = @(
     'config.example.toml',
     'README.md',
     'QUICKSTART.txt',
+    'PLAY_GUIDE.md',
     'DATA_POLICY.md',
     'THIRD_PARTY_NOTICES.md',
     'RELEASE_CHECKLIST.md',
