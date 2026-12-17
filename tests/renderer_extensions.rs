@@ -2,6 +2,9 @@
 //! per-draw blend/depth/alpha-test state, in-place texture update, and
 //! skip-clear frame persistence.
 
+use std::sync::{Arc, Barrier};
+use std::thread;
+
 use opensoulbringer::renderer::{
     AlphaTest, BlendState, Color, CompareFunction, DrawState, Quad, Rect, RenderConfig, Renderer,
     UvRect,
@@ -140,4 +143,34 @@ fn renderer_skip_clear_preserves_previous_target() {
     fresh.skip_clear().unwrap();
     let frame = fresh.end_frame().unwrap();
     assert_eq!(frame.pixel(8, 8), Some([0, 0, 0, 255]));
+}
+
+#[test]
+fn renderers_can_be_created_and_dropped_concurrently() {
+    // Regression coverage for the D3D12 debug-layer concurrency crash: several
+    // renderers each own a separate device, and parallel tests create and drop
+    // them at the same time. The process-global debug layer must stay disabled.
+    let threads = 4;
+    let barrier = Arc::new(Barrier::new(threads));
+    let handles: Vec<_> = (0..threads)
+        .map(|index| {
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                let mut renderer = init(32, 32);
+                renderer.begin_frame().unwrap();
+                renderer.clear(Color::rgb(10, 20, 30)).unwrap();
+                let color = Color::rgb((index * 40) as u8, 60, 90);
+                renderer
+                    .draw_screen_rect(Rect::new(0.0, 0.0, 16.0, 16.0), color)
+                    .unwrap();
+                let frame = renderer.end_frame().unwrap();
+                assert_eq!(frame.pixel(8, 8), Some(color.to_rgba()));
+                assert_eq!(frame.pixel(24, 24), Some([10, 20, 30, 255]));
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("renderer thread");
+    }
 }

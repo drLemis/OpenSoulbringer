@@ -581,6 +581,22 @@ pub(crate) fn backend_order(preference: BackendPreference) -> &'static [BackendK
     }
 }
 
+/// Instance flags for a renderer backend.
+///
+/// The D3D12 debug/validation layer is process-global and corrupts the heap
+/// when multiple devices create or destroy resources concurrently on
+/// different threads (`D3D12SDKLayers.dll`). Debug builds default to enabling
+/// it, which makes parallel test binaries and multi-renderer processes
+/// unstable, so `VALIDATION` is removed for D3D12 while keeping wgpu's other
+/// debug-build checks.
+pub(crate) fn instance_flags_for_backend(kind: BackendKind) -> wgpu::InstanceFlags {
+    let mut flags = wgpu::InstanceFlags::from_build_config();
+    if kind == BackendKind::D3D12 {
+        flags.remove(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION);
+    }
+    flags
+}
+
 pub(crate) fn instance_for_backend(kind: BackendKind) -> wgpu::Instance {
     let backends = match kind {
         BackendKind::D3D12 => wgpu::Backends::DX12,
@@ -588,6 +604,7 @@ pub(crate) fn instance_for_backend(kind: BackendKind) -> wgpu::Instance {
     };
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
+    descriptor.flags = instance_flags_for_backend(kind);
     wgpu::Instance::new(descriptor)
 }
 
@@ -688,5 +705,18 @@ mod tests {
             backend_order(BackendPreference::Vulkan),
             &[BackendKind::Vulkan]
         );
+    }
+
+    #[test]
+    fn d3d12_instance_flags_disable_process_global_debug_layer() {
+        let dx12 = instance_flags_for_backend(BackendKind::D3D12);
+        assert!(!dx12.contains(wgpu::InstanceFlags::VALIDATION));
+        assert!(!dx12.contains(wgpu::InstanceFlags::GPU_BASED_VALIDATION));
+        let baseline = wgpu::InstanceFlags::from_build_config();
+        assert_eq!(
+            dx12.contains(wgpu::InstanceFlags::DEBUG),
+            baseline.contains(wgpu::InstanceFlags::DEBUG)
+        );
+        assert_eq!(instance_flags_for_backend(BackendKind::Vulkan), baseline);
     }
 }
