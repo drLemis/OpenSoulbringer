@@ -45,6 +45,18 @@ install through the launcher or `--data-root`, and use to:
 | Controls guide | `docs/PLAY_GUIDE.md` | Launch, controls, screens, saves, cutscene, and known limitations are documented for a player. |
 | Preview build + smoke | `dist/`, `scripts/build_dist.ps1`, `docs/notes/playable-preview.md` | Clean-commit static-CRT zip built and smoke-tested with real data on a temp save dir; screenshots/evidence recorded; original install hashes unchanged. |
 
+## Implement-first breadth (2026-12-18 direction)
+
+The owner clarified: implement missing playable functionality first, polish/parity
+later. Render parity wave-4 tuning was interrupted and its WIP render changes
+parked (not committed). Current breadth-first focus:
+
+- Inventory screen use/equip actions from the window (not read-only).
+- Data-driven map traversal/teleports/doors/carts with a window refresh hook.
+- Shop/trade transactions (list, buy, sell) with deterministic inventory and
+  gold rules, followed by a minimal shop UI.
+- Keep the preview zip rebuildable from clean commits and smoke-tested.
+
 ## Preserve
 
 - All existing default, original-data, and Python tool tests stay green.
