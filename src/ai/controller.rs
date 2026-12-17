@@ -1,0 +1,366 @@
+//! Controller objects and their plain state.
+//!
+//! The original stores one active controller pointer at `actor+0x130`;
+//! wrappers hold the previous controller at `+0x08` in a 0x10-byte object
+//! (`AI+0x1b4`) and pop/push helpers manipulate `actor+0x130` directly
+//! (`AI+0x1cc`, `AI+0x1d0`, `AI+0x1d8`). This module models that as an
+//! execution-ordered stack: index `0` is active, a regular `push` puts the new
+//! controller at the front, and a pop reveals the next controller.
+
+use super::actor::ActorId;
+use super::geometry::{WorldPoint, WorldRect};
+use super::nav::Path;
+
+/// Short controller label for snapshots, logs, and renderer overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControllerLabel {
+    Idle,
+    Engage,
+    Wander,
+    Follow,
+    Attack,
+    MoveTo,
+    LookAt,
+}
+
+impl ControllerLabel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Engage => "engage",
+            Self::Wander => "wander",
+            Self::Follow => "follow",
+            Self::Attack => "attack",
+            Self::MoveTo => "move_to",
+            Self::LookAt => "look_at",
+        }
+    }
+}
+
+/// Path state shared by movement controllers.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MovementState {
+    /// Most recently computed path.
+    pub path: Option<Path>,
+    /// Goal point for which the path or failure was computed.
+    pub goal: Option<WorldPoint>,
+    /// Index into `path.waypoints` for the next cell-center waypoint.
+    pub next_waypoint: usize,
+    /// True when the last path query failed (unreachable/blocked) for `goal`.
+    pub path_failed: bool,
+}
+
+impl MovementState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clear the path and failure state (for example on arrival or when
+    /// switching to a new destination).
+    pub fn reset(&mut self) {
+        self.path = None;
+        self.goal = None;
+        self.next_waypoint = 0;
+        self.path_failed = false;
+    }
+
+    /// Current path for snapshots/readers.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_ref()
+    }
+}
+
+/// Target of an engage controller.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngageTarget {
+    /// Track a live actor; if it dies/lost, fall back to `last_known`
+    /// (`Engage` command falls back to target position like `EngagePoint`).
+    Actor {
+        actor: ActorId,
+        last_known: WorldPoint,
+    },
+    /// Move to a point (`EngagePoint`).
+    Point(WorldPoint),
+}
+
+impl EngageTarget {
+    /// Current target point.
+    pub fn point(&self) -> WorldPoint {
+        match self {
+            Self::Actor { last_known, .. } => *last_known,
+            Self::Point(point) => *point,
+        }
+    }
+
+    /// Target actor when the engage tracks an actor.
+    pub fn actor(&self) -> Option<ActorId> {
+        match self {
+            Self::Actor { actor, .. } => Some(*actor),
+            Self::Point(_) => None,
+        }
+    }
+}
+
+/// Engage/approach controller (`0xa0` bytes, constructor `0x10020890`).
+///
+/// Approximated high-level behavior: approach the target until within
+/// `radius`, face the target, then complete and return to idle. The original
+/// controller uses path helpers (`FUN_10020a40`, `FUN_1001b1b0`,
+/// `FUN_10062030`) with arrival thresholds `70.0f` and `0.349...`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngageController {
+    pub target: EngageTarget,
+    /// Arrival radius in world units (script argument; `500.0` default).
+    pub radius: f32,
+    /// Face target on arrival (`EngageAndFace`).
+    pub face_on_arrival: bool,
+    pub movement: MovementState,
+}
+
+/// Phase of a wander controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WanderPhase {
+    MovingToTarget,
+    WaitingAtTarget,
+    ReturningHome,
+    WaitingAtHome,
+    Blocked,
+}
+
+/// Wander controller (`0x98` bytes, constructor `0x100210d0`, `AI+0x188` and
+/// rectangle wrapper `AI+0x1b8`).
+///
+/// The exact fields `+0x80..+0x90` are open. This approximation picks
+/// deterministic cell targets inside `bounds` using the engine PRNG, walks to
+/// them, pauses, returns home, and repeats. `attack_on_sight` models the
+/// `WanderButAttackOnSight` / `...IfProvoked` wrappers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WanderController {
+    /// Home point captured at command time (or rectangle center for
+    /// `WanderInRectangle`).
+    pub home: WorldPoint,
+    /// Area bounds for wander targets.
+    pub bounds: WorldRect,
+    /// Restricted wander wrapper flag (`RestrictedWanderButAttack...`).
+    pub restricted: bool,
+    /// Return to `home` after each target (`WanderNotFar` approximation).
+    pub return_home: bool,
+    /// Pause duration after arrival.
+    pub pause_seconds: f32,
+    /// Attack when a target is visible (`WanderButAttackOnSight` family).
+    pub attack_on_sight: bool,
+    /// Only attack when `actor.provoked` is true (`...IfProvoked` family).
+    pub attack_if_provoked_only: bool,
+    pub phase: WanderPhase,
+    /// Number of completed targets.
+    pub cycle: u32,
+    /// Current movement destination.
+    pub destination: Option<WorldPoint>,
+    /// Remaining pause timer while waiting/blocked.
+    pub wait_remaining: f32,
+    pub movement: MovementState,
+}
+
+/// Follow controller (`AI+0x144`, constructor `0x10022fa0`).
+///
+/// Stores the target actor and the 500-unit follow distance passed by the
+/// script helper. Original stores the target name string; this model resolves
+/// the name once to an actor ID and treats a missing/dead target as lost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FollowController {
+    pub target: ActorId,
+    /// Desired stop distance in world units (`500.0` from `AI+0x144`).
+    pub stop_distance: f32,
+    pub movement: MovementState,
+}
+
+/// Attack command variants (`AI+0x124`, `+0x128`, `+0x2d0`, `+0x2d4`,
+/// `+0x2e8`, `+0x358`, `+0x35c`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttackStyle {
+    AttackDemo,
+    AttackDemo2,
+    StaticAttack,
+    MeleeAttack,
+    StaticMeleeAttack,
+    MeleeAttackBlands,
+    StaticMeleeAttackBlands,
+}
+
+impl AttackStyle {
+    /// Lower-case script command name.
+    pub fn script_name(self) -> &'static str {
+        match self {
+            Self::AttackDemo => "attackdemo",
+            Self::AttackDemo2 => "attackdemo2",
+            Self::StaticAttack => "staticattack",
+            Self::MeleeAttack => "meleeattack",
+            Self::StaticMeleeAttack => "staticmeleeattack",
+            Self::MeleeAttackBlands => "meleeattackblands",
+            Self::StaticMeleeAttackBlands => "staticmeleeattackblands",
+        }
+    }
+
+    /// Static variants never move toward their target.
+    pub fn is_static(self) -> bool {
+        matches!(
+            self,
+            Self::StaticAttack | Self::StaticMeleeAttack | Self::StaticMeleeAttackBlands
+        )
+    }
+
+    /// Looping variants repeat after cooldown; single variants finish after
+    /// one attack request. This is an approximation: the attack setup
+    /// allocates cooldown/capture objects with 1200 ms and 2500 ms constants,
+    /// and the exact per-variant loop condition is open.
+    pub fn loops(self) -> bool {
+        !matches!(self, Self::AttackDemo | Self::StaticAttack)
+    }
+}
+
+/// Phase of an attack controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackPhase {
+    Approach,
+    Windup,
+    Recover,
+}
+
+/// Attack controller installed by the seven attack commands.
+///
+/// Approximated behavior: if a target exists, non-static variants approach
+/// until within `attack_range`; wind up; emit an [`super::engine::AttackRequest`];
+/// then either finish (single variants) or enter cooldown and repeat (looping
+/// variants). Static variants wait for a target in range and swing without
+/// moving; a controller with no target swings at its current facing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttackController {
+    pub style: AttackStyle,
+    /// Target actor captured from `actor.target` or the optional attack-command
+    /// target argument.
+    pub target: Option<ActorId>,
+    /// `AttackDemoIfProvoked` gate.
+    pub if_provoked_only: bool,
+    pub phase: AttackPhase,
+    /// Current windup/cooldown timer.
+    pub timer: f32,
+    /// Monotonic swing counter for emitted requests.
+    pub swing_index: u32,
+    pub movement: MovementState,
+}
+
+/// Movement controller for `MoveC` / `MoveCDir` (`AI+0xf4`, `+0xf8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveToController {
+    pub destination: WorldPoint,
+    /// Original third-token mode string (for example `run`, `march`, `back`).
+    pub mode: Option<String>,
+    /// `Some(true)` forces run speed, `Some(false)` forces walk speed,
+    /// `None` uses the actor walk mode.
+    pub force_run: Option<bool>,
+    pub movement: MovementState,
+}
+
+/// Target of a look-at controller.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LookAtTarget {
+    Actor(ActorId),
+    Point(WorldPoint),
+}
+
+/// Look-at controller for `LookAt`, `LookAtFollow`, `LookAtTurn`, and
+/// `LookAtTurnFollow` (`0x615A4C` helpers; internals open).
+///
+/// Non-follow variants set facing once and complete; follow variants keep
+/// facing the moving target while active.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookAtController {
+    pub target: LookAtTarget,
+    /// Re-read the target actor position every tick.
+    pub follow: bool,
+    /// Turn body/facing (`...Turn` variants); this model always updates the
+    /// actor facing because head-look state does not exist separately.
+    pub turn: bool,
+}
+
+/// Controller kind, one variant per script-installed behavior.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControllerKind {
+    /// Implicit idle marker; never stays on the stack (an explicit Idle
+    /// controller completes on the next tick).
+    Idle,
+    Engage(EngageController),
+    Wander(WanderController),
+    Follow(FollowController),
+    Attack(AttackController),
+    MoveTo(MoveToController),
+    LookAt(LookAtController),
+}
+
+impl ControllerKind {
+    /// Short label.
+    pub fn label(&self) -> ControllerLabel {
+        match self {
+            Self::Idle => ControllerLabel::Idle,
+            Self::Engage(_) => ControllerLabel::Engage,
+            Self::Wander(_) => ControllerLabel::Wander,
+            Self::Follow(_) => ControllerLabel::Follow,
+            Self::Attack(_) => ControllerLabel::Attack,
+            Self::MoveTo(_) => ControllerLabel::MoveTo,
+            Self::LookAt(_) => ControllerLabel::LookAt,
+        }
+    }
+}
+
+/// Stackable controller instance with audit fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Controller {
+    pub kind: ControllerKind,
+    /// Engine frame index when the controller was installed.
+    pub created_frame: u64,
+    /// Time elapsed while active on the stack, in seconds.
+    pub elapsed: f32,
+}
+
+impl Controller {
+    pub fn new(kind: ControllerKind) -> Self {
+        Self {
+            kind,
+            created_frame: 0,
+            elapsed: 0.0,
+        }
+    }
+
+    pub fn idle() -> Self {
+        Self::new(ControllerKind::Idle)
+    }
+
+    pub fn engage(target: EngageTarget, radius: f32, face_on_arrival: bool) -> Self {
+        Self::new(ControllerKind::Engage(EngageController {
+            target,
+            radius,
+            face_on_arrival,
+            movement: MovementState::new(),
+        }))
+    }
+
+    pub fn follow(target: ActorId, stop_distance: f32) -> Self {
+        Self::new(ControllerKind::Follow(FollowController {
+            target,
+            stop_distance,
+            movement: MovementState::new(),
+        }))
+    }
+
+    pub fn attack(style: AttackStyle, target: Option<ActorId>) -> Self {
+        Self::new(ControllerKind::Attack(AttackController {
+            style,
+            target,
+            if_provoked_only: false,
+            phase: AttackPhase::Approach,
+            timer: 0.0,
+            swing_index: 0,
+            movement: MovementState::new(),
+        }))
+    }
+}
