@@ -299,6 +299,7 @@ fn draw_gauge_fill(
         (147.0 * fraction) / 256.0,
         (v1 + 1.0) / 256.0,
     );
+    // Source strip has 148 texels across uv 0..=147.
     draw_textured_pixel_quad(renderer, texture, dest, uv, DrawState::FLAT)
 }
 
@@ -342,28 +343,30 @@ pub fn draw_hud(
         )?;
     }
 
-    // Gauge fills.
-    let health_base = Rect::new(162.67, 432.33, 122.5, 15.56);
-    let mana_base = Rect::new(162.67, 456.78, 122.5, 15.55);
-    let enemy_base = Rect::new(355.17, 456.78, 122.16, 15.55);
-    draw_gauge_fill(renderer, assets, health_base, 0.0, 13.0, state.health)?;
-    draw_gauge_fill(renderer, assets, mana_base, 17.0, 30.0, state.mana)?;
+    // Gauge fills: 15 source rows (0..=14 red, 17..=31 blue) scaled into
+    // the measured 14/13-row reference interiors.
+    let health_base = Rect::new(162.67, 432.0, 122.5, 14.0);
+    let mana_base = Rect::new(162.67, 456.8, 122.5, 13.5);
+    let enemy_base = Rect::new(355.17, 456.8, 122.16, 13.5);
+    draw_gauge_fill(renderer, assets, health_base, 0.0, 14.0, state.health)?;
+    draw_gauge_fill(renderer, assets, mana_base, 17.0, 31.0, state.mana)?;
     if let Some(enemy) = state.enemy_health {
-        draw_gauge_fill(renderer, assets, enemy_base, 0.0, 13.0, enemy)?;
+        draw_gauge_fill(renderer, assets, enemy_base, 0.0, 14.0, enemy)?;
     }
 
-    // Slot labels.
+    // Slot labels: preserve the font-page palette colors with a white tint.
     if state.labels {
-        let cut_rect = Rect::from_min_max(540.0, 100.0, 633.3, 116.4);
-        let cut_low_rect = Rect::from_min_max(540.0, 116.9, 633.3, 133.3);
-        let combo_rect = Rect::from_min_max(540.0, 188.9, 633.3, 208.9);
+        // Measured reference baselines are 3/3/5 px below the ui.rs rows.
+        let cut_rect = Rect::from_min_max(540.0, 103.0, 633.3, 116.4);
+        let cut_low_rect = Rect::from_min_max(540.0, 119.9, 633.3, 133.3);
+        let combo_rect = Rect::from_min_max(540.0, 193.9, 633.3, 208.9);
         draw_label(
             renderer,
             assets,
             FontRole::Interface,
             "CUT",
             cut_rect,
-            Color::rgb(255, 219, 123),
+            Color::WHITE,
         )?;
         draw_label(
             renderer,
@@ -371,7 +374,7 @@ pub fn draw_hud(
             FontRole::InterfaceSelected,
             "CUT LOW",
             cut_low_rect,
-            Color::rgb(16, 121, 173),
+            Color::WHITE,
         )?;
         draw_label(
             renderer,
@@ -379,7 +382,7 @@ pub fn draw_hud(
             FontRole::Interface,
             "COMBO",
             combo_rect,
-            Color::rgb(255, 219, 123),
+            Color::WHITE,
         )?;
     }
 

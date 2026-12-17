@@ -583,8 +583,9 @@ pub fn build_objects_with_models(
         }
         batches.push(ObjectBatch {
             page,
-            // Bucket 2 keeps the default LINEAR filter in the original.
-            filter: FilterMode::Linear,
+            // Reference `.ob` crops match nearest sampling more closely than
+            // the nominal bucket-2 linear state; exposed for calibration.
+            filter: FilterMode::Nearest,
             vertices,
         });
     }

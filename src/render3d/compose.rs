@@ -48,7 +48,7 @@ impl Default for SnowOptions {
             enabled: true,
             seed: 0,
             tick: 100,
-            count: 140,
+            count: 110,
         }
     }
 }
@@ -85,8 +85,9 @@ pub fn snow_particles(
         let r = next();
         let x = (r % width.max(1) as u64) as u32;
         let y = ((r >> 20) % height.max(1) as u64) as u32;
-        let size = 1 + ((r >> 40) % 3) as u32;
-        let brightness = 190 + ((r >> 48) % 66) as u8;
+        // Most specks are single pixels; roughly one in eight is 2x2.
+        let size = if ((r >> 40) & 7) == 0 { 2 } else { 1 };
+        let brightness = 150 + ((r >> 48) % 90) as u8;
         out.push(SnowParticle {
             x,
             y,
@@ -235,7 +236,7 @@ pub fn render_full_frame(
                 particle.brightness,
                 particle.brightness,
                 particle.brightness,
-                210,
+                225,
             );
             renderer.draw_screen_rect(
                 crate::renderer::Rect::new(

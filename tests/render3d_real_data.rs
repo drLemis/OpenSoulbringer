@@ -299,7 +299,7 @@ fn eriv_full_frames_with_objects_character_snow_and_hud() {
     assert!(capture_stats.objects.pages.contains(&14));
     assert!(capture_stats.objects.pages.contains(&15));
     assert_eq!(capture_stats.sprites_drawn, 12);
-    assert_eq!(capture_stats.snow_particles, 140);
+    assert_eq!(capture_stats.snow_particles, 110);
     assert!(capture_stats.hud_drawn);
     assert!(capture_stats.rgb565_output);
     // Determinism of the composed frame.
