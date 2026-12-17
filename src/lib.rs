@@ -4,6 +4,7 @@
 //! Later phases fill the domain modules described in `docs/ARCHITECTURE.md`.
 
 pub mod ai;
+pub mod audio;
 pub mod combat;
 pub mod data;
 pub mod dialogue;
