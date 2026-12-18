@@ -103,8 +103,9 @@ page-18 mapping instead.
 The attack uses a 1200 ms attack window and a 2500 ms cooldown. Player and AI
 melee attacks use the same 70-unit hit reach, 120-degree swing cone, and
 line-of-sight check. A target outside reach, outside the cone, or behind a
-blocker takes no damage, and the miss starts no attack cooldown. The status
-line shows hit, damage, cooldown, and miss reasons.
+blocker takes no damage, and the miss starts no attack cooldown. A timed HUD
+message above the bottom bar shows damage, cooldown, interaction, save, and
+gamma results.
 
 The interact control (`E`) selects the nearest interactable target within 1200
 world units and acts on it. Targets include living characters, loose items,
@@ -142,6 +143,13 @@ Object, container, player inventory, and door changes survive save and load.
 Inventory and gold also survive map travel. Removed NWOBJ world objects are
 recorded in the engine `s_live.json` sidecar so the original three save files
 stay unchanged when no interaction occurred.
+
+Script `Message` and `MessageId` text uses the same HUD message area. Each
+message lasts for its script duration. A message with no duration stays until
+another message replaces it or the map resets. The enemy bar shows the current
+combat target or the nearest engaged enemy. The compass shows the player
+heading. The top-right weapon box shows the held item or the equipped weapon.
+The diagnostic status line remains for menu errors and warnings.
 
 ## 4. Menus and screens
 
@@ -271,6 +279,17 @@ and captured frames do not apply gamma.
   `rtr.dat` cart positions, and riding input update that state; full cart and
   door sprite presentation is P8.1.3 work. The screen fade overlay is P8.2.2
   work; the session publishes the transition fade state.
+- The HUD enemy bar uses the explicit combat target, the recent player damage
+  target, or the nearest engaged enemy. The exact original enemy-bar selection
+  rule remains open research.
+- The compass needle follows the player facing. The original stuck-compass
+  flag and needle rule remain open research.
+- The weapon box uses procedural silhouettes for the equipped or held item
+  family. It does not draw the original bucket-4 UI 3D model yet.
+- The HUD draws up to four active script messages with the newest at the
+  bottom. `MessageId` text resolves through the English UI localization files.
+- A diagnostic status line remains for menu errors, warnings, and rare
+  windowed errors. Gameplay feedback uses the HUD message path.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
   the fixed placeholder character composition for replay and capture parity.
 - Audio uses the configured device when available. Without a device, the
