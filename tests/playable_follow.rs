@@ -6,19 +6,20 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use common::Fixture;
+use opensoulbringer::animation::AnimationClipKind;
 use opensoulbringer::app::cli::PlayArgs;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
 use opensoulbringer::app::terrain::{
-    CameraPreference, CameraSource, CharacterProfileIndex, TerrainView, follow_camera,
-    follow_camera_for_position, follow_position_for_session, project_world_position,
+    CameraPreference, CameraSource, CharacterProfileIndex, FOLLOW_CHARACTER_ELEVATION, TerrainView,
+    follow_camera, follow_camera_for_position, follow_position_for_session, project_world_position,
     resolve_profile_for_character, select_camera,
 };
 use opensoulbringer::combat::{AttackPhase, CombatEvent};
 use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::{
-    CharacterPages, CharacterProfile, Projection, ScreenMapping, default_camera,
-    quantize_rgb565_buffer,
+    CharacterAnimationPose, CharacterPages, CharacterProfile, CharacterSkeleton, Projection,
+    ScreenMapping, compose_character_sprites_animated, default_camera, quantize_rgb565_buffer,
 };
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::session::{
@@ -384,6 +385,326 @@ fn follow_scene_uses_character_profile_sprite_when_present() {
     assert!(session.move_player(0, 96));
     let moved = render_scene(&mut renderer, &mut view, &session);
     assert_ne!(frame, moved);
+    view.release(&mut renderer);
+}
+
+fn write_humanoid_character_profile(fixture: &Fixture) {
+    let ty7 = "renders=1\r\nflags=0000\r\nrotation=0.000000\r\nelevation=1.963495\r\ntpage=36\r\nu,v=10,10,60,10,60,70,10,70\r\noriginalu,originalv=0,0,50,0,50,60,0,60\r\nratio=3.000000\r\n";
+    for part in [
+        "HEAD", "BODY", "ULEG", "LLEG", "FOOT", "RULEG", "RLLEG", "RFOOT", "UARM", "LARM", "RUARM",
+        "RLARM",
+    ] {
+        fixture.write_text(&format!("levels/demo/DP1/Brigand1/{part}.ty7"), ty7);
+    }
+}
+
+fn spawn_profiled_character(
+    session: &mut GameSession,
+    name: &str,
+    profile: &str,
+    x: u16,
+    y: u16,
+    hp: i16,
+) -> CharacterId {
+    let mut spawn = CharacterSpawn::new(name, profile);
+    spawn.position = WorldPosition::new(x, y, 0);
+    spawn.facing = 0.0;
+    spawn.hp = hp;
+    spawn.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(spawn)
+        .expect("spawn profiled character")
+}
+
+fn pose_state_for_character(
+    session: &GameSession,
+    profile: &CharacterProfile,
+    name: &str,
+    camera: opensoulbringer::render3d::Camera,
+    size: (u32, u32),
+) -> (
+    AnimationClipKind,
+    u32,
+    CharacterSkeleton,
+    Vec<opensoulbringer::render3d::SpriteQuad>,
+) {
+    let snapshot = session
+        .character_animation(name)
+        .unwrap_or_else(|| panic!("missing animation snapshot for {name}"));
+    let character = session
+        .entities()
+        .find_character_by_name(name)
+        .unwrap_or_else(|| panic!("missing character {name}"))
+        .clone();
+    let pose = CharacterAnimationPose::from_snapshot(
+        &snapshot,
+        character.facing,
+        FOLLOW_CHARACTER_ELEVATION,
+    );
+    let skeleton = CharacterSkeleton::for_animation_pose(&pose);
+    let position = [
+        f32::from(character.position.x),
+        f32::from(character.position.y),
+        character.position.z as f32,
+    ];
+    let quads = compose_character_sprites_animated(profile, &pose, position, camera, size);
+    (snapshot.kind, snapshot.frame_index, skeleton, quads)
+}
+
+#[test]
+fn session_animation_poses_change_across_ticks_for_all_clips() {
+    let fixture = terrain_fixture();
+    write_humanoid_character_profile(&fixture);
+    let mut session = session_with_demo(&fixture.root);
+    spawn_profiled_character(&mut session, "VICTIM", "Brigand1", 220, 282, 100);
+    let profile = CharacterProfile::load(&fixture.path("levels/demo/DP1/Brigand1"))
+        .expect("load synthetic humanoid profile");
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+    let camera = view.camera();
+    let size = view.size();
+
+    // Idle: default 4 frames at 250 ms; 3 session ticks enter frame 1.
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Idle);
+    for _ in 0..3 {
+        session.tick();
+    }
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Idle);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "idle breathing changes skeleton");
+    assert_ne!(quads1, quads0, "idle breathing changes rendered quads");
+
+    // Walk: movement selects walk and the next tick advances its frame.
+    assert!(session.move_player(0, 96));
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Walk);
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Walk);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "walk stride changes skeleton");
+    assert_ne!(quads1, quads0, "walk stride changes rendered quads");
+
+    // Run: distinct clip with a wider stride than walk.
+    session
+        .execute_action("SetWalkType", &["P", "run"])
+        .expect("SetWalkType run");
+    assert!(session.move_player(0, 96));
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Run);
+    let mut walk_probe = CharacterAnimationPose::idle(0.0, FOLLOW_CHARACTER_ELEVATION);
+    walk_probe.clip_kind = AnimationClipKind::Walk;
+    walk_probe.frame_count = 6;
+    walk_probe.frame_index = frame0.min(5);
+    assert_ne!(
+        skeleton0,
+        CharacterSkeleton::for_animation_pose(&walk_probe),
+        "run pose differs from walk pose"
+    );
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Run);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "run stride changes skeleton");
+    assert_ne!(quads1, quads0, "run stride changes rendered quads");
+
+    // Attack: keyframed attack arms change on the next tick.
+    session
+        .execute_action("AttackDemo2", &["P", "VICTIM"])
+        .expect("AttackDemo2");
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Attack);
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Attack);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "attack swing changes skeleton");
+    assert_ne!(quads1, quads0, "attack swing changes rendered quads");
+    let mut terminal_attack = CharacterAnimationPose::idle(0.0, FOLLOW_CHARACTER_ELEVATION);
+    terminal_attack.clip_kind = AnimationClipKind::Attack;
+    terminal_attack.frame_count = 4;
+    terminal_attack.frame_index = 3;
+    assert_eq!(
+        CharacterSkeleton::for_animation_pose(&terminal_attack),
+        CharacterSkeleton::rest(),
+        "attack returns to rest on its final frame"
+    );
+    assert_ne!(skeleton1, CharacterSkeleton::rest());
+
+    // Hurt: the 2-frame one-shot keeps a visible recoil on each tick.
+    session
+        .execute_action("NormalDamage", &["VICTIM", "5"])
+        .expect("non-lethal damage");
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "VICTIM", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Hurt);
+    assert_ne!(skeleton0, CharacterSkeleton::rest());
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "VICTIM", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Hurt);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "hurt recoil changes skeleton");
+    assert_ne!(quads1, quads0, "hurt recoil changes rendered quads");
+    assert_ne!(skeleton1, CharacterSkeleton::rest());
+
+    // Death: 5-frame collapse at 150 ms; two ticks enter frame 1.
+    session
+        .execute_action("NormalDamage", &["VICTIM", "200"])
+        .expect("lethal damage");
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "VICTIM", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Death);
+    session.tick();
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "VICTIM", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Death);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "death collapse changes skeleton");
+    assert_ne!(quads1, quads0, "death collapse changes rendered quads");
+    assert!(skeleton1.head_top[2] < skeleton0.head_top[2]);
+
+    // Capture: scripted capture clip frames blend the named gesture.
+    session
+        .execute_action("TDCapture", &["P", "cM_RING_BELL2", "pRING_BELL", "400"])
+        .expect("TDCapture");
+    let (kind0, frame0, skeleton0, quads0) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind0, AnimationClipKind::Capture);
+    session.tick();
+    let (kind1, frame1, skeleton1, quads1) =
+        pose_state_for_character(&session, &profile, "P", camera, size);
+    assert_eq!(kind1, AnimationClipKind::Capture);
+    assert_ne!(frame1, frame0);
+    assert_ne!(skeleton1, skeleton0, "capture frames blend gesture");
+    assert_ne!(quads1, quads0, "capture frames change rendered quads");
+
+    view.release(&mut renderer);
+}
+
+#[test]
+fn follow_scene_character_idle_attack_capture_hurt_death_frames_change_on_screen() {
+    let fixture = terrain_fixture();
+    write_humanoid_character_profile(&fixture);
+    let mut session = session_with_demo(&fixture.root);
+    spawn_profiled_character(&mut session, "VICTIM", "Brigand1", 220, 282, 100);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+
+    // Idle animation changes rendered pixels across ticks with no input.
+    let idle_before = render_scene(&mut renderer, &mut view, &session);
+    for _ in 0..3 {
+        session.tick();
+    }
+    let idle_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(idle_before, idle_after, "idle animation draws new frame");
+
+    // Attack animation changes rendered pixels on the following tick.
+    session
+        .execute_action("AttackDemo2", &["P", "VICTIM"])
+        .expect("AttackDemo2");
+    let attack_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    let attack_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(
+        attack_before, attack_after,
+        "attack animation draws new frame"
+    );
+
+    // Scripted capture animation changes rendered pixels during cutscene hold.
+    session
+        .execute_action("TDCapture", &["P", "cM_RING_BELL2", "pRING_BELL", "400"])
+        .expect("TDCapture");
+    let capture_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    let capture_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(
+        capture_before, capture_after,
+        "cutscene capture draws new frame"
+    );
+
+    // Hurt and death frames are both visibly drawn for a profiled character.
+    session
+        .execute_action("NormalDamage", &["VICTIM", "5"])
+        .expect("hurt");
+    let hurt_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    let hurt_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(hurt_before, hurt_after, "hurt animation draws new frame");
+
+    session
+        .execute_action("NormalDamage", &["VICTIM", "200"])
+        .expect("death");
+    let death_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    session.tick();
+    let death_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(death_before, death_after, "death animation draws new frame");
+
+    view.release(&mut renderer);
+}
+
+#[test]
+fn follow_scene_character_walk_and_run_frames_change_on_screen() {
+    let fixture = terrain_fixture();
+    write_humanoid_character_profile(&fixture);
+    let mut session = session_with_demo(&fixture.root);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+
+    assert!(session.move_player(0, 96));
+    assert_eq!(
+        session.character_animation("P").expect("walk").kind,
+        AnimationClipKind::Walk
+    );
+    let walk_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    let walk_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(walk_before, walk_after, "walk animation draws new frame");
+
+    session
+        .execute_action("SetWalkType", &["P", "run"])
+        .expect("SetWalkType run");
+    assert!(session.move_player(0, 96));
+    assert_eq!(
+        session.character_animation("P").expect("run").kind,
+        AnimationClipKind::Run
+    );
+    let run_before = render_scene(&mut renderer, &mut view, &session);
+    session.tick();
+    let run_after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(run_before, run_after, "run animation draws new frame");
+
     view.release(&mut renderer);
 }
 
@@ -950,8 +1271,8 @@ fn real_data_eriv_character_profiles_resolve_and_render() {
         "real profiles must render without fallback warnings: {warnings}"
     );
 
-    // Killing each positioned character changes the frame, proving its sprite
-    // is drawn (and dead characters are omitted).
+    // Killing each positioned character changes the frame because its alive
+    // pose is replaced by the collapsed death pose.
     let mut previous = frame;
     for name in ["ALLIS", "ER_BRIG_2", "ER_SPIDER_2"] {
         if let Some(id) = session
@@ -994,4 +1315,61 @@ fn follow_projection_helpers_match_projection_center() {
     assert!((helper[0] - direct.sx).abs() < 1e-4);
     assert!((helper[1] - direct.sy).abs() < 1e-4);
     assert!(project_world_position(camera, (640, 480), [182.0, 5000.0, 5000.0]).is_none());
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn real_data_eriv_hammer_profile_animates_all_clips() {
+    let root = std::env::var_os("SOULBRINGER_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("set SOULBRINGER_GAME_DIR to the original game root");
+    let profile = CharacterProfile::load(&root.join("levels/eriv/ER1/Hammer"))
+        .expect("load real Hammer profile");
+    assert_eq!(profile.parts.len(), 12);
+    let camera = opensoulbringer::render3d::Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let base = CharacterAnimationPose::idle(0.0, FOLLOW_CHARACTER_ELEVATION);
+    let cases = [
+        (AnimationClipKind::Idle, 4u32, None),
+        (AnimationClipKind::Walk, 6, None),
+        (AnimationClipKind::Run, 6, None),
+        (AnimationClipKind::Attack, 4, None),
+        (AnimationClipKind::Hurt, 2, None),
+        (AnimationClipKind::Death, 5, None),
+        (AnimationClipKind::Capture, 4, Some("cM_RING_BELL2")),
+    ];
+    for (kind, frame_count, pose_name) in cases {
+        let mut first = base.clone();
+        first.clip_kind = kind;
+        first.frame_count = frame_count;
+        first.frame_index = 0;
+        first.pose = pose_name.map(str::to_owned);
+        let mut middle = first.clone();
+        middle.frame_index = (frame_count / 2).max(1);
+        let first_skeleton = CharacterSkeleton::for_animation_pose(&first);
+        let middle_skeleton = CharacterSkeleton::for_animation_pose(&middle);
+        let first_quads = compose_character_sprites_animated(
+            &profile,
+            &first,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480),
+        );
+        let middle_quads = compose_character_sprites_animated(
+            &profile,
+            &middle,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480),
+        );
+        assert_eq!(first_quads.len(), 12, "{kind:?} first frame quads");
+        assert_eq!(middle_quads.len(), 12, "{kind:?} middle frame quads");
+        assert_ne!(
+            first_skeleton, middle_skeleton,
+            "{kind:?} must change the real Hammer skeleton across frames"
+        );
+        assert_ne!(
+            first_quads, middle_quads,
+            "{kind:?} must change rendered real Hammer quads across frames"
+        );
+    }
 }
