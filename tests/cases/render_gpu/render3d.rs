@@ -10,7 +10,7 @@ use opensoulbringer::render3d::camera::{
     save_camera_from_file, save_camera_from_slot,
 };
 use opensoulbringer::render3d::compose::{
-    FullFrameOptions, SnowOptions, render_full_frame, snow_particles,
+    FullFrameOptions, SnowOptions, draw_snow_overlay, render_full_frame, snow_particles,
 };
 use opensoulbringer::render3d::hud::{
     CURSOR_DEST, CURSOR_SOURCE_PIXELS, HudState, SLOT_DOT_COLOR, SLOT_DOT_POSITIONS,
@@ -37,6 +37,7 @@ use opensoulbringer::render3d::terrain::{
 };
 use opensoulbringer::renderer::{
     AlphaTest, BlendState, Color, CompareFunction, DrawState, Quad, Rect, RenderConfig, Renderer,
+    UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH,
 };
 use opensoulbringer::save::MainSave;
 use opensoulbringer::world::WorldMap;
@@ -1512,6 +1513,115 @@ fn hud_helpers_and_deterministic_snow_are_stable() {
     assert_eq!(first.len(), 50);
     assert!(first.iter().all(|p| p.x < 536 && p.y < 420));
     assert_ne!(first, snow_particles(536, 420, 1, 100, 50));
+}
+
+#[test]
+fn snow_overlay_covers_full_output_proportionally_at_multiple_sizes() {
+    let snow = SnowOptions {
+        enabled: true,
+        seed: 0,
+        tick: 100,
+        count: 110,
+    };
+    let particles = snow_particles(UI_CANVAS_WIDTH, UI_CANVAS_HEIGHT, 0, 100, 110);
+    let canvas_bounds = particles
+        .iter()
+        .fold(None::<(f32, f32, f32, f32)>, |bounds, particle| {
+            let left = particle.x as f32;
+            let top = particle.y as f32;
+            let right = left + particle.size as f32;
+            let bottom = top + particle.size as f32;
+            Some(match bounds {
+                None => (left, top, right, bottom),
+                Some((x0, y0, x1, y1)) => {
+                    (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom))
+                }
+            })
+        });
+    let (x0, y0, x1, y1) = canvas_bounds.expect("canvas snow bounds");
+    let canvas_rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
+
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
+        renderer.resize(width, height).expect("resize renderer");
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::BLACK).expect("clear frame");
+        let drawn = draw_snow_overlay(&mut renderer, &snow).expect("draw snow overlay");
+        assert_eq!(drawn, 110);
+        let frame = renderer.end_frame().expect("end frame");
+
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
+        for y in 0..frame.height() {
+            for x in 0..frame.width() {
+                let pixel = frame.pixel(x, y).expect("pixel");
+                if pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 {
+                    continue;
+                }
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((bx0, by0, bx1, by1)) => {
+                        (bx0.min(x), by0.min(y), bx1.max(x), by1.max(y))
+                    }
+                });
+            }
+        }
+        let (ax0, ay0, ax1, ay1) = bounds.expect("snow pixels");
+        let actual = Rect::new(
+            ax0 as f32,
+            ay0 as f32,
+            (ax1 + 1 - ax0) as f32,
+            (ay1 + 1 - ay0) as f32,
+        );
+        let expected = renderer.ui_to_output_rect(canvas_rect);
+        let tolerance = 3.0;
+        assert!(
+            (actual.x - expected.x).abs() <= tolerance
+                && (actual.y - expected.y).abs() <= tolerance
+                && (actual.right() - expected.right()).abs() <= tolerance
+                && (actual.bottom() - expected.bottom()).abs() <= tolerance,
+            "snow at {width}x{height}: expected {expected:?}, got {actual:?}"
+        );
+        // Snow must cover most of the full output rather than a capped
+        // top-left region, and must extend past a fixed 536x420 box.
+        assert!(
+            expected.right() > width as f32 * 0.9 && expected.bottom() > height as f32 * 0.9,
+            "snow at {width}x{height} must cover the full output: bounds {actual:?}"
+        );
+        if (width, height) != (640, 480) {
+            assert!(
+                expected.right() > 536.0 && expected.bottom() > 420.0,
+                "snow at {width}x{height} must extend past the old 536x420 pixel box"
+            );
+        }
+    }
+
+    // Repeated draws at one size are byte-identical and disabling draws nothing.
+    renderer.resize(1024, 600).expect("resize renderer");
+    let render_snow = |renderer: &mut Renderer, options: &SnowOptions| {
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::BLACK).expect("clear frame");
+        draw_snow_overlay(renderer, options).expect("draw snow overlay");
+        renderer
+            .end_frame()
+            .expect("end frame")
+            .pixels()
+            .to_vec()
+    };
+    let frame_a = render_snow(&mut renderer, &snow);
+    let frame_b = render_snow(&mut renderer, &snow);
+    assert_eq!(frame_a, frame_b);
+    let disabled = SnowOptions {
+        enabled: false,
+        ..snow
+    };
+    renderer.begin_frame().expect("begin frame");
+    renderer.clear(Color::BLACK).expect("clear frame");
+    assert_eq!(
+        draw_snow_overlay(&mut renderer, &disabled).expect("draw disabled snow"),
+        0
+    );
+    let disabled_frame = renderer.end_frame().expect("end frame");
+    assert!(disabled_frame.pixels().chunks_exact(4).all(|p| p[0] == 0));
 }
 
 #[test]

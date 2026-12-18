@@ -33,7 +33,7 @@ use crate::render3d::{
     TerrainRenderOptions, TerrainRenderStats, TextureCache, WATER_DRAW_STATE, WATER_PAGE,
     build_objects_with_models, build_objects_with_placements, build_terrain, build_water_mesh,
     capture_camera, compose_character_sprites_animated, default_camera, draw_hud,
-    draw_object_mesh, load_models, snow_particles,
+    draw_object_mesh, draw_snow_overlay, load_models,
 };
 use crate::renderer::{
     Color, Rect, Renderer, TriangleBatch, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
@@ -1546,37 +1546,13 @@ impl TerrainView {
                 .map_err(|error| format!("character sprite draw failed: {error}"))?;
         }
 
-        // Deterministic snow overlay gated by session weather cues.
+        // Deterministic snow overlay gated by session weather cues and indoor
+        // state. The shared helper draws on the 640x480 canvas so particles
+        // cover the full output proportionally at any renderer size.
         let snow = snow_options_for_session(session);
         if snow.enabled && snow.count > 0 {
-            let particles = snow_particles(
-                self.size.0.min(536).max(1),
-                self.size.1.min(420).max(1),
-                snow.seed,
-                snow.tick,
-                snow.count,
-            );
-            for particle in particles {
-                // Must match the snow alpha in render3d::render_full_frame so
-                // the app scene and full-frame composer stay pixel-identical.
-                let color = Color::rgba(
-                    particle.brightness,
-                    particle.brightness,
-                    particle.brightness,
-                    225,
-                );
-                renderer
-                    .draw_screen_rect(
-                        Rect::new(
-                            particle.x as f32,
-                            particle.y as f32,
-                            particle.size as f32,
-                            particle.size as f32,
-                        ),
-                        color,
-                    )
-                    .map_err(|error| format!("snow draw failed: {error}"))?;
-            }
+            draw_snow_overlay(renderer, &snow)
+                .map_err(|error| format!("snow draw failed: {error}"))?;
         }
         draw_rain_overlay(renderer, session, self.size, session.tick_count())?;
 

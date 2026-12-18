@@ -26,8 +26,8 @@ pub use camera::{
     default_camera, save_camera_from_file, save_camera_from_slot,
 };
 pub use compose::{
-    CharacterPose, FullFrameOptions, FullFrameStats, SnowOptions, SnowParticle, render_full_frame,
-    snow_particles,
+    CharacterPose, FullFrameOptions, FullFrameStats, SNOW_PARTICLE_ALPHA, SnowOptions,
+    SnowParticle, draw_snow_overlay, render_full_frame, snow_particles,
 };
 pub use hud::{
     COMPASS_DEST, COMPASS_SOURCE_PIXELS, CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES,

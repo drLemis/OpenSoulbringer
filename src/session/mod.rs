@@ -436,6 +436,65 @@ impl GameSession {
         self.world.as_ref()
     }
 
+    /// True when the active level's entry script explicitly clears weather.
+    ///
+    /// Every original interior level script calls
+    /// `SetWeather 0 0 0 0 0 0 0 0` in `TempSetup` (or `SETUP`). This keeps
+    /// weather off even when runtime weather state is absent, such as after
+    /// loading an original save that has no live-state sidecar.
+    pub fn active_level_clears_weather(&self) -> bool {
+        let Some(level) = self.active_level() else {
+            return false;
+        };
+        let Some(script) = self.find_script_by_stem(&level) else {
+            return false;
+        };
+        script.script.blocks.iter().any(|block| {
+            let entry_block = matches!(block.kind, BlockKind::Setup)
+                || matches!(
+                    &block.kind,
+                    BlockKind::Vig { name, .. } if name.eq_ignore_ascii_case("tempsetup")
+                );
+            entry_block && statements_clear_weather(&block.body)
+        })
+    }
+
+    /// True when the player's current world position is inside an original
+    /// indoor trigger area from `areas.dat`.
+    ///
+    /// Original outdoor levels with same-map building interiors mark them with
+    /// the interior ambient zone names `int` or `intwind`; `jake` also marks
+    /// the house interior as `justinside`. Explicit `ext`/`outside` zones win
+    /// if a boundary rectangle overlaps both.
+    pub fn player_in_indoor_area(&self) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return false;
+        };
+        let x = i32::from(player.position.x);
+        let y = i32::from(player.position.y);
+        let mut indoor = false;
+        let mut outdoor = false;
+        for area in world.areas_at(x, y) {
+            let name = area.name.trim().to_ascii_lowercase();
+            match name.as_str() {
+                "int" | "intwind" | "justinside" => indoor = true,
+                "ext" | "outside" => outdoor = true,
+                _ => {}
+            }
+        }
+        indoor && !outdoor
+    }
+
+    /// True when weather should be suppressed for the current player location:
+    /// the active level clears weather in its entry script or the player is in
+    /// an original indoor area.
+    pub fn player_is_indoors(&self) -> bool {
+        self.active_level_clears_weather() || self.player_in_indoor_area()
+    }
+
     /// Stable snapshot of the active map, or [`SessionError::NoMapLoaded`].
     pub fn map_snapshot(&self) -> Result<WorldSnapshot, SessionError> {
         self.world
@@ -2957,6 +3016,41 @@ impl fmt::Display for GameSnapshot {
             self.combat.actors.len()
         )
     }
+}
+
+/// True when a script statement list contains an 8-argument all-zero
+/// `SetWeather` command. Original interior level scripts call this in
+/// `SETUP`/`TempSetup` to clear weather on entry.
+fn statements_clear_weather(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::Command(command) => {
+            command.name.eq_ignore_ascii_case("setweather")
+                && command.args.len() == 8
+                && command
+                    .args
+                    .iter()
+                    .all(|argument| matches!(argument, crate::script::parser::Argument::Int(0)))
+        }
+        Statement::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            statements_clear_weather(then_branch)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(statements_clear_weather)
+        }
+        Statement::While { body, .. } => statements_clear_weather(body),
+        Statement::Switch { cases, default, .. } => {
+            cases
+                .iter()
+                .any(|case| statements_clear_weather(&case.body))
+                || default
+                    .as_ref()
+                    .is_some_and(|default| statements_clear_weather(&default.body))
+        }
+    })
 }
 
 #[allow(dead_code)]

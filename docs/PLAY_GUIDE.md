@@ -464,7 +464,9 @@ polling without script errors.
   the fixed placeholder character composition for replay and capture parity.
 - Weather cues gate snow and rain. `CueSnow 0 0` turns snow off, and
   `CueSnow` with a nonzero value turns it on. Maps with no weather state keep
-  the legacy snow default.
+  the legacy snow default unless the level script clears weather on entry or
+  the player is in an original indoor `areas.dat` zone. Snow particles scale to
+  the full output at any resolution.
 - Door, cart, fire, FX, dove, ambient, and light-radius visuals are basic
   markers unless the level supplies a matching object model. Door opening
   interpolates `closed_ratio`, and closed doors block player movement within

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::common::{
-    Fixture, follow_view, render_scene, session_with_demo, terrain_fixture,
+    Fixture, area_record, follow_view, render_scene, session_with_demo, terrain_fixture,
     write_synthetic_terrain_assets,
 };
 use opensoulbringer::app::presentation::{
@@ -17,7 +17,7 @@ use opensoulbringer::render3d::{default_camera, quantize_rgb565_buffer};
 use opensoulbringer::renderer::{
     Color, Rect, RenderConfig, Renderer, RgbaFrame, output_to_ui_point,
 };
-use opensoulbringer::session::{GameSession, SessionConfig};
+use opensoulbringer::session::{GameSession, ScriptToggles, SessionConfig};
 
 const CRATE_OB: &str = "\
 SJLOBFILEV1.0\r\n\
@@ -129,6 +129,92 @@ fn cue_snow_off_and_on_changes_snow_visibility() {
     assert!(snow.enabled);
     assert_eq!(snow.tick, session.tick_count());
     view.release(&mut renderer);
+}
+
+#[test]
+fn indoor_areas_suppress_snow_and_outdoor_areas_keep_it() {
+    let fixture = terrain_fixture();
+    // Player start center is (182, 282) in the synthetic demo map.
+    let areas = area_record("int", &[(0, 0, 640, 640)]);
+    fixture.write("levels/demo/areas.dat", &areas);
+
+    let mut session = session_with_demo(&fixture.root);
+    assert!(session.player_in_indoor_area());
+    assert!(session.player_is_indoors());
+    let indoor = weather_visual_state(&session);
+    assert!(indoor.indoors);
+    assert!(!indoor.snow_enabled);
+    assert_eq!(indoor.snow_count, 0);
+    let indoor_snow = snow_options_for_session(&session);
+    assert!(!indoor_snow.enabled);
+    assert_eq!(indoor_snow.count, 0);
+
+    // Move the player outside the indoor `int` rectangle.
+    {
+        let player = session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player");
+        player.position = WorldPosition::new(1000, 1000, 0);
+    }
+    assert!(!session.player_in_indoor_area());
+    assert!(!session.player_is_indoors());
+    let outdoor = weather_visual_state(&session);
+    assert!(!outdoor.indoors);
+    assert!(outdoor.snow_enabled);
+    assert_eq!(outdoor.snow_count, 110);
+    let outdoor_snow = snow_options_for_session(&session);
+    assert!(outdoor_snow.enabled);
+    assert_eq!(outdoor_snow.tick, session.tick_count());
+}
+
+#[test]
+fn indoor_area_names_from_original_data_suppress_snow() {
+    for area_name in ["int", "intwind", "justinside"] {
+        let fixture = terrain_fixture();
+        let areas = area_record(area_name, &[(0, 0, 640, 640)]);
+        fixture.write("levels/demo/areas.dat", &areas);
+        let session = session_with_demo(&fixture.root);
+        let weather = weather_visual_state(&session);
+        assert!(
+            weather.indoors && !weather.snow_enabled,
+            "area {area_name} must suppress snow indoors"
+        );
+        assert!(!snow_options_for_session(&session).enabled);
+    }
+}
+
+#[test]
+fn level_script_weather_clear_suppresses_legacy_snow_without_runtime_state() {
+    let fixture = terrain_fixture();
+    fixture.write_text(
+        "data/script/demo.s",
+        "VIG TempSetup FALSE\n\tSetWeather 0 0 0 0 0 0 0 0\nEND\n",
+    );
+    // Load and parse the level script, but skip setup/hook execution so the
+    // runtime weather state stays empty (same as an original save without a
+    // live-state sidecar).
+    let toggles = ScriptToggles {
+        enabled: true,
+        run_global_setup: false,
+        run_level_setup: false,
+        poll_vigs: false,
+        ..ScriptToggles::default()
+    };
+    let mut session =
+        GameSession::new(SessionConfig::new(&fixture.root).with_script_toggles(toggles))
+            .expect("session");
+    session.load_map("demo").expect("load demo map");
+    assert!(session.presentation().weather.set_weather.is_none());
+    assert!(session.presentation().weather.snow.is_none());
+    assert!(session.active_level_clears_weather());
+    assert!(session.player_is_indoors());
+    let weather = weather_visual_state(&session);
+    assert!(weather.indoors);
+    assert!(!weather.explicit);
+    assert!(!weather.snow_enabled);
+    assert_eq!(weather.snow_count, 0);
+    assert!(!snow_options_for_session(&session).enabled);
 }
 
 #[test]
