@@ -27,6 +27,7 @@ pub mod common;
 pub mod input;
 pub mod inventory_view;
 pub mod parity;
+pub mod play_model;
 pub mod replay;
 pub mod replay_input;
 pub mod screens;

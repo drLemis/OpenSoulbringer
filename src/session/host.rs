@@ -1554,7 +1554,8 @@ impl GameSession {
                         move_count: 0,
                         position: None,
                     });
-                let (mut x, mut y) = entry.position.unwrap_or((0, 0));
+                let (old_x, old_y) = entry.position.unwrap_or((0, 0));
+                let (mut x, mut y) = (old_x, old_y);
                 let step = crate::world::WORLD_CELL_SIZE as i32;
                 match direction.as_str() {
                     "n" => y = y.saturating_sub(step),
@@ -1563,9 +1564,14 @@ impl GameSession {
                     "w" => x = x.saturating_sub(step),
                     _ => {}
                 }
-                entry.position = Some((x.max(0), y.max(0)));
+                let (new_x, new_y) = (x.max(0), y.max(0));
+                entry.position = Some((new_x, new_y));
                 entry.last_direction = direction;
                 entry.move_count = entry.move_count.saturating_add(1);
+                let moved = new_x != old_x || new_y != old_y;
+                if moved && self.riding_cart == Some(id) {
+                    self.sync_riding_cart_player(id);
+                }
                 continue_outcome(ActionOutcome::Continue)
             }
             "capture" => {
