@@ -783,3 +783,55 @@ fn ai_scripted_sequences_are_deterministic_in_snapshots() {
     );
     assert_eq!(first.rng_state, second.rng_state);
 }
+
+#[test]
+fn movecdir_sets_arrival_facing_while_movec_does_not() {
+    let mut engine = new_engine();
+    let actor = spawn(&mut engine, "A", 1, 1, 1);
+    let world = positions().with_angle("pDIR", center(6, 1), 1.25);
+
+    assert_eq!(
+        engine
+            .handle_script_command("MoveCDir", &["A", "pDIR"], &world)
+            .unwrap(),
+        CommandOutcome::Applied
+    );
+    match &engine
+        .actor(actor)
+        .unwrap()
+        .active_controller()
+        .unwrap()
+        .kind
+    {
+        ControllerKind::MoveTo(move_to) => assert_eq!(move_to.face_angle, Some(1.25)),
+        other => panic!("expected move_to, got {other:?}"),
+    }
+    let mut ticks = 0;
+    while !engine.actor(actor).unwrap().is_idle() && ticks < 100 {
+        engine.tick(0.05);
+        ticks += 1;
+    }
+    let arrived = engine.actor(actor).unwrap();
+    assert!(arrived.is_idle(), "MoveCDir must arrive");
+    assert_eq!(arrived.position, center(6, 1));
+    assert!(normalize_angle(arrived.facing - 1.25).abs() < 1e-4);
+
+    // MoveC shares the approach movement but leaves facing at the movement
+    // direction instead of applying the spos record angle.
+    assert_eq!(
+        engine
+            .handle_script_command("MoveC", &["A", "pDIR"], &world)
+            .unwrap(),
+        CommandOutcome::Applied
+    );
+    match &engine
+        .actor(actor)
+        .unwrap()
+        .active_controller()
+        .unwrap()
+        .kind
+    {
+        ControllerKind::MoveTo(move_to) => assert_eq!(move_to.face_angle, None),
+        other => panic!("expected move_to, got {other:?}"),
+    }
+}

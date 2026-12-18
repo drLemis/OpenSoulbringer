@@ -311,6 +311,11 @@ pub struct AttackController {
 }
 
 /// Movement controller for `MoveC` / `MoveCDir` (`AI+0xf4`, `+0xf8`).
+///
+/// Both commands install the original Engage-style approach controller and
+/// share path/direct-segment movement. `MoveCDir` additionally stores the named
+/// point's record angle and turns the actor to that angle on arrival
+/// (`AI+0xf8` writes controller `+0x68/+0x6c`; `MoveC` `AI+0xf4` does not).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoveToController {
     pub destination: WorldPoint,
@@ -319,6 +324,8 @@ pub struct MoveToController {
     /// `Some(true)` forces run speed, `Some(false)` forces walk speed,
     /// `None` uses the actor walk mode.
     pub force_run: Option<bool>,
+    /// Arrival facing angle in radians (`MoveCDir` only).
+    pub face_angle: Option<f32>,
     pub movement: MovementState,
 }
 

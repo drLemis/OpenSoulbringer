@@ -1180,3 +1180,101 @@ fn invalid_presentation_arguments_remain_explicit_errors() {
     let atoms = TimerAtoms::for_tick(600);
     assert!(atoms.onemin);
 }
+
+#[test]
+fn scripted_move_crosses_shape_nine_pier_cell_and_blocked_move_releases_uucomplete() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "608,608,1.25,64,64\r\npPIER\r\nNULL\r\n",
+            "352,352,0.0,64,64\r\npBLOCKED\r\nNULL\r\n",
+        ),
+    );
+    let mut session = make_session(&fixture, 41);
+    session.load_map("demo").expect("load demo");
+    // ALLIS starts at the center of cell (2,3); pPIER centers cell (2,2),
+    // which has hcoll=1 plus a shape-9 `.spt` record (the original pier ramp).
+    spawn_character(&mut session, "ALLIS", 640, 896);
+    assert!(!session.map().unwrap().walkable_at(640, 640));
+    assert!(session.map().unwrap().walkable_for_actor_at(640, 640));
+    session
+        .load_script_source(
+            "pier_probe.s",
+            concat!(
+                "VIG PierProbe FALSE\n",
+                " MoveCDir ALLIS pPIER\n",
+                " UUComplete ALLIS\n",
+                " Add gg_pier_done\n",
+                "END\n",
+                "VIG BlockedProbe FALSE\n",
+                " MoveC ALLIS pBLOCKED\n",
+                " UUComplete ALLIS\n",
+                " Add gg_blocked_done\n",
+                "END\n",
+            ),
+        )
+        .expect("load probe script");
+
+    session.run_vig_now("PierProbe").expect("run pier probe");
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Character {
+            char_id: "ALLIS".to_owned(),
+            timeout_ticks: None,
+        })
+    );
+    for _ in 0..8 {
+        session.tick();
+        if session.flag("gg_pier_done").is_some() {
+            break;
+        }
+    }
+    assert!(session.flag("gg_pier_done").is_some());
+    assert!(session.game_snapshot().scripts.pending_job.is_none());
+    let arrived = session
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .clone();
+    let dx = i32::from(arrived.position.x) - 640;
+    let dy = i32::from(arrived.position.y) - 640;
+    assert!(
+        dx * dx + dy * dy <= 71 * 71,
+        "MoveCDir across the shape-9 cell must reach pPIER, got {:?}",
+        (arrived.position.x, arrived.position.y)
+    );
+    assert!(
+        opensoulbringer::ai::normalize_angle(arrived.facing - 1.25).abs() < 1e-3,
+        "MoveCDir must apply the named point angle, got {}",
+        arrived.facing
+    );
+    let before_blocked = (arrived.position.x, arrived.position.y);
+
+    session
+        .run_vig_now("BlockedProbe")
+        .expect("run blocked probe");
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    for _ in 0..8 {
+        session.tick();
+        if session.flag("gg_blocked_done").is_some() {
+            break;
+        }
+    }
+    assert!(
+        session.flag("gg_blocked_done").is_some(),
+        "a blocked scripted move must complete UUComplete"
+    );
+    assert!(session.game_snapshot().scripts.pending_job.is_none());
+    assert_eq!(session.game_snapshot().scripts.pending_wait, None);
+    let after_blocked = session
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    assert_eq!((after_blocked.x, after_blocked.y), before_blocked);
+    assert_eq!(session.script_errors(), &[]);
+}

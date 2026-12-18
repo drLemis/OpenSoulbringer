@@ -223,6 +223,13 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
             }
         }
 
+        if args.camera == CameraPreference::Follow && ui_state.in_game {
+            // Resolve the follow/script camera every tick like the windowed
+            // loop. Resolving only on capture ticks leaves `CameraArbiter`'s
+            // pan start pose and cut state stale between frames.
+            view.sync_camera(&mut renderer, &session);
+        }
+
         if checkpoint_set.contains(&tick) {
             if let Some(dir) = checkpoint_dir_ref {
                 write_checkpoint(
@@ -238,9 +245,6 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         }
         if capture_ticks.contains(&tick) {
             if let Some(dir) = frames_dir_ref {
-                if args.camera == CameraPreference::Follow && ui_state.in_game {
-                    view.sync_camera(&mut renderer, &session);
-                }
                 let frame = if ui_state.in_game {
                     render_replay_frame(
                         &mut renderer,
