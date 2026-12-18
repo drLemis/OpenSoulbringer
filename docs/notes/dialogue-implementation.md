@@ -331,6 +331,80 @@ Commands and results:
   `tests/dialogue*.rs`. `cargo fmt --check` reported diffs only in unrelated
   concurrent files under `src/save/`.
 
+## P8.8.3 Update — Multi-Part Subtitle and Voice Segments (Issue #113)
+
+Status: implemented in `src/dialogue/`, `src/audio/engine.rs`, `src/app/common.rs`,
+`src/session/mod.rs`, and the dialogue/audio/app test suites. Headless play and
+replay remain deterministic and silent; windowed play now requests every voice
+part of a long split-subtitle line in order.
+
+### Source and original-data evidence
+
+- The original text object constructor (`0x4559d0`) initializes the chunk field
+  `+0x7c` to `0xc8` (200 characters).
+- `0x5e1104` localizes the full line into `text+4`, sets `text+0x74 = 0`, and
+  calls `0x621af4` to extract the first displayed subtitle chunk into `text+0`.
+  `0x621af4` takes up to a 200-character window; if the window passes the end
+  of the text it takes the remainder, and if fewer than 10 characters would
+  remain it snaps to the end. It splits after the last `.` in the window, else
+  the last `,`, `?`, or `!`, else the last space, else the window edge.
+- `0x454e34` advances a line: it calls `0x621af4` for the next chunk, increments
+  the part letter (`a`, `b`, `c`, ...), and calls `0x54b1b8` with
+  `<line-id><letter>` to play the next voice file. When no text remains it
+  stops the voice and clears the speaking flag.
+- `0x4513c4` (with helper `0x451464`) arms the part timer from the resolved WAV
+  file duration rather than from text character counts.
+- Shipped `/data/wavs/vo/english/` contains 1,265 files: 1,264
+  `<6-char-line-id><letter>.wav` files and one `test.wav`. The 1,264 voice
+  files form 1,055 line groups: 875 single-part and 180 multi-part lines
+  (152 two-part, 27 three-part, and 1 four-part; 389 part files total).
+- All 1,055 voice line IDs resolve in `Stage1`; for every group the splitter
+  produces the same number of chunks as shipped voice files, and the chunks
+  concatenate back to the full dictionary text. All 1,000 distinct script
+  `Say`/`QuickSay`/`UnimportantSay` line IDs have a part `a` voice file; 171
+  script line IDs are multi-part.
+- `english_wavs_stage1.uni` transcript parts concatenate exactly to the full
+  Stage1 text for 173 of the 180 multi-part lines; the other 7 have small game
+  text edits with the same part count and split boundaries.
+- Affected Eriv examples: `ah004b` splits into three parts (83 + 191 + 70
+  characters) matching `ah004ba.wav`/`ah004bb.wav`/`ah004bc.wav`; `ah004d`
+  splits into two parts (198 + 47) matching `ah004da.wav`/`ah004db.wav`;
+  single-file `Hx0001` remains one 86-character part.
+
+### Implementation
+
+- `src/dialogue/voice.rs`: added `VOICE_SUBTITLE_CHUNK_CHARS = 200`,
+  `split_subtitle_parts(&str) -> Vec<String>` implementing the original
+  chunker, and `VoicePartMap::explicit(&str) -> Option<u8>`.
+- `src/dialogue/dialogue.rs`: `start_line` uses `split_subtitle_parts` by
+  default; explicit `VoicePartMap` entries keep the injectable even-split
+  behavior. `CurrentLine` stores all part chunks, `LineView` exposes
+  `part_text` and monotonic `sequence`, and `DialogueView.current_text` is the
+  current chunk shown by the subtitle overlay. `tick` advances chunks and voice
+  letters together using each chunk's character count. Added
+  `set_active_part_duration_ms` for windowed WAV-backed timing and
+  `DIALOGUE_TICK_MS = 100`.
+- `src/audio/engine.rs`: added `AudioEngine::voice_part_duration_ms` to probe
+  and cache resolved voice WAV durations. `with_backend` now forwards an
+  explicit `config.voice_language` to the backend at construction.
+- `src/app/common.rs`: `AudioRuntime::route_dialogue` probes the part WAV
+  duration, mirrors it into the session dialogue part timer, and passes it to
+  the session audio voice. Its part identity key now includes the line
+  `sequence`, so repeating the same line restarts voice audio. Missing WAVs
+  fall back to the deterministic text timing and later parts still start.
+- `src/session/mod.rs`: `skip_cutscene` stops the active session voice with
+  `StopCommand` and drains the stop event.
+- Tests: `tests/cases/core_data/dialogue.rs` covers splitter rules, part
+  progression, subtitle chunks, duration overrides, and sequence resets.
+  `tests/cases/media_runtime/app_audio_cutscene.rs` covers three-part playback
+  with WAV durations, subtitle chunk synchronization, skip during part `b`
+  (no later part starts), a missing middle part still playing part `c`, and
+  `skip_cutscene` stopping dialogue voice immediately.
+  Ignored real-data tests cover all 1,055 shipped voice groups, affected
+  `ah004b`/`ah004d`/`Hx0001` lines, headless GameSession part progression, and
+  a Null-backend `AudioRuntime` run playing all three `ah004b` parts with real
+  WAV durations and stopping on skip.
+
 ## Remaining Work for Session Integration
 
 1. Create `Dialogue` in `GameSession` with the Stage 1 dictionary and the

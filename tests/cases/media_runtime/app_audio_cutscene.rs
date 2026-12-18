@@ -15,6 +15,7 @@ use opensoulbringer::audio::{
 use opensoulbringer::config::CliOverrides;
 use opensoulbringer::data::DataResult;
 use opensoulbringer::data::bink::{BinkAudioTrack, BinkMetadata, VideoFrame, VideoSource};
+use opensoulbringer::dialogue::{TextDictionary, split_subtitle_parts};
 use opensoulbringer::renderer::Rect;
 
 fn resolve_ctx(fixture: &Fixture) -> AppContext {
@@ -427,8 +428,18 @@ fn audio_runtime_forwards_session_sfx_music_and_voice_to_backend() {
     session.tick();
     audio.sync_session_events(&session);
     let snapshot = audio.engine.snapshot();
-    assert!(snapshot.attached.iter().any(|entry| entry.name == "attach.wav"));
-    assert!(snapshot.sfx_slots.iter().any(|slot| slot.name == "attach.wav"));
+    assert!(
+        snapshot
+            .attached
+            .iter()
+            .any(|entry| entry.name == "attach.wav")
+    );
+    assert!(
+        snapshot
+            .sfx_slots
+            .iter()
+            .any(|slot| slot.name == "attach.wav")
+    );
     assert!(snapshot.samples_off);
     assert!(snapshot.next_area_sfx_random);
     assert!((snapshot.volumes.master - 0.5).abs() < 1.0e-6);
@@ -447,13 +458,20 @@ fn audio_runtime_forwards_session_sfx_music_and_voice_to_backend() {
     audio.sync_session_events(&session);
     let music = audio.engine.snapshot().music.expect("fading runtime music");
     assert!(music.fading_out);
-    assert_eq!(music.pending.as_ref().map(|pending| pending.name.as_str()), Some("theme2.wav"));
+    assert_eq!(
+        music.pending.as_ref().map(|pending| pending.name.as_str()),
+        Some("theme2.wav")
+    );
     for _ in 0..6 {
         audio.advance_tick(&mut session);
         session.tick();
         audio.sync_session_events(&session);
     }
-    let music = audio.engine.snapshot().music.expect("transitioned runtime music");
+    let music = audio
+        .engine
+        .snapshot()
+        .music
+        .expect("transitioned runtime music");
     assert_eq!(music.name, "theme2.wav");
     assert!(music.looped);
     let events = audio.engine.backend().null_events();
@@ -464,7 +482,10 @@ fn audio_runtime_forwards_session_sfx_music_and_voice_to_backend() {
     );
 
     // Dialogue skip stops the forwarded voice line immediately.
-    session.dialogue_mut().say("as0001", None).expect("start dialogue");
+    session
+        .dialogue_mut()
+        .say("as0001", None)
+        .expect("start dialogue");
     audio.advance_tick(&mut session);
     session.tick();
     audio.sync_session_events(&session);
@@ -691,3 +712,266 @@ fn headless_play_ignores_flags_and_real_audio_env() {
     let _ = fs::remove_dir_all(&save_root);
 }
 
+fn synthetic_long_line_parts() -> (String, Vec<String>) {
+    let first = format!("{}.", "A".repeat(99));
+    let second = format!("{}.", "B".repeat(119));
+    let third = format!("{}.", "C".repeat(119));
+    let full = format!("{first}{second}{third}");
+    assert_eq!(
+        split_subtitle_parts(&full),
+        vec![first.clone(), second.clone(), third.clone()]
+    );
+    (full, vec![first, second, third])
+}
+
+fn run_app_tick(audio: &mut AudioRuntime, session: &mut opensoulbringer::session::GameSession) {
+    audio.advance_tick(session);
+    session.tick();
+    audio.sync_session_events(session);
+}
+
+fn long_voice_fixture(durations: &[(char, u64)]) -> (Fixture, AppContext) {
+    let fixture = Fixture::new();
+    fixture.write_text("data/flags.dat", "SFX=1\nMUSIC=1\n");
+    fixture.write_text("data/lang.dat", "english e\n");
+    for (part, duration_ms) in durations {
+        let wav = build_wav(1_000, 1, &vec![0i16; *duration_ms as usize]);
+        fixture.write(&format!("data/wavs/vo/english/ah004b{part}.wav"), &wav);
+    }
+    let ctx = resolve_ctx(&fixture);
+    (fixture, ctx)
+}
+
+#[test]
+fn audio_runtime_plays_all_split_voice_parts_synced_to_subtitle_chunks() {
+    let (full, parts) = synthetic_long_line_parts();
+    let (_fixture, ctx) = long_voice_fixture(&[('a', 350), ('b', 650), ('c', 120)]);
+    let mut session = ctx.create_session(5).expect("session");
+    configure_session_audio(&mut session, &ctx.resolved, &ctx.data_dir);
+    session
+        .dialogue_mut()
+        .set_dictionary(TextDictionary::from_entries([("ah004b", full.as_str())]));
+    let mut audio = AudioRuntime::new_with_env(&ctx.game_root, &ctx.resolved, 5, Some("null"));
+
+    session
+        .dialogue_mut()
+        .say("ah004b", None)
+        .expect("start long line");
+    let view = session.dialogue_view();
+    let line = view.current_line.expect("line");
+    assert_eq!(line.part_count, 3);
+    assert_eq!(line.part_text, parts[0]);
+
+    let mut shown_parts = Vec::new();
+    let mut active_parts = Vec::new();
+    let mut ticks = 0;
+    while session.dialogue().is_speaking() && ticks < 40 {
+        run_app_tick(&mut audio, &mut session);
+        ticks += 1;
+        let view = session.dialogue_view();
+        if let Some(line) = view.current_line.as_ref()
+            && shown_parts.last() != Some(&line.part_text)
+        {
+            shown_parts.push(line.part_text.clone());
+        }
+        active_parts.push(
+            audio
+                .engine
+                .snapshot()
+                .voice
+                .as_ref()
+                .map(|voice| (voice.part, voice.duration_ms)),
+        );
+    }
+    assert!(!session.dialogue().is_speaking(), "line should finish");
+    assert_eq!(ticks, 13);
+    assert_eq!(shown_parts, parts);
+    assert!(active_parts.contains(&Some(('a', 350))));
+    assert!(active_parts.contains(&Some(('b', 650))));
+    assert!(active_parts.contains(&Some(('c', 120))));
+
+    let starts: Vec<(char, u64, String)> = audio
+        .engine
+        .backend()
+        .null_events()
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::VoiceStart(request) => {
+                Some((request.part, request.duration_ms, request.file_name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        vec![
+            ('a', 350, "ah004ba.wav".to_owned()),
+            ('b', 650, "ah004bb.wav".to_owned()),
+            ('c', 120, "ah004bc.wav".to_owned()),
+        ]
+    );
+    assert!(audio.engine.snapshot().voice.is_none());
+    assert!(session.audio().snapshot().voice.is_none());
+    audio.shutdown();
+}
+
+#[test]
+fn audio_runtime_skip_stops_current_part_and_never_starts_later_parts() {
+    let (full, _parts) = synthetic_long_line_parts();
+    let (_fixture, ctx) = long_voice_fixture(&[('a', 350), ('b', 650), ('c', 120)]);
+    let mut session = ctx.create_session(6).expect("session");
+    configure_session_audio(&mut session, &ctx.resolved, &ctx.data_dir);
+    session
+        .dialogue_mut()
+        .set_dictionary(TextDictionary::from_entries([("ah004b", full.as_str())]));
+    let mut audio = AudioRuntime::new_with_env(&ctx.game_root, &ctx.resolved, 6, Some("null"));
+    session
+        .dialogue_mut()
+        .say("ah004b", None)
+        .expect("start long line");
+
+    let mut skipped = false;
+    for _ in 0..20 {
+        run_app_tick(&mut audio, &mut session);
+        if audio
+            .engine
+            .snapshot()
+            .voice
+            .as_ref()
+            .is_some_and(|voice| voice.part == 'b')
+        {
+            assert!(session.skip_speech());
+            let event_index = audio.engine.backend().null_events().len();
+            run_app_tick(&mut audio, &mut session);
+            assert!(audio.engine.snapshot().voice.is_none());
+            assert!(
+                audio.engine.backend().null_events()[event_index..]
+                    .iter()
+                    .any(|event| matches!(
+                        event,
+                        BackendEvent::VoiceStop {
+                            reason: VoiceStopReason::StopCommand,
+                            ..
+                        }
+                    ))
+            );
+            skipped = true;
+            break;
+        }
+    }
+    assert!(skipped, "expected to reach part b before skipping");
+
+    for _ in 0..10 {
+        run_app_tick(&mut audio, &mut session);
+        assert!(audio.engine.snapshot().voice.is_none());
+        assert!(!session.dialogue().is_speaking());
+    }
+    let starts_after_skip: Vec<char> = audio
+        .engine
+        .backend()
+        .null_events()
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::VoiceStart(request) => Some(request.part),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts_after_skip, vec!['a', 'b']);
+    assert!(session.audio().snapshot().voice.is_none());
+    audio.shutdown();
+}
+
+#[test]
+fn audio_runtime_missing_middle_voice_part_still_plays_later_parts() {
+    let (full, parts) = synthetic_long_line_parts();
+    let (_fixture, ctx) = long_voice_fixture(&[('a', 350), ('c', 120)]);
+    let mut session = ctx.create_session(7).expect("session");
+    configure_session_audio(&mut session, &ctx.resolved, &ctx.data_dir);
+    session
+        .dialogue_mut()
+        .set_dictionary(TextDictionary::from_entries([("ah004b", full.as_str())]));
+    let mut audio = AudioRuntime::new_with_env(&ctx.game_root, &ctx.resolved, 7, Some("null"));
+    session
+        .dialogue_mut()
+        .say("ah004b", None)
+        .expect("start long line");
+
+    let mut shown_parts = Vec::new();
+    let mut ticks = 0;
+    while session.dialogue().is_speaking() && ticks < 150 {
+        run_app_tick(&mut audio, &mut session);
+        ticks += 1;
+        if let Some(line) = session.dialogue_view().current_line.as_ref()
+            && shown_parts.last() != Some(&line.part_text)
+        {
+            shown_parts.push(line.part_text.clone());
+        }
+    }
+    assert!(!session.dialogue().is_speaking(), "line should finish");
+    assert_eq!(shown_parts, parts);
+    let starts: Vec<(char, u64)> = audio
+        .engine
+        .backend()
+        .null_events()
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::VoiceStart(request) => Some((request.part, request.duration_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, vec![('a', 350), ('c', 120)]);
+    assert!(session.audio_events().iter().any(|event| matches!(
+        &event.kind,
+        opensoulbringer::audio::AudioEventKind::VoiceStarted {
+            line_id,
+            part: 'b',
+            has_audio: false,
+            ..
+        } if line_id == "ah004b"
+    )));
+    audio.shutdown();
+}
+
+#[test]
+fn audio_runtime_skip_cutscene_stops_dialogue_voice_immediately() {
+    let (_fixture, ctx) = long_voice_fixture(&[('a', 350)]);
+    let mut session = ctx.create_session(8).expect("session");
+    configure_session_audio(&mut session, &ctx.resolved, &ctx.data_dir);
+    session
+        .dialogue_mut()
+        .set_dictionary(TextDictionary::from_entries([("ah004b", "Short line.")]));
+    let mut audio = AudioRuntime::new_with_env(&ctx.game_root, &ctx.resolved, 8, Some("null"));
+    session
+        .dialogue_mut()
+        .say("ah004b", None)
+        .expect("start line");
+    run_app_tick(&mut audio, &mut session);
+    assert_eq!(
+        audio
+            .engine
+            .snapshot()
+            .voice
+            .as_ref()
+            .map(|voice| voice.part),
+        Some('a')
+    );
+    session.dialogue_mut().set_widescreen(true);
+    assert!(session.skip_cutscene());
+    let event_index = audio.engine.backend().null_events().len();
+    run_app_tick(&mut audio, &mut session);
+    assert!(audio.engine.snapshot().voice.is_none());
+    assert!(session.audio().snapshot().voice.is_none());
+    assert!(!session.dialogue().is_speaking());
+    assert!(
+        audio.engine.backend().null_events()[event_index..]
+            .iter()
+            .any(|event| matches!(
+                event,
+                BackendEvent::VoiceStop {
+                    reason: VoiceStopReason::StopCommand,
+                    ..
+                }
+            ))
+    );
+    audio.shutdown();
+}

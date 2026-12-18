@@ -6,10 +6,10 @@ use crate::common::utf16le_bom;
 use opensoulbringer::data::lang::parse_uni;
 use opensoulbringer::dialogue::{
     CHOICE_CAPACITY, ChoiceLayout, CommandOutcome, DEFAULT_CHOICE_PORTRAIT, DEFAULT_PORTRAIT_SLOT,
-    DIALOGUE_COMMANDS, Dialogue, DialogueError, MESSAGE_QUEUE_CAPACITY, PORTRAIT_CACHE_FIRST_SLOT,
-    Profile, ProfileRegistry, TextDictionary, TimingModel, VoicePartMap, chars_for_part,
-    handles_command, is_valid_key, load_stage1_dictionary, part_letter, voice_file_name,
-    voice_file_path,
+    DIALOGUE_COMMANDS, DIALOGUE_TICK_MS, Dialogue, DialogueError, MESSAGE_QUEUE_CAPACITY,
+    PORTRAIT_CACHE_FIRST_SLOT, Profile, ProfileRegistry, TextDictionary, TimingModel,
+    VOICE_SUBTITLE_CHUNK_CHARS, VoicePartMap, chars_for_part, handles_command, is_valid_key,
+    load_stage1_dictionary, part_letter, split_subtitle_parts, voice_file_name, voice_file_path,
 };
 use opensoulbringer::script::commands;
 
@@ -253,6 +253,130 @@ fn dialogue_multi_part_voices_advance_a_b_c_suffixes() {
     assert_eq!(part_letter(0), Some('a'));
     assert_eq!(part_letter(25), Some('z'));
     assert_eq!(part_letter(26), None);
+}
+
+#[test]
+fn dialogue_subtitle_splitter_matches_original_chunk_rules() {
+    assert_eq!(VOICE_SUBTITLE_CHUNK_CHARS, 200);
+    assert_eq!(split_subtitle_parts(""), vec![String::new()]);
+    assert_eq!(
+        split_subtitle_parts("Short line."),
+        vec!["Short line.".to_owned()]
+    );
+
+    // Period wins inside the 200-character window; later periods past the
+    // window stay in the next part. All three chunks concatenate unchanged.
+    let first = format!("{}.", "A".repeat(99));
+    let second = format!("{}.", "B".repeat(119));
+    let third = format!("{}.", "C".repeat(119));
+    let text = format!("{first}{second}{third}");
+    assert_eq!(split_subtitle_parts(&text), vec![first, second, third]);
+
+    // No period: last comma/question/exclamation in the window wins.
+    let first = format!("{}?", "a".repeat(20));
+    let tail = format!("{}{}", "b".repeat(119), format!("{}!", "c".repeat(70)));
+    let text = format!("{first}{tail}");
+    assert_eq!(
+        split_subtitle_parts(&text),
+        vec![first.clone(), tail.clone()]
+    );
+
+    // No sentence punctuation: last space in the window wins (inclusive).
+    let text = format!("{}{}{}", "a".repeat(150), " ", "b".repeat(99));
+    let parts = split_subtitle_parts(&text);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].chars().count(), 151);
+    assert_eq!(parts.concat(), text);
+
+    // No break character: hard cut at the 200-character window edge.
+    let text = "x".repeat(210);
+    let parts = split_subtitle_parts(&text);
+    assert_eq!(parts, vec!["x".repeat(201), "x".repeat(9)]);
+
+    // A tail shorter than 10 characters stays in the current part.
+    let text = "y".repeat(208);
+    assert_eq!(split_subtitle_parts(&text), vec![text]);
+}
+
+#[test]
+fn dialogue_subtitle_chunks_advance_parts_and_sync_voice_duration() {
+    let first = format!("{}.", "A".repeat(99));
+    let second = format!("{}.", "B".repeat(119));
+    let third = format!("{}.", "C".repeat(119));
+    let full = format!("{first}{second}{third}");
+    let dictionary = TextDictionary::from_entries([("as0007", full.as_str())]);
+    let mut dialogue = Dialogue::with_dictionary(dictionary);
+
+    assert_eq!(dialogue.say("as0007", None), Ok(CommandOutcome::WaitSpeech));
+    let view = dialogue.view();
+    let line = view.current_line.expect("line");
+    assert_eq!(line.part_count, 3);
+    assert_eq!(line.part_index, 0);
+    assert_eq!(line.voice_part, 'a');
+    assert_eq!(line.voice_file, "as0007a.wav");
+    assert_eq!(line.part_text, first);
+    assert_eq!(view.current_text.as_deref(), Some(first.as_str()));
+    assert_eq!(line.text, full);
+    assert_eq!(line.part_duration_ticks, 100);
+    assert_eq!(line.sequence, 1);
+
+    dialogue.advance_ticks(99);
+    assert_eq!(dialogue.view().current_line.expect("line").part_index, 0);
+    dialogue.advance_ticks(1);
+    let line = dialogue.view().current_line.expect("part b");
+    assert_eq!(line.part_index, 1);
+    assert_eq!(line.voice_part, 'b');
+    assert_eq!(line.voice_file, "as0007b.wav");
+    assert_eq!(line.part_text, second);
+    assert_eq!(
+        dialogue.view().current_text.as_deref(),
+        Some(second.as_str())
+    );
+    assert_eq!(line.part_duration_ticks, 120);
+
+    // Windowed play overrides the active part duration from the WAV length.
+    assert!(dialogue.set_active_part_duration_ms(250));
+    assert_eq!(
+        dialogue
+            .view()
+            .current_line
+            .expect("part b")
+            .part_duration_ticks,
+        250u64.div_ceil(DIALOGUE_TICK_MS)
+    );
+    dialogue.advance_ticks(2);
+    assert_eq!(dialogue.view().current_line.expect("part b").part_index, 1);
+    dialogue.advance_ticks(1);
+    let line = dialogue.view().current_line.expect("part c");
+    assert_eq!(line.part_index, 2);
+    assert_eq!(line.voice_part, 'c');
+    assert_eq!(line.voice_file, "as0007c.wav");
+    assert_eq!(line.part_text, third);
+    assert_eq!(line.part_duration_ticks, 120);
+
+    dialogue.advance_ticks(119);
+    assert!(dialogue.is_speaking());
+    dialogue.advance_ticks(1);
+    assert!(!dialogue.is_speaking());
+    assert!(dialogue.view().current_text.is_none());
+
+    // Repeating the same line gives a new sequence so audio restarts.
+    assert_eq!(dialogue.say("as0007", None), Ok(CommandOutcome::WaitSpeech));
+    let line = dialogue.view().current_line.expect("restarted line");
+    assert_eq!(line.part_index, 0);
+    assert_eq!(line.part_text, first);
+    assert_eq!(line.sequence, 2);
+    assert!(dialogue.set_active_part_duration_ms(0));
+    assert_eq!(
+        dialogue
+            .view()
+            .current_line
+            .expect("restarted line")
+            .part_duration_ticks,
+        1
+    );
+    dialogue.skip_speech();
+    assert!(!dialogue.set_active_part_duration_ms(500));
 }
 
 #[test]

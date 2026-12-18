@@ -2067,6 +2067,7 @@ impl GameSession {
         self.pending_wait = None;
         self.dialogue.clear_pending_controls();
         self.dialogue.skip();
+        self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
         self.dialogue.set_widescreen(false);
         self.presentation.ui_toggles.photo_mode = false;
         self.presentation.ui_toggles.mouse_visible = true;

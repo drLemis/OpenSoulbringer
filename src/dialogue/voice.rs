@@ -18,6 +18,69 @@ pub const DEFAULT_VOICE_LANGUAGE: &str = "english";
 /// Maximum number of voice parts for one line (`a` through `z`).
 pub const MAX_VOICE_PARTS: u8 = 26;
 
+/// Maximum number of characters displayed in one voice/subtitle part.
+///
+/// The original dialogue text object constructor (`0x4559d0`) initializes its
+/// chunk width field (`+0x7c`) to `0xc8` (200). `0x621af4` splits the remaining
+/// localized text into a chunk of at most this many characters.
+pub const VOICE_SUBTITLE_CHUNK_CHARS: usize = 200;
+
+/// Split localized dialogue text into subtitle/voice parts.
+///
+/// This mirrors the original chunker in `0x621af4`:
+/// 1. Use the 200-character window from the current offset. If the window
+///    passes the end of the text, the remainder is one part.
+/// 2. When fewer than 10 characters would remain after the window, snap the
+///    window to the last character so a short tail is not split off.
+/// 3. Split after the last `.` in the window, else after the last
+///    `,`, `?`, or `!`, else after the last space, else at the window edge.
+///
+/// Every chunk maps to voice file `<line-id><part-letter>.wav`. An empty text
+/// produces one empty part so callers always have a part `a`.
+pub fn split_subtitle_parts(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let length = chars.len();
+    if length == 0 {
+        return vec![String::new()];
+    }
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    while start < length {
+        let candidate = start + VOICE_SUBTITLE_CHUNK_CHARS;
+        let end = if candidate > length {
+            length - 1
+        } else {
+            let limit = if length < candidate + 10 {
+                length - 1
+            } else {
+                candidate
+            };
+            if let Some(index) = last_char_in(&chars, start, limit, '.') {
+                index
+            } else if let Some(index) = last_any_char_in(&chars, start, limit, &[',', '?', '!']) {
+                index
+            } else if let Some(index) = last_char_in(&chars, start, limit, ' ') {
+                index
+            } else {
+                limit
+            }
+        };
+        parts.push(chars[start..=end].iter().collect());
+        start = end + 1;
+    }
+    parts
+}
+
+fn last_char_in(chars: &[char], start: usize, limit: usize, wanted: char) -> Option<usize> {
+    (start..=limit).rev().find(|&index| chars[index] == wanted)
+}
+
+fn last_any_char_in(chars: &[char], start: usize, limit: usize, wanted: &[char]) -> Option<usize> {
+    (start..=limit)
+        .rev()
+        .find(|&index| wanted.contains(&chars[index]))
+}
+
 /// Return the part letter for a zero-based part index (`0 -> 'a'`).
 pub fn part_letter(index: usize) -> Option<char> {
     if index < usize::from(MAX_VOICE_PARTS) {
@@ -72,12 +135,15 @@ impl VoicePartMap {
         Ok(())
     }
 
+    /// Explicit configured part count for `line_id`, if one was inserted or
+    /// scanned. Lines without an entry return `None`.
+    pub fn explicit(&self, line_id: &str) -> Option<u8> {
+        self.parts.get(&line_id.to_ascii_lowercase()).copied()
+    }
+
     /// Number of parts for `line_id`; default is 1.
     pub fn get(&self, line_id: &str) -> u8 {
-        self.parts
-            .get(&line_id.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(1)
+        self.explicit(line_id).unwrap_or(1)
     }
 
     /// Number of configured entries.

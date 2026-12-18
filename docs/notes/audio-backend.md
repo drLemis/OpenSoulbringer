@@ -466,3 +466,73 @@ Manual audible windowed check:
    entry, random world effects repeat with interval gaps, and attached SFX
    start/stop with area/cell changes; confirm dialogue skip cuts voice immediately
    and music transitions fade without leftover tracks.
+
+## 8. Multi-Part Dialogue Voice and Split Subtitles (Issue #113)
+
+Status: implemented on branch `fix-voice-parts`. Default/headless/replay paths
+remain on `NullSoundBackend` with deterministic text timing and no device.
+Windowed play uses resolved voice WAV durations to advance all subtitle/voice
+parts.
+
+### 8.1 Root cause and evidence
+
+- Dialogue had no runtime part enumeration: `GameSession` never populated
+  `VoicePartMap`, so every line had `part_count = 1` and only `<lineid>a.wav`
+  was requested. `DialogueView.current_text` always held the full line and no
+  subtitle chunking existed.
+- `AudioRuntime::route_dialogue` passed a text-derived duration
+  (`part_duration_ticks * 100`) as `Some(duration_ms)`, overriding the actual
+  WAV length in both session and runtime engines. Multi-part lines could not
+  sequence `b`/`c` parts, and text/audio timing could cut or gap voice audio.
+- Original evidence: `0x4559d0` initializes the text chunk width `+0x7c` to
+  200 (`0xc8`); `0x621af4` extracts subtitle chunks at `.`, then `,?!`, then
+  space, with near-end snapping; `0x454e34` advances the part letter and calls
+  `0x54b1b8` with `<lineid><letter>`; `0x4513c4`/`0x451464` arm part timing
+  from the voice WAV file duration.
+- Data evidence: `vo/english` has 1,264 `<6-char-line-id><letter>.wav` files
+  (plus `test.wav`) in 1,055 line groups: 180 multi-part lines (152 two-part,
+  27 three-part, 1 four-part; 389 part files). The 200-character splitter
+  reproduces the shipped group count for all 1,055 lines and preserves full
+  text. All 1,000 script `Say` IDs have a part `a` file; 171 are multi-part.
+  Affected lines include `ah004b` (3 parts: 83/191/70 chars), `ah004d`
+  (2 parts: 198/47), and `Hx0001` (1 part: 86).
+
+### 8.2 Runtime behavior
+
+- `Dialogue` splits full text into `part_count` chunks mirroring `0x621af4`;
+  each part exposes `part_text`, `voice_part`, `voice_file`, and
+  `part_duration_ticks`. `DialogueView.current_text` is the current chunk.
+- `AudioRuntime::route_dialogue` probes `AudioEngine::voice_part_duration_ms`.
+  When present, it calls `Dialogue::set_active_part_duration_ms` (rounding up
+  to 100 ms ticks) and starts the part with that duration, matching original
+  WAV-backed timing. When the file is missing, deterministic text timing is
+  used and the dialogue still advances through later parts.
+- The route key is `(line_id, part_index, line_sequence)`, so repeated `Say` of
+  the same line restarts part `a`.
+- `AudioRuntime::forward_session_event` forwards each `VoiceStarted` part with
+  the chosen duration; `WinmmSoundBackend` replaces the mixer voice stream on
+  each part start. Skip/end through `skip_speech`, `skip_dialogue`,
+  `skip_cutscene`, or natural dialogue completion stops the session and runtime
+  voice streams (`VoiceStopped`/`StopCommand`); skipped lines never start later
+  parts.
+- `AudioEngine::with_backend` now forwards an explicit `config.voice_language`
+  to the backend at construction, so explicit language selections resolve the
+  same voice directory in the backend as in the engine.
+
+### 8.3 Tests and results
+
+Default suite (`cargo test --lib --tests -- --test-threads=1`): all enabled
+targets passed, 0 failed. Counts: lib 200 passed / 1 ignored; `core_data` 223
+passed (includes splitter/chunk tests); `core_session` 94 passed; `manual` 10
+ignored; `media_runtime` 74 passed (includes 4 new multi-part runtime tests);
+`render_gpu` 113 passed; `ui_text_cli` 101 passed.
+
+Real-data suite
+(`SOULBRINGER_GAME_DIR=... cargo test --features real-data --test real_data <filter> -- --ignored`):
+- `dialogue_real_`: 4 passed (splitter matches all 1,055 voiced groups,
+  `ah004b` 3 chunks, `ah004d` 2 chunks, `Hx0001` 1 chunk, headless
+  `GameSession` part progression).
+- `app_audio_runtime_real_long_line_plays_all_voice_parts_and_skip_stops_audio`:
+  1 passed (Null backend `AudioRuntime` plays `ah004b` parts `a`, `b`, `c` with
+  real WAV durations in 220 ticks, subtitles track the three chunks, skip
+  during `b` stops audio with `StopCommand` and never starts `c`).

@@ -432,10 +432,13 @@ impl AudioEngine<NullSoundBackend> {
 
 impl<B: SoundBackend> AudioEngine<B> {
     /// Create an engine with a caller-provided backend.
-    pub fn with_backend(config: AudioEngineConfig, backend: B) -> Self {
+    pub fn with_backend(config: AudioEngineConfig, mut backend: B) -> Self {
         let volumes = config.volumes.sanitized();
         let rng = SplitMix64::new(config.seed);
         let voice_language = config.voice_language.clone();
+        if let Some(language) = &voice_language {
+            backend.set_voice_language(language);
+        }
         Self {
             config,
             backend,
@@ -1806,6 +1809,24 @@ impl<B: SoundBackend> AudioEngine<B> {
             .and_then(|assets| assets.resolve_music_file(name))?;
         let duration = read_wav_header(&path).ok()?.duration_ms;
         self.music_durations.insert(key, duration);
+        Some(duration)
+    }
+
+    /// Probe the resolved voice WAV duration for one line part.
+    ///
+    /// Returns `None` when assets or language are not configured or the file
+    /// does not resolve. Successful probes are cached like the other duration
+    /// helpers. Used by windowed dialogue routing to arm part timing from the
+    /// actual recording length.
+    pub fn voice_part_duration_ms(&mut self, line_id: &str, part: char) -> Option<u64> {
+        let file_name = super::assets::voice_file_name(line_id, part);
+        let key = file_name.trim().to_ascii_lowercase();
+        if let Some(duration) = self.voice_durations.get(&key) {
+            return Some(*duration);
+        }
+        let path = self.resolve_voice_path(line_id, part)?;
+        let duration = read_wav_header(&path).ok()?.duration_ms;
+        self.voice_durations.insert(key, duration);
         Some(duration)
     }
 
