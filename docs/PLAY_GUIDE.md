@@ -53,7 +53,11 @@ start directly on another map.
 |---|---|
 | Walk | `W`, `A`, `S`, `D`, or the arrow keys |
 | Attack nearest target | `F` or the left mouse button |
-| Talk to nearest character | `E` |
+| Interact (talk, search container, pick up item, use door) | `E` |
+| Examine nearest target | `X` |
+| Take all from the searched container | `G` |
+| Use a matching key on the nearest locked door | `Q` |
+| Drop the first backpack item | `B` |
 | Advance or skip dialogue speech | `Space` or the left mouse button |
 | Select a dialogue choice | Left mouse button, or number keys when numbered choices are enabled |
 | Pause menu | `Esc` |
@@ -78,10 +82,32 @@ world, it attacks the nearest living target.
 
 The attack uses a 1200 ms attack window and a 2500 ms cooldown. A target must
 be within 1200 world units. The status line shows damage, cooldown, and other
-results. The talk control posts the interaction topic `i<CHARACTER_ID>` for
-the nearest living character within 1200 world units. For example, `E` near
-Allis posts `iALLIS`. The dialogue starts on the next simulation tick when
-the level script has a matching interaction.
+results.
+
+The interact control (`E`) selects the nearest interactable target within 1200
+world units and acts on it. Targets include living characters, loose items,
+containers, and doors. A nearby object or door does not block talking to a
+character; the nearest target wins, with deterministic tie-breaks by kind and
+ID. The selection marker is drawn on the current target in the world view.
+
+- Near a character, `E` posts the interaction topic `i<CHARACTER_ID>`. For
+  example, `E` near Allis posts `iALLIS`. The dialogue starts on the next
+  simulation tick when the level script has a matching interaction.
+- Near a loose item, `E` picks it up into the player backpack.
+- Near a container, `E` searches it and shows its contents in the status line.
+  Use `G` to take every remaining item. Session APIs also support taking one
+  item by index or name.
+- Near a door, `E` opens or closes it. A locked door unlocks and opens when the
+  player backpack holds a matching key. Use `Q` to unlock the nearest locked
+  door with a matching key directly, or use a key item from the backpack.
+- `X` examines the nearest target and marks items/objects examined or
+  identified.
+- `B` drops the first backpack item at the player's position. Dropped items
+  become world targets and can be picked up again.
+
+Object, container, player inventory, and door changes survive save and load.
+Removed NWOBJ world objects are recorded in the engine `s_live.json` sidecar
+so the original three save files stay unchanged when no interaction occurred.
 
 ## 4. Menus and screens
 
@@ -172,9 +198,15 @@ and captured frames do not apply gamma.
   the existing `Brigand1` placeholder sprite when the level provides it.
 - Inventory, journal, options, and credits screens are read-only summaries.
   Item use and equip are available through session APIs but not from the
-  windowed inventory screen yet.
+  windowed inventory screen yet. World pickup, drop, examine, container
+  search/take-all, and door/key use use the nearest-target world interaction
+  keys above; there is no mouse-hover target cursor or container list screen
+  yet. Hidden NWOBJ placements are spawned as session world objects so
+  ferryman-house items and containers remain interactable; script `Reveal`
+  calls remain accepted.
 - Attack uses the nearest living target in range. It does not use mouse hover
-  or a target cursor yet. Talk uses the nearest living character.
+  or a target cursor yet. Talk uses the same nearest-target selection as world
+  interaction.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
   the original fixed placeholder composition for replay parity.
 - Audio uses the configured device when available. Without a device, the

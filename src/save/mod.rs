@@ -41,8 +41,8 @@ pub use hardening::{
 };
 pub use live_state::{
     LIVE_STATE_FILE_NAME, LIVE_STATE_SCHEMA_VERSION, LiveCharacterState, LiveState,
-    live_state_path, read_live_state_if_present, remove_live_state_if_present,
-    write_live_state_file,
+    LiveWorldObjectRemoval, LiveWorldState, live_state_path, read_live_state_if_present,
+    remove_live_state_if_present, write_live_state_file,
 };
 pub use main_save::{
     AD_WORD_COUNT, AdSection, CAMERA_BYTES, CameraSection, CharacterRecord, D_RECORD_SIZE,

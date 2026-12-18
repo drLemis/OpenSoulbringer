@@ -23,6 +23,88 @@ pub const LIVE_STATE_FILE_NAME: &str = "s_live.json";
 pub const LIVE_STATE_SCHEMA_VERSION: u32 = 1;
 const MAX_NAME_BYTES: usize = 4096;
 
+/// One world-entity object removed by player interaction for a map.
+///
+/// Entity objects from `nwobj.dat` are respawned from the static placement
+/// list on load, so the sidecar records which live objects were picked up or
+/// removed from a container. The key is the active map name plus the object's
+/// stable placement fields; `parent` names the direct container for removed
+/// child objects and is empty for top-level objects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveWorldObjectRemoval {
+    /// Active map/level name the object belonged to.
+    pub map: String,
+    /// Object instance name (`Object::name`).
+    pub name: String,
+    /// Object item type (`Object::item_type`).
+    pub item_type: String,
+    /// Raw 24.8 world X.
+    pub x: u16,
+    /// Raw 24.8 world Y.
+    pub y: u16,
+    /// Direct container's object name for a removed child, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+}
+
+impl LiveWorldObjectRemoval {
+    /// Create a top-level removal record.
+    pub fn new(
+        map: impl Into<String>,
+        name: impl Into<String>,
+        item_type: impl Into<String>,
+        x: u16,
+        y: u16,
+    ) -> Self {
+        Self {
+            map: map.into(),
+            name: name.into(),
+            item_type: item_type.into(),
+            x,
+            y,
+            parent: String::new(),
+        }
+    }
+
+    /// Set the direct container object name for a removed child object.
+    pub fn with_parent(mut self, parent: impl Into<String>) -> Self {
+        self.parent = parent.into();
+        self
+    }
+
+    fn validate(&self) -> Result<(), SaveError> {
+        validate_text("world removal map", &self.map, false)?;
+        validate_text("world removal name", &self.name, false)?;
+        validate_text("world removal item type", &self.item_type, false)?;
+        validate_text("world removal parent", &self.parent, true)?;
+        Ok(())
+    }
+}
+
+/// Engine-side world object state not carried by the original save files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveWorldState {
+    /// Objects removed by interaction, in deterministic removal order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_objects: Vec<LiveWorldObjectRemoval>,
+}
+
+impl LiveWorldState {
+    /// True when no world object mutations are recorded.
+    pub fn is_empty(&self) -> bool {
+        self.removed_objects.is_empty()
+    }
+
+    fn validate(&self) -> Result<(), SaveError> {
+        for removal in &self.removed_objects {
+            removal.validate()?;
+        }
+        Ok(())
+    }
+}
+
 /// Saved live state for one character entity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +149,10 @@ pub struct LiveState {
     pub player_model: Option<String>,
     /// Character entries in deterministic character-id order on write.
     pub characters: Vec<LiveCharacterState>,
+    /// World interaction mutations omitted when empty so existing sidecars
+    /// keep their exact JSON layout.
+    #[serde(default, skip_serializing_if = "LiveWorldState::is_empty")]
+    pub world: LiveWorldState,
 }
 
 impl LiveState {
@@ -75,6 +161,7 @@ impl LiveState {
             schema_version: LIVE_STATE_SCHEMA_VERSION,
             player_model,
             characters,
+            world: LiveWorldState::default(),
         }
     }
 
@@ -91,6 +178,7 @@ impl LiveState {
         if let Some(model) = &self.player_model {
             validate_text("player model", model, true)?;
         }
+        self.world.validate()?;
         let mut seen = std::collections::BTreeSet::new();
         for entry in &self.characters {
             entry.validate()?;

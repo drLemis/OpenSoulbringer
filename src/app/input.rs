@@ -53,8 +53,17 @@ pub enum InputAction {
     MoveDown,
     /// Attack the nearest living character in range (also left click).
     Attack,
-    /// Talk/interact with the nearest living character in range.
+    /// Talk/interact with the nearest living character, object, container,
+    /// door, or loose item in range.
     Interact,
+    /// Examine the nearest interactable target in range.
+    Examine,
+    /// Take all items from the currently searched container.
+    TakeAll,
+    /// Use a matching key on the nearest locked door.
+    UseKey,
+    /// Drop the first backpack item at the player's position.
+    Drop,
     /// Toggle the windowed inventory overlay.
     ToggleInventory,
     /// Toggle the read-only journal/quest log overlay.
@@ -152,6 +161,10 @@ impl InputAction {
             Self::MoveDown,
             Self::Attack,
             Self::Interact,
+            Self::Examine,
+            Self::TakeAll,
+            Self::UseKey,
+            Self::Drop,
             Self::ToggleInventory,
             Self::ToggleJournal,
             Self::InventoryFilterCycle,
@@ -217,6 +230,10 @@ impl InputAction {
             Self::MoveDown => "move_down".to_owned(),
             Self::Attack => "attack".to_owned(),
             Self::Interact => "interact".to_owned(),
+            Self::Examine => "examine".to_owned(),
+            Self::TakeAll => "take_all".to_owned(),
+            Self::UseKey => "use_key".to_owned(),
+            Self::Drop => "drop".to_owned(),
             Self::ToggleInventory => "toggle_inventory".to_owned(),
             Self::ToggleJournal => "toggle_journal".to_owned(),
             Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
@@ -278,6 +295,10 @@ impl InputAction {
             "move_down" | "down_move" => Self::MoveDown,
             "attack" | "attack_nearest" => Self::Attack,
             "interact" | "talk" | "use" => Self::Interact,
+            "examine" | "examine_nearest" | "inspect" => Self::Examine,
+            "take_all" | "takeall" | "loot" => Self::TakeAll,
+            "use_key" | "unlock" | "unlock_door" => Self::UseKey,
+            "drop" | "drop_item" => Self::Drop,
             "toggle_inventory" | "inventory" => Self::ToggleInventory,
             "toggle_journal" | "journal" | "quest_log" => Self::ToggleJournal,
             "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
@@ -404,6 +425,10 @@ impl BindingMap {
         map.add_binding(InputAction::MoveDown, KeyCode::KeyS);
         map.bind(InputAction::Attack, KeyCode::KeyF);
         map.bind(InputAction::Interact, KeyCode::KeyE);
+        map.bind(InputAction::Examine, KeyCode::KeyX);
+        map.bind(InputAction::TakeAll, KeyCode::KeyG);
+        map.bind(InputAction::UseKey, KeyCode::KeyQ);
+        map.bind(InputAction::Drop, KeyCode::KeyB);
         map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
         map.bind(InputAction::ToggleJournal, KeyCode::KeyJ);
         map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);

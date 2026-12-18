@@ -333,7 +333,7 @@ impl GameSession {
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].closed_position_world();
+                    let pos = door.components[0].ground_position_world();
                     let dx = pos[0] - (player.position.x as f32 / 256.0);
                     let dy = pos[1] - (player.position.y as f32 / 256.0);
                     let dist_sq = dx * dx + dy * dy;
@@ -391,7 +391,7 @@ impl GameSession {
             });
         }
 
-        let mut door_mut = self.entities.door_mut(door_id)?;
+        let door_mut = self.entities.door_mut(door_id)?;
 
         // Toggle state: Closed <-> Open, Locked stays unless unlocked via key.
         let new_state = match door_mut.state {
@@ -444,7 +444,7 @@ impl GameSession {
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].closed_position_world();
+                    let pos = door.components[0].ground_position_world();
                     let dx = pos[0] - (player.position.x as f32 / 256.0);
                     let dy = pos[1] - (player.position.y as f32 / 256.0);
                     let dist_sq = dx * dx + dy * dy;
@@ -502,7 +502,7 @@ impl GameSession {
             });
         }
 
-        let mut door_mut = self.entities.door_mut(door_id)?;
+        let door_mut = self.entities.door_mut(door_id)?;
 
         door_mut.state = DoorState::Open;
         self.pending_events

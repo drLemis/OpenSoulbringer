@@ -22,7 +22,7 @@ use crate::renderer::{
     Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
     TextureId, WindowPresenter,
 };
-use crate::session::{GameSession, PlayerAttackOutcome, PlayerInteractOutcome};
+use crate::session::{GameSession, PlayerAttackOutcome};
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
     UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
@@ -732,6 +732,7 @@ impl GameWindowApp {
             self.status = None;
         }
         self.place_windowed_preview_start();
+        self.session.refresh_world_target();
     }
 
     fn player_facing(&self) -> Option<f32> {
@@ -1040,8 +1041,49 @@ impl GameWindowApp {
         if self.dialogue_is_active() {
             return;
         }
-        let outcome = self.session.interact_nearest();
-        self.status = Some(player_interact_status(&outcome));
+        let outcome = self.session.interact_nearest_world();
+        self.session.refresh_world_target();
+        self.status = Some(outcome.message());
+    }
+
+    fn perform_player_examine(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.examine_nearest_world();
+        self.session.refresh_world_target();
+        self.status = Some(outcome.message());
+    }
+
+    fn perform_player_take_all(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let Some(container) = self.session.open_container().map(|view| view.container) else {
+            self.status = Some("No container is open".to_owned());
+            return;
+        };
+        let outcome = self.session.take_all_from_container(container);
+        self.session.refresh_world_target();
+        self.status = Some(outcome.message());
+    }
+
+    fn perform_player_use_key(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.use_key_on_nearest_door();
+        self.session.refresh_world_target();
+        self.status = Some(outcome.message());
+    }
+
+    fn perform_player_drop(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.drop_first_inventory_item("P");
+        self.session.refresh_world_target();
+        self.status = Some(outcome.message());
     }
 
     fn perform_save_action(&mut self) {
@@ -1091,6 +1133,7 @@ impl GameWindowApp {
                 self.camera_pan = (0.0, 0.0);
                 self.hovered_dialogue_row = None;
                 self.status = Some(format!("Quickload loaded {description}"));
+                self.session.refresh_world_target();
                 self.refresh_pointer_capture();
             }
             Err(error) => {
@@ -1246,6 +1289,10 @@ impl GameWindowApp {
                 }
                 InputAction::Attack => self.perform_player_attack(),
                 InputAction::Interact => self.perform_player_interact(),
+                InputAction::Examine => self.perform_player_examine(),
+                InputAction::TakeAll => self.perform_player_take_all(),
+                InputAction::UseKey => self.perform_player_use_key(),
+                InputAction::Drop => self.perform_player_drop(),
                 InputAction::ToggleInventory => {
                     self.open_inventory_screen();
                     self.held_keys.clear();
@@ -1452,6 +1499,7 @@ impl GameWindowApp {
             self.sync_camera_pose();
         }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
+        self.session.refresh_world_target();
         if !self.session.dialogue().menu_active() {
             self.hovered_dialogue_row = None;
         }
@@ -2193,6 +2241,28 @@ fn draw_game_frame(
                 )
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(target) = session.world_target() {
+            let position = target.position();
+            let (tx, ty) = view.world_to_frame(f32::from(position.x), f32::from(position.y));
+            let highlight = match target.kind() {
+                crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+                crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
+                crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
+                _ => Color::rgb(255, 238, 176),
+            };
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty - 7.0, 14.0, 2.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty + 5.0, 14.0, 2.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty - 7.0, 2.0, 14.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx + 5.0, ty - 7.0, 2.0, 14.0), highlight)
+                .map_err(|error| error.to_string())?;
+        }
     }
     if ui.is_some() {
         if render3d_hud {
@@ -2283,25 +2353,6 @@ fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
         PlayerAttackOutcome::NoPlayer => "No player character to attack with".to_owned(),
         PlayerAttackOutcome::PlayerDead => "Cannot attack while the player is dead".to_owned(),
         PlayerAttackOutcome::Failed { message } => format!("Attack failed: {message}"),
-    }
-}
-
-fn player_interact_status(outcome: &PlayerInteractOutcome) -> String {
-    match outcome {
-        PlayerInteractOutcome::Interacted { target_name, .. } => {
-            format!("Talking to {target_name}")
-        }
-        PlayerInteractOutcome::NoTargetInRange { .. } => "No one nearby to talk to".to_owned(),
-        PlayerInteractOutcome::UnknownTarget { name } => format!("Unknown talk target '{name}'"),
-        PlayerInteractOutcome::TargetDead { target_name, .. } => {
-            format!("{target_name} is not alive")
-        }
-        PlayerInteractOutcome::TargetOutOfRange { target_name, .. } => {
-            format!("{target_name} is out of talk range")
-        }
-        PlayerInteractOutcome::NoPlayer => "No player character to talk with".to_owned(),
-        PlayerInteractOutcome::PlayerDead => "Cannot talk while the player is dead".to_owned(),
-        PlayerInteractOutcome::Failed { message } => format!("Talk failed: {message}"),
     }
 }
 

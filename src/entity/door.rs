@@ -121,6 +121,20 @@ impl DoorComponent {
             self.open_position[2] as f32 / 256.0,
         ]
     }
+
+    /// Closed-door ground position `(x, y, z)` in floating world units.
+    ///
+    /// Observed retail `doors.dat` component triples store the height in the
+    /// middle field (`x, height, y`), so this helper swaps the last two values
+    /// for map-ground X/Y queries while [`Self::closed_position_world`] keeps
+    /// the raw token order.
+    pub fn ground_position_world(&self) -> [f32; 3] {
+        [
+            self.closed_position[0] as f32 / 256.0,
+            self.closed_position[2] as f32 / 256.0,
+            self.closed_position[1] as f32 / 256.0,
+        ]
+    }
 }
 
 /// Parameters for adding a door to the entity store.

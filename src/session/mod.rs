@@ -15,6 +15,7 @@ mod config;
 mod error;
 mod events;
 mod host;
+mod interaction;
 mod persistence;
 mod presentation;
 mod script_state;
@@ -53,9 +54,15 @@ pub use ai_combat::{
     PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
     PlayerInteractOutcome,
 };
+use audio_state::SessionAudio;
 pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
+use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
+pub use interaction::{
+    ContainerItemView, ContainerRef, ContainerSlotRef, ContainerView, WORLD_INTERACT_RANGE,
+    WorldInteractionOutcome, WorldTarget, WorldTargetKind,
+};
 pub use presentation::{
     AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
     ControlSpec, ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState,
@@ -77,11 +84,9 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
-use audio_state::SessionAudio;
-use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
+pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
 
 /// Small deterministic splitmix64 generator owned by the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +181,12 @@ pub struct GameSession {
     /// Teleport trigger rectangle tracking (transient; not saved).
     tele_tracker_initialized: bool,
     last_tele_rect: Option<String>,
+    /// Current nearest/selected world interaction target (transient UI state).
+    world_target: Option<WorldTarget>,
+    /// Currently opened/searched container view (transient UI state).
+    open_container: Option<ContainerView>,
+    /// Entity objects removed by interaction; persisted via `s_live.json`.
+    world_removed_objects: Vec<crate::save::LiveWorldObjectRemoval>,
     release: ReleaseBlock,
     last_saved_slot: Option<i32>,
     loaded_slot: Option<i32>,
@@ -289,6 +300,9 @@ impl GameSession {
             last_teleport: LastTeleport::new(0, ""),
             tele_tracker_initialized: false,
             last_tele_rect: None,
+            world_target: None,
+            open_container: None,
+            world_removed_objects: Vec::new(),
             release: ReleaseBlock::from_marker("*RELEASE*"),
             last_saved_slot: None,
             loaded_slot: None,
@@ -506,6 +520,9 @@ impl GameSession {
             }
             for event in events {
                 self.pending_events.push(SessionEvent::ItemEffect(event));
+            }
+            if spec.key_door.is_some() {
+                let _ = self.handle_key_door_hook(character, spec.object_id);
             }
         }
         if self.item_use_log.len() >= 64 {
@@ -1195,6 +1212,8 @@ impl GameSession {
         self.active_map = Some(level.clone());
         self.tele_tracker_initialized = false;
         self.last_tele_rect = None;
+        self.world_target = None;
+        self.open_container = None;
         self.init_cart_positions_for_map();
         self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;
@@ -2297,8 +2316,3 @@ fn _keep_imports(
     _: &VoicePartMap,
 ) {
 }
-
-
-
-
-
