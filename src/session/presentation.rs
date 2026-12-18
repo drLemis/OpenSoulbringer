@@ -180,6 +180,8 @@ pub struct CameraState {
     pub moving: bool,
     /// Ticks remaining in the active camera move.
     pub move_remaining_ticks: u32,
+    /// Total ticks of the active camera move.
+    pub move_total_ticks: u32,
     pub cut_count: u64,
     pub pan_count: u64,
     pub centre_count: u64,
@@ -192,16 +194,24 @@ impl CameraState {
     pub fn cut(&mut self, args: &[String]) {
         self.current_preset = args.first().cloned();
         self.target_preset = None;
+        self.centre_target = None;
         self.moving = false;
         self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
+        self.lock_angle = args
+            .get(1)
+            .and_then(|token| token.trim().parse::<i32>().ok());
         self.cut_count = self.cut_count.saturating_add(1);
         self.last_cut_args = args.to_vec();
     }
 
     pub fn pan(&mut self, args: &[String]) {
         self.target_preset = args.first().cloned();
+        self.centre_target = None;
         self.moving = true;
-        self.move_remaining_ticks = 1;
+        let duration = self.move_constant.unwrap_or(1).clamp(1, 60) as u32;
+        self.move_total_ticks = duration;
+        self.move_remaining_ticks = duration;
         self.pan_count = self.pan_count.saturating_add(1);
         self.last_pan_args = args.to_vec();
     }
@@ -214,8 +224,21 @@ impl CameraState {
     pub fn set_move_normal(&mut self, value: Option<i32>) {
         self.mode = CameraMode::Normal;
         self.move_constant = value;
+        self.target_preset = None;
         self.moving = false;
         self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
+    }
+
+    pub fn normal_cam(&mut self) {
+        self.mode = CameraMode::Normal;
+        self.lock_angle = None;
+        self.current_preset = None;
+        self.target_preset = None;
+        self.centre_target = None;
+        self.moving = false;
+        self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
     }
 
     pub fn tick(&mut self) {
