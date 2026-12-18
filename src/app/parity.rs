@@ -439,9 +439,11 @@ impl OptionsValues {
             OptionsControlId::Blood => {
                 Some(BloodSetting::ALL.iter().position(|v| *v == self.blood)?)
             }
-            OptionsControlId::Effects => {
-                Some(EffectsSetting::ALL.iter().position(|v| *v == self.effects)?)
-            }
+            OptionsControlId::Effects => Some(
+                EffectsSetting::ALL
+                    .iter()
+                    .position(|v| *v == self.effects)?,
+            ),
             OptionsControlId::Tooltips => Some(if self.tooltips_on { 0 } else { 1 }),
             OptionsControlId::TextDisplay => Some(
                 TextDisplaySetting::ALL
@@ -532,11 +534,7 @@ impl OptionsValues {
             }
             OptionsControlId::TextDisplay => {
                 let before = self.text_display;
-                let index = cycled_index(
-                    before as usize,
-                    TextDisplaySetting::ALL.len(),
-                    delta,
-                );
+                let index = cycled_index(before as usize, TextDisplaySetting::ALL.len(), delta);
                 self.text_display = TextDisplaySetting::ALL[index];
                 self.text_display != before
             }
@@ -1248,7 +1246,10 @@ impl fmt::Display for ComboError {
         match self {
             Self::MaxActions { max } => write!(f, "combo already has the maximum of {max} actions"),
             Self::InvalidIndex { index, len } => {
-                write!(f, "combo action index {index} is out of range for length {len}")
+                write!(
+                    f,
+                    "combo action index {index} is out of range for length {len}"
+                )
             }
             Self::EmptyName => write!(f, "combo name cannot be empty"),
             Self::NameTooLong { max } => write!(f, "combo name exceeds {max} characters"),
@@ -1401,7 +1402,11 @@ impl ComboEditorState {
     }
 
     /// Insert an action at `index`, enforcing the manual maximum of 15.
-    pub fn insert_action(&mut self, index: usize, action: ComboAction) -> Result<usize, ComboError> {
+    pub fn insert_action(
+        &mut self,
+        index: usize,
+        action: ComboAction,
+    ) -> Result<usize, ComboError> {
         let len = self.actions().len();
         if index > len {
             return Err(ComboError::InvalidIndex { index, len });
@@ -2012,10 +2017,7 @@ impl ActionSidebarState {
         self.hovered_action
     }
 
-    pub fn add_action_to_current(
-        &mut self,
-        action: SidebarAction,
-    ) -> Result<usize, SidebarError> {
+    pub fn add_action_to_current(&mut self, action: SidebarAction) -> Result<usize, SidebarError> {
         let category = self.selected_category;
         let object_index = self.object_index;
         let len = self.objects(category).len();
@@ -2044,7 +2046,10 @@ impl ActionSidebarState {
 
     pub fn set_combos(&mut self, combos: Vec<String>) {
         self.combos = combos;
-        if self.selected_combo.is_some_and(|index| index >= self.combos.len()) {
+        if self
+            .selected_combo
+            .is_some_and(|index| index >= self.combos.len())
+        {
             self.selected_combo = None;
         }
     }
@@ -2296,16 +2301,9 @@ pub enum SaveLoadOutcome {
     None,
     NameRequired,
     PromptOpened,
-    NameEntryStarted {
-        slot: usize,
-    },
-    LoadRequested {
-        slot: usize,
-    },
-    SaveRequested {
-        slot: usize,
-        name: String,
-    },
+    NameEntryStarted { slot: usize },
+    LoadRequested { slot: usize },
+    SaveRequested { slot: usize, name: String },
     Declined,
     Closed,
 }
@@ -2876,6 +2874,33 @@ impl CursorState {
     }
 }
 
+/// Which consumer owns a primary (left) mouse press before world routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrimaryClickIntent {
+    /// Dialogue choice menu consumes the click by row hit test.
+    DialogueChoice,
+    /// Active spoken dialogue line consumes the click to advance/skip speech.
+    AdvanceSpeech,
+    /// No dialogue owns the click; dispatch the cursor's world action.
+    World(CursorClickAction),
+}
+
+/// Resolve primary-click priority. Dialogue choice menus win first, then active
+/// speech, then the world cursor state (including cutscene suppression).
+pub const fn primary_click_intent(
+    dialogue_menu_active: bool,
+    dialogue_speaking: bool,
+    cursor: CursorState,
+) -> PrimaryClickIntent {
+    if dialogue_menu_active {
+        PrimaryClickIntent::DialogueChoice
+    } else if dialogue_speaking {
+        PrimaryClickIntent::AdvanceSpeech
+    } else {
+        PrimaryClickIntent::World(cursor.click_action())
+    }
+}
+
 // -------------------------------------------------------------------------
 // Journal (manual printed pages 16-17)
 // -------------------------------------------------------------------------
@@ -2890,11 +2915,7 @@ pub struct JournalEntry {
 }
 
 impl JournalEntry {
-    pub fn new(
-        id: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             title: title.into(),

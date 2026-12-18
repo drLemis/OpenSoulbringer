@@ -12,22 +12,22 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::config::{CliOverrides, DisplayMode};
 use crate::config::SaveOptions;
+use crate::config::{CliOverrides, DisplayMode};
 use crate::dialogue::TimingModel;
-use crate::entity::CharacterId;
+use crate::entity::{Alignment, CharacterId};
 use crate::inventory::ItemCategory;
-use crate::render3d::{CURSOR_DEST, Camera, quantize_rgb565_buffer};
+use crate::render3d::{CURSOR_DEST, Camera, Projection, quantize_rgb565_buffer};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
 use crate::renderer::{
     Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
-    TextureId, WindowPresenter,
+    TextureId, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, WindowPresenter, output_to_ui_point,
 };
 use crate::session::{
-    CombatTargetInfo, GameSession, PlayerAttackOutcome, TargetSelectionOutcome,
-    TRANSITION_FADE_TICKS,
+    CombatTargetInfo, GameSession, PlayerAttackOutcome, TRANSITION_FADE_TICKS,
+    TargetSelectionOutcome, WorldInteractionOutcome, WorldTarget,
 };
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
@@ -36,7 +36,7 @@ use crate::text::{
     draw_pause_screen, draw_role_text, draw_slot_list_screen,
 };
 use crate::world::{
-    WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
+    WorldMap, WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
     draw_world_snapshot_view,
 };
 
@@ -58,7 +58,10 @@ use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
 };
 use super::inventory_view::InventoryViewOptions;
-use super::parity::OptionsValues;
+use super::parity::{
+    CursorClickAction, CursorContext, CursorState, HoverTarget, OptionsValues, PanelScreen,
+    PrimaryClickIntent, RunState, ScreenShortcut, primary_click_intent, screen_shortcut_for_actions,
+};
 use super::play_model::WindowMapModel;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
@@ -71,7 +74,7 @@ use super::screens::{
     use_selected_inventory_item,
 };
 use super::terrain::{
-    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView,
+    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, project_world_position,
     target_character_at_screen_position,
 };
 use super::window_state::{
@@ -81,6 +84,17 @@ use super::window_state::{
 
 const TICK_MS: u64 = 100;
 const MOVE_STEP_FIXED: f32 = 96.0;
+/// Running world step per tick while Shift, Always Run, CapsLock, or a
+/// double-click run click is active.
+const RUN_STEP_FIXED: f32 = 144.0;
+/// Stop click/hold movement inside this world-unit distance of the target.
+const CLICK_ARRIVAL_RADIUS: f32 = 4.0;
+/// Two ground clicks within this interval and canvas distance count as a
+/// double-click run request.
+const DOUBLE_CLICK_WINDOW_MS: u64 = 300;
+const DOUBLE_CLICK_DISTANCE: f32 = 8.0;
+/// Screen radius in 640x480 canvas units for world-object context hover.
+const WORLD_TARGET_SCREEN_RADIUS: f32 = TARGET_SCREEN_RADIUS;
 /// Ignore game input briefly after the intro ends and after entering play so
 /// the skip key press (Escape/Space/Enter/click) cannot also open Pause or
 /// trigger another action.
@@ -107,15 +121,339 @@ fn dialogue_timing_for_text_display(setting: crate::config::TextDisplaySetting) 
 ///
 /// `camera` selects the camera-relative basis. `None` keeps the fixed world
 /// axes for static camera modes and for fallback rendering.
+#[cfg(test)]
 fn movement_step(input: (f32, f32), camera: Option<Camera>) -> (i32, i32) {
+    movement_step_with_run(input, camera, false)
+}
+
+/// Same as [`movement_step`] with an explicit run modifier.
+fn movement_step_with_run(input: (f32, f32), camera: Option<Camera>, run: bool) -> (i32, i32) {
     let basis = camera
         .map(camera_movement_basis)
         .unwrap_or(WORLD_MOVEMENT_BASIS);
     let (world_x, world_y) = movement_in_basis(input, basis);
+    let step = if run { RUN_STEP_FIXED } else { MOVE_STEP_FIXED };
     (
-        (world_x * MOVE_STEP_FIXED).round() as i32,
-        (world_y * MOVE_STEP_FIXED).round() as i32,
+        (world_x * step).round() as i32,
+        (world_y * step).round() as i32,
     )
+}
+
+/// Convert a pointer in 640x480 UI canvas units to renderer output pixels.
+pub fn canvas_to_output_point(cursor: (f32, f32), output_size: (u32, u32)) -> (f32, f32) {
+    if output_size.0 == 0 || output_size.1 == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        cursor.0 * output_size.0 as f32 / UI_CANVAS_WIDTH as f32,
+        cursor.1 * output_size.1 as f32 / UI_CANVAS_HEIGHT as f32,
+    )
+}
+
+/// Invert a canvas pointer onto a horizontal plane `z_height` through
+/// `camera` rendered at `output_size`.
+pub fn screen_to_ground_point_at_z(
+    camera: Camera,
+    output_size: (u32, u32),
+    cursor: (f32, f32),
+    z_height: f32,
+) -> Option<[f32; 2]> {
+    if output_size.0 == 0 || output_size.1 == 0 || !z_height.is_finite() {
+        return None;
+    }
+    if !cursor.0.is_finite() || !cursor.1.is_finite() || !camera.is_valid() {
+        return None;
+    }
+    let (sx, sy) = canvas_to_output_point(cursor, output_size);
+    let projection = Projection::for_output(camera.rotated(), output_size.0, output_size.1);
+    let point = projection.invert_on_height_plane(sx, sy, z_height)?;
+    (point[0].is_finite() && point[1].is_finite()).then_some([point[0], point[1]])
+}
+
+/// Invert a canvas pointer onto the active terrain surface. `initial_z` seeds
+/// the plane and up to four height samples refine the hit on slopes.
+pub fn screen_to_ground_point(
+    camera: Camera,
+    output_size: (u32, u32),
+    cursor: (f32, f32),
+    world: &WorldMap,
+    initial_z: f32,
+) -> Option<[f32; 2]> {
+    let mut z = if initial_z.is_finite() {
+        initial_z
+    } else {
+        0.0
+    };
+    let mut best = None;
+    for _ in 0..4 {
+        let candidate = screen_to_ground_point_at_z(camera, output_size, cursor, z)?;
+        let next_z = world
+            .height_at(candidate[0].round() as i32, candidate[1].round() as i32)
+            .map(|height| height as f32)
+            .unwrap_or(z);
+        best = Some(candidate);
+        if (next_z - z).abs() < 0.001 {
+            break;
+        }
+        z = next_z;
+    }
+    best
+}
+
+/// Deterministic click/hold movement delta from `player` toward `target`.
+/// Returns `(0, 0)` when the target is inside the arrival radius. The step is
+/// clamped so the final move lands on the target instead of overshooting.
+pub fn click_move_step(player: [f32; 2], target: [f32; 2], run: bool) -> (i32, i32) {
+    if !player[0].is_finite()
+        || !player[1].is_finite()
+        || !target[0].is_finite()
+        || !target[1].is_finite()
+    {
+        return (0, 0);
+    }
+    let dx = target[0] - player[0];
+    let dy = target[1] - player[1];
+    let distance = dx.hypot(dy);
+    if distance <= CLICK_ARRIVAL_RADIUS {
+        return (0, 0);
+    }
+    let step = if run { RUN_STEP_FIXED } else { MOVE_STEP_FIXED };
+    let travel = step.min(distance);
+    let scale = travel / distance;
+    ((dx * scale).round() as i32, (dy * scale).round() as i32)
+}
+
+/// True when two ground clicks form a run double-click.
+pub fn is_double_click(
+    previous: Option<(Instant, (f32, f32))>,
+    now: Instant,
+    cursor: (f32, f32),
+) -> bool {
+    let Some((previous_time, previous_cursor)) = previous else {
+        return false;
+    };
+    if !cursor.0.is_finite() || !cursor.1.is_finite() {
+        return false;
+    }
+    let elapsed = now.saturating_duration_since(previous_time);
+    if elapsed > Duration::from_millis(DOUBLE_CLICK_WINDOW_MS) {
+        return false;
+    }
+    let dx = cursor.0 - previous_cursor.0;
+    let dy = cursor.1 - previous_cursor.1;
+    dx * dx + dy * dy <= DOUBLE_CLICK_DISTANCE * DOUBLE_CLICK_DISTANCE
+}
+
+/// Context hover item under the pointer in the game view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LmbWorldHover {
+    /// Living non-player character. `attackable` selects fight versus talk.
+    Character { id: CharacterId, attackable: bool },
+    /// Nearest in-range world object, item, door, or cart under the pointer.
+    Target {
+        target: WorldTarget,
+        hover: HoverTarget,
+    },
+}
+
+impl LmbWorldHover {
+    /// Manual cursor-hover category for this target.
+    pub fn hover_target(&self) -> HoverTarget {
+        match self {
+            Self::Character { attackable, .. } => {
+                if *attackable {
+                    HoverTarget::AttackableCharacter
+                } else {
+                    HoverTarget::TalkableCharacter
+                }
+            }
+            Self::Target { hover, .. } => *hover,
+        }
+    }
+
+    /// Resolve the seven-state cursor model for this hover.
+    pub fn cursor_state(&self, cutscene: bool, target_action_active: bool) -> CursorState {
+        CursorContext {
+            cutscene,
+            hover: self.hover_target(),
+            target_action_active,
+            target_valid: target_action_active && !cutscene,
+        }
+        .resolve()
+    }
+}
+
+fn hover_target_for_world_target(target: &WorldTarget) -> HoverTarget {
+    match target {
+        WorldTarget::WorldItem { .. } => HoverTarget::PickableItem,
+        WorldTarget::Object { .. } | WorldTarget::Door { .. } | WorldTarget::Cart { .. } => {
+            HoverTarget::UsableObject
+        }
+        WorldTarget::Character { .. } => HoverTarget::TalkableCharacter,
+    }
+}
+
+/// Resolve the world context target under a 640x480 canvas pointer in
+/// interaction range. Living characters use the shared projected body hit
+/// test; remaining world targets are projected at their ground point. Ties
+/// prefer the first deterministic target from the session ordering.
+pub fn world_hover_at_cursor(
+    session: &GameSession,
+    camera: Camera,
+    output_size: (u32, u32),
+    pointer: (f32, f32),
+    radius: f32,
+) -> Option<LmbWorldHover> {
+    if !pointer.0.is_finite() || !pointer.1.is_finite() || !radius.is_finite() || radius < 0.0 {
+        return None;
+    }
+    if let Some(id) = target_character_at_screen_position(
+        session,
+        session.map(),
+        camera,
+        output_size,
+        pointer,
+        radius,
+    ) {
+        let attackable = session.entities().character(id).is_ok_and(|character| {
+            character.ai.alignment == Some(Alignment::Bad) || session.combat_target() == Some(id)
+        });
+        return Some(LmbWorldHover::Character { id, attackable });
+    }
+    let world = session.map()?;
+    let mut best: Option<(f32, LmbWorldHover)> = None;
+    for target in session.world_targets_in_range() {
+        if matches!(target, WorldTarget::Character { .. }) {
+            continue;
+        }
+        let position = target.position();
+        let height = world
+            .height_at(i32::from(position.x), i32::from(position.y))
+            .map(|value| value as f32)
+            .unwrap_or(position.z as f32);
+        let Some(anchor) = project_world_position(
+            camera,
+            output_size,
+            [f32::from(position.x), f32::from(position.y), height],
+        ) else {
+            continue;
+        };
+        let canvas_anchor = output_to_ui_point(anchor[0], anchor[1], output_size.0, output_size.1);
+        let dx = canvas_anchor.0 - pointer.0;
+        let dy = canvas_anchor.1 - pointer.1;
+        let distance_sq = dx * dx + dy * dy;
+        if distance_sq > radius * radius {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(best_distance, _)| distance_sq < *best_distance)
+        {
+            let hover = hover_target_for_world_target(&target);
+            best = Some((distance_sq, LmbWorldHover::Target { target, hover }));
+        }
+    }
+    best.map(|(_, hover)| hover)
+}
+
+/// Outcome of one context-dependent primary world click.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorldClickOutcome {
+    MoveToLocation,
+    Disabled,
+    BlockedInvalidTarget,
+    NoTarget,
+    Interaction {
+        hover: HoverTarget,
+        outcome: WorldInteractionOutcome,
+    },
+    Attack {
+        selection: Option<TargetSelectionOutcome>,
+        attack: PlayerAttackOutcome,
+    },
+}
+
+impl WorldClickOutcome {
+    /// HUD feedback line for outcomes that produce a visible result.
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::MoveToLocation | Self::Disabled => None,
+            Self::BlockedInvalidTarget => Some("That target action is not valid".to_owned()),
+            Self::NoTarget => Some("No target under the cursor".to_owned()),
+            Self::Interaction { outcome, .. } => Some(outcome.message()),
+            Self::Attack { selection, attack } => Some(match (selection, attack) {
+                (
+                    Some(TargetSelectionOutcome::Selected { target_name, .. }),
+                    PlayerAttackOutcome::Hit { damage, died, .. },
+                ) => {
+                    let suffix = if *died { " (defeated)" } else { "" };
+                    format!("Attacked {target_name} for {damage}{suffix}")
+                }
+                (Some(TargetSelectionOutcome::TargetNotAlive { target_name, .. }), _) => {
+                    format!("{target_name} is not alive")
+                }
+                _ => player_attack_status(attack),
+            }),
+        }
+    }
+}
+
+/// Execute a context-dependent LMB world action against the session. The
+/// window calls this after dialogue priority and cutscene suppression.
+pub fn execute_world_context_click(
+    session: &mut GameSession,
+    hover: Option<&LmbWorldHover>,
+    action: CursorClickAction,
+    cutscene: bool,
+) -> WorldClickOutcome {
+    if cutscene {
+        return WorldClickOutcome::Disabled;
+    }
+    match action {
+        CursorClickAction::MoveToLocation => WorldClickOutcome::MoveToLocation,
+        CursorClickAction::Disabled => WorldClickOutcome::Disabled,
+        CursorClickAction::BlockedInvalidTarget => WorldClickOutcome::BlockedInvalidTarget,
+        CursorClickAction::InteractObject
+        | CursorClickAction::PickupItem
+        | CursorClickAction::TalkToCharacter => {
+            let Some(hover) = hover else {
+                return WorldClickOutcome::NoTarget;
+            };
+            let target = match hover {
+                LmbWorldHover::Target { target, .. } => target.clone(),
+                LmbWorldHover::Character { id, .. } => {
+                    let Ok(character) = session.entities().character(*id) else {
+                        return WorldClickOutcome::NoTarget;
+                    };
+                    WorldTarget::Character {
+                        id: character.id,
+                        name: character.script_id.clone(),
+                        position: character.position,
+                        distance: 0.0,
+                    }
+                }
+            };
+            let outcome = session.interact_with_world_target(&target);
+            WorldClickOutcome::Interaction {
+                hover: hover.hover_target(),
+                outcome,
+            }
+        }
+        CursorClickAction::AttackCharacter | CursorClickAction::ExecuteTarget => {
+            let Some(hover) = hover else {
+                return WorldClickOutcome::NoTarget;
+            };
+            let LmbWorldHover::Character { id, .. } = hover else {
+                return WorldClickOutcome::BlockedInvalidTarget;
+            };
+            let selection = session.target_select_id(*id);
+            let attack = session.player_attack_current();
+            WorldClickOutcome::Attack {
+                selection: Some(selection),
+                attack,
+            }
+        }
+    }
 }
 
 /// How the windowed session entered play. Only a fresh New Game uses the
@@ -293,6 +631,11 @@ struct GameWindowApp {
     pointer_capture: PointerCaptureState,
     focused: bool,
     right_button_down: bool,
+    left_button_down: bool,
+    click_destination: Option<[f32; 2]>,
+    click_run: bool,
+    last_ground_click: Option<(Instant, (f32, f32))>,
+    run_state: RunState,
     camera_pan: (f32, f32),
     dialogue_render_options: DialogueRenderOptions,
     dialogue_log_enabled: bool,
@@ -363,6 +706,7 @@ impl GameWindowApp {
         let inventory_options = InventoryViewOptions::from_qol(qol);
         let inventory_tooltips = qol.item_tooltips && ctx.resolved.effective.options.tooltips;
         let quicksave_enabled = ctx.resolved.effective.save.quicksave;
+        let options_always_run = ctx.resolved.effective.options.always_run;
         let present_options = present_options_from_display(&ctx.resolved.effective.display);
         let config_path = ctx.resolved.config_path.path.clone();
         let state_path = window_state_path(&config_path);
@@ -390,6 +734,14 @@ impl GameWindowApp {
             pointer_capture,
             focused: false,
             right_button_down: false,
+            left_button_down: false,
+            click_destination: None,
+            click_run: false,
+            last_ground_click: None,
+            run_state: RunState {
+                options_always_run,
+                ..RunState::default()
+            },
             camera_pan: (0.0, 0.0),
             dialogue_render_options,
             dialogue_log_enabled,
@@ -782,6 +1134,9 @@ impl GameWindowApp {
         self.accumulated = Duration::ZERO;
         self.held_keys.clear();
         self.right_button_down = false;
+        self.left_button_down = false;
+        self.click_destination = None;
+        self.click_run = false;
         self.refresh_pointer_capture();
     }
 
@@ -920,6 +1275,10 @@ impl GameWindowApp {
         self.dialogue_log_open = false;
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
+        self.left_button_down = false;
+        self.click_destination = None;
+        self.click_run = false;
+        self.last_ground_click = None;
         self.refresh_pointer_capture();
         if let Some(arbiter) = self.camera_arbiter.as_mut() {
             arbiter.reset_controls();
@@ -1088,6 +1447,7 @@ impl GameWindowApp {
         self.audio.apply_base_volumes(volumes);
         self.session.audio_mut().set_volumes(volumes);
         self.inventory_tooltips = effective.qol.item_tooltips && effective.options.tooltips;
+        self.run_state.options_always_run = effective.options.always_run;
         self.session
             .dialogue_mut()
             .set_timing(dialogue_timing_for_text_display(
@@ -1335,6 +1695,9 @@ impl GameWindowApp {
                 self.accumulated = Duration::ZERO;
                 self.held_keys.clear();
                 self.right_button_down = false;
+                self.left_button_down = false;
+                self.click_destination = None;
+                self.click_run = false;
                 self.refresh_pointer_capture();
             } else {
                 self.begin_transition(PendingSceneAction::Quit);
@@ -1707,10 +2070,24 @@ impl GameWindowApp {
                         | InputAction::MoveRight
                         | InputAction::MoveUp
                         | InputAction::MoveDown
+                        | InputAction::Run
                         | InputAction::ZoomCamera
                 )
             }) {
                 self.held_keys.insert(code);
+                if actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        InputAction::MoveLeft
+                            | InputAction::MoveRight
+                            | InputAction::MoveUp
+                            | InputAction::MoveDown
+                    )
+                }) {
+                    // Keyboard movement takes over from a pending click path.
+                    self.click_destination = None;
+                    self.click_run = false;
+                }
                 if actions.contains(&InputAction::ZoomCamera) {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.set_zoom_held(true);
@@ -1758,6 +2135,7 @@ impl GameWindowApp {
                     InputAction::ToggleInventory => {
                         if matches!(self.screens.top(), Some(Screen::Inventory(_))) {
                             self.screens.pop();
+                            self.reset_click_move();
                             self.refresh_pointer_capture();
                             return;
                         }
@@ -1765,6 +2143,7 @@ impl GameWindowApp {
                     InputAction::ToggleJournal => {
                         if matches!(self.screens.top(), Some(Screen::Journal(_))) {
                             self.screens.pop();
+                            self.reset_click_move();
                             self.refresh_pointer_capture();
                             return;
                         }
@@ -1778,6 +2157,13 @@ impl GameWindowApp {
                     _ => {}
                 }
             }
+            if screen_shortcut_for_actions(&actions, true, false)
+                == Some(ScreenShortcut::BackToGame)
+            {
+                let outcome = self.screens.handle_input(ScreenInput::Back);
+                self.handle_screen_outcome(outcome, event_loop);
+                return;
+            }
             if let Some(input) = screen_input_for_actions(&actions) {
                 if let Some(action) = self.screens.inventory_action(input) {
                     self.perform_inventory_action(action);
@@ -1787,110 +2173,394 @@ impl GameWindowApp {
             }
             return;
         }
+        let cutscene = self.session.cutscene_active();
+        if let Some(shortcut) = screen_shortcut_for_actions(&actions, false, cutscene) {
+            match shortcut {
+                ScreenShortcut::OpenPanel(panel) => {
+                    self.open_manual_panel(panel);
+                }
+                ScreenShortcut::BackToGame => {}
+                ScreenShortcut::SkipSpeech => {
+                    if !self.session.skip_speech() {
+                        self.set_feedback("Nothing to skip".to_owned());
+                    }
+                }
+                ScreenShortcut::SkipCutscene => self.perform_skip_cutscene(),
+            }
+            return;
+        }
         if let Some(action) = route_target_action {
             self.perform_target_action(action);
             return;
         }
         for action in actions {
-            match action {
-                InputAction::Pause => {
-                    if self.dialogue_log_open {
-                        self.dialogue_log_open = false;
-                        self.status = None;
-                    } else {
-                        self.open_pause_screen();
-                        self.held_keys.clear();
-                        self.right_button_down = false;
-                        self.refresh_pointer_capture();
-                    }
-                }
-                InputAction::SkipSpeech => {
-                    let _ = self.session.skip_speech();
-                }
-                InputAction::Attack => self.perform_player_attack(),
-                InputAction::Interact => self.perform_player_interact(),
-                InputAction::Examine => self.perform_player_examine(),
-                InputAction::TakeAll => self.perform_player_take_all(),
-                InputAction::UseKey => self.perform_player_use_key(),
-                InputAction::Drop => self.perform_player_drop(),
-                InputAction::ToggleInventory => {
-                    self.open_inventory_screen();
-                    self.held_keys.clear();
-                    self.right_button_down = false;
-                    self.refresh_pointer_capture();
-                    self.status = None;
-                }
-                InputAction::ToggleJournal => {
-                    self.open_journal_screen();
-                    self.held_keys.clear();
-                    self.right_button_down = false;
-                    self.refresh_pointer_capture();
-                    self.status = None;
-                }
-                InputAction::InventoryFilterCycle => {}
-                InputAction::ToggleDialogueLog => {
-                    if self.dialogue_log_enabled {
-                        self.dialogue_log_open = !self.dialogue_log_open;
-                        self.status = None;
-                    }
-                }
-                InputAction::Save => self.perform_save_action(),
-                InputAction::Quicksave => self.perform_quicksave(),
-                InputAction::Quickload => self.perform_quickload(),
-                InputAction::CameraSpinLeft => {
-                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                        arbiter.add_yaw(super::camera::PLAYER_YAW_STEP);
-                    }
-                }
-                InputAction::CameraSpinRight => {
-                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                        arbiter.add_yaw(-super::camera::PLAYER_YAW_STEP);
-                    }
-                }
-                InputAction::CameraFront => {
-                    if let Some(facing) = self.player_facing() {
-                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                            arbiter.set_camera_front(facing);
-                        }
-                    }
-                }
-                InputAction::CameraBehind => {
-                    if let Some(facing) = self.player_facing() {
-                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                            arbiter.set_camera_behind(facing);
-                        }
-                    }
-                }
-                InputAction::ZoomCamera => {
-                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                        arbiter.set_zoom_held(true);
-                    }
-                }
-                InputAction::AdjustGamma => {
-                    if let PhysicalKey::Code(code) = event.physical_key {
-                        let delta = match code {
-                            KeyCode::F2 => -1,
-                            KeyCode::F3 => 1,
-                            _ => 0,
-                        };
-                        if delta != 0 {
-                            self.adjust_gamma(delta);
-                        }
-                    }
-                }
-                InputAction::ChoiceRow(row) => {
-                    if self.number_choices && self.session.dialogue().menu_active() {
-                        let row = usize::from(row);
-                        if let Err(error) = self.session.choose_row(row) {
-                            self.set_feedback(format!("choice row {} failed: {error}", row + 1));
-                        } else {
-                            self.hovered_dialogue_row = None;
-                        }
-                    }
-                }
-                _ => {}
+            if self.handle_gameplay_action(action, code) {
+                return;
             }
         }
+    }
+
+    /// Open a manual panel shortcut, or report explicitly when its backing
+    /// screen/system is not implemented in this branch.
+    fn open_manual_panel(&mut self, panel: PanelScreen) {
+        match panel {
+            PanelScreen::Inventory => {
+                self.open_inventory_screen();
+                self.reset_input_state_after_screen_open();
+            }
+            PanelScreen::Journal => {
+                self.open_journal_screen();
+                self.reset_input_state_after_screen_open();
+            }
+            PanelScreen::Save => {
+                self.open_save_game_screen();
+                self.reset_input_state_after_screen_open();
+            }
+            PanelScreen::Load => {
+                self.open_load_game_screen();
+                self.reset_input_state_after_screen_open();
+            }
+            PanelScreen::Options => {
+                self.open_options_screen();
+                self.reset_input_state_after_screen_open();
+            }
+            PanelScreen::Character => {
+                self.set_feedback(format!(
+                    "Character panel is not available: {}",
+                    InputAction::ToggleCharacter.support_status().reason()
+                ));
+            }
+            PanelScreen::Combo => {
+                self.set_feedback(format!(
+                    "Combo panel is not available: {}",
+                    InputAction::ToggleCombo.support_status().reason()
+                ));
+            }
+        }
+    }
+
+    fn reset_click_move(&mut self) {
+        self.left_button_down = false;
+        self.click_destination = None;
+        self.click_run = false;
+        self.last_ground_click = None;
+    }
+
+    fn reset_input_state_after_screen_open(&mut self) {
+        self.held_keys.clear();
+        self.right_button_down = false;
+        self.reset_click_move();
+        self.refresh_pointer_capture();
+        self.status = None;
+    }
+
+    fn perform_skip_cutscene(&mut self) {
+        let skipped = self.session.skip_cutscene();
+        self.reset_click_move();
+        if skipped {
+            self.held_keys.clear();
+            self.refresh_pointer_capture();
+            self.set_feedback("Cutscene skipped".to_owned());
+        } else {
+            self.set_feedback("No active cutscene".to_owned());
+        }
+    }
+
+    /// Exhaustive in-game action handler. Returns `true` when the action was
+    /// consumed so a key with several bindings resolves to one deterministic
+    /// consumer.
+    fn handle_gameplay_action(&mut self, action: InputAction, code: KeyCode) -> bool {
+        match action {
+            InputAction::MenuUp
+            | InputAction::MenuDown
+            | InputAction::MenuLeft
+            | InputAction::MenuRight
+            | InputAction::PauseYes
+            | InputAction::PauseNo
+            | InputAction::PauseToggle => false,
+            InputAction::Confirm => {
+                self.set_feedback("Nothing to confirm".to_owned());
+                true
+            }
+            InputAction::Back => {
+                self.set_feedback("No screen to go back from".to_owned());
+                true
+            }
+            InputAction::Pause => {
+                if self.dialogue_log_open {
+                    self.dialogue_log_open = false;
+                    self.status = None;
+                } else {
+                    self.open_pause_screen();
+                    self.held_keys.clear();
+                    self.right_button_down = false;
+                    self.reset_click_move();
+                    self.refresh_pointer_capture();
+                }
+                true
+            }
+            InputAction::SkipSpeech => {
+                if !self.session.skip_speech() {
+                    self.set_feedback("Nothing to skip".to_owned());
+                }
+                true
+            }
+            InputAction::MoveLeft
+            | InputAction::MoveRight
+            | InputAction::MoveUp
+            | InputAction::MoveDown => true,
+            InputAction::Run => true,
+            InputAction::ToggleAlwaysRun => {
+                let active = self.run_state.toggle_caps_lock();
+                self.set_feedback(if active {
+                    "Always Run: On".to_owned()
+                } else {
+                    "Always Run: Off".to_owned()
+                });
+                true
+            }
+            InputAction::Attack => {
+                self.perform_player_attack();
+                true
+            }
+            InputAction::Interact => {
+                self.perform_player_interact();
+                true
+            }
+            InputAction::Examine => {
+                self.perform_player_examine();
+                true
+            }
+            InputAction::TakeAll => {
+                self.perform_player_take_all();
+                true
+            }
+            InputAction::UseKey => {
+                self.perform_player_use_key();
+                true
+            }
+            InputAction::Drop => {
+                self.perform_player_drop();
+                true
+            }
+            InputAction::ToggleInventory => {
+                self.open_manual_panel(PanelScreen::Inventory);
+                true
+            }
+            InputAction::ToggleJournal => {
+                self.open_manual_panel(PanelScreen::Journal);
+                true
+            }
+            InputAction::InventoryFilterCycle => {
+                self.set_feedback("Open the inventory screen to cycle the filter".to_owned());
+                true
+            }
+            InputAction::InventoryEquip
+            | InputAction::InventoryUnequip
+            | InputAction::InventoryDrop
+            | InputAction::InventoryExamine => {
+                self.set_feedback("Open the inventory screen to use that action".to_owned());
+                true
+            }
+            InputAction::ToggleDialogueLog => {
+                if self.dialogue_log_enabled {
+                    self.dialogue_log_open = !self.dialogue_log_open;
+                    self.status = None;
+                } else {
+                    self.set_feedback("Dialogue log is disabled".to_owned());
+                }
+                true
+            }
+            InputAction::Save => {
+                self.perform_save_action();
+                true
+            }
+            InputAction::Quicksave => {
+                self.perform_quicksave();
+                true
+            }
+            InputAction::Quickload => {
+                self.perform_quickload();
+                true
+            }
+            InputAction::ChoiceRow(row) => {
+                if self.number_choices && self.session.dialogue().menu_active() {
+                    let row = usize::from(row);
+                    if let Err(error) = self.session.choose_row(row) {
+                        self.set_feedback(format!("choice row {} failed: {error}", row + 1));
+                    } else {
+                        self.hovered_dialogue_row = None;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            InputAction::SkipCutscene => {
+                self.perform_skip_cutscene();
+                true
+            }
+            InputAction::SelectPotionsScrolls
+            | InputAction::SelectMagicBooks
+            | InputAction::SelectRangedWeapons
+            | InputAction::SelectMeleeWeapons
+            | InputAction::SelectFood
+            | InputAction::SelectMiscellaneous
+            | InputAction::CycleActionForward
+            | InputAction::CycleActionBackward
+            | InputAction::ActivateActionSlot(_)
+            | InputAction::ActivateCombo(_)
+            | InputAction::ToggleCharacter
+            | InputAction::ToggleCombo => {
+                self.set_feedback(format!(
+                    "Action not available: {}",
+                    action.support_status().reason()
+                ));
+                true
+            }
+            InputAction::CameraSpinLeft => {
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.add_yaw(super::camera::PLAYER_YAW_STEP);
+                }
+                true
+            }
+            InputAction::CameraSpinRight => {
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.add_yaw(-super::camera::PLAYER_YAW_STEP);
+                }
+                true
+            }
+            InputAction::CameraFront => {
+                if let Some(facing) = self.player_facing() {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_camera_front(facing);
+                    }
+                }
+                true
+            }
+            InputAction::CameraBehind => {
+                if let Some(facing) = self.player_facing() {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_camera_behind(facing);
+                    }
+                }
+                true
+            }
+            InputAction::ZoomCamera => {
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.set_zoom_held(true);
+                }
+                true
+            }
+            InputAction::AdjustGamma => {
+                let delta = match code {
+                    KeyCode::F2 => -1,
+                    KeyCode::F3 => 1,
+                    _ => 0,
+                };
+                if delta != 0 {
+                    self.adjust_gamma(delta);
+                    true
+                } else {
+                    false
+                }
+            }
+            InputAction::TargetCancel => {
+                self.perform_target_action(InputAction::TargetCancel);
+                true
+            }
+            InputAction::TargetNearest => {
+                self.perform_target_action(InputAction::TargetNearest);
+                true
+            }
+            InputAction::TargetLeft => {
+                self.perform_target_action(InputAction::TargetLeft);
+                true
+            }
+            InputAction::TargetRight => {
+                self.perform_target_action(InputAction::TargetRight);
+                true
+            }
+            InputAction::OpenSaveScreen => {
+                self.open_manual_panel(PanelScreen::Save);
+                true
+            }
+            InputAction::OpenLoadScreen => {
+                self.open_manual_panel(PanelScreen::Load);
+                true
+            }
+            InputAction::OpenOptions => {
+                self.open_manual_panel(PanelScreen::Options);
+                true
+            }
+            InputAction::PanelBack => {
+                self.set_feedback("No panel is open".to_owned());
+                true
+            }
+        }
+    }
+
+    fn shift_held(&self) -> bool {
+        self.held_keys.iter().any(|held| {
+            self.bindings
+                .actions_for_key(*held)
+                .contains(&InputAction::Run)
+        })
+    }
+
+    fn projection_camera(&self) -> Option<Camera> {
+        self.terrain.as_ref().map(TerrainView::camera).or_else(|| {
+            self.camera_arbiter
+                .as_ref()
+                .map(|arbiter| arbiter.decision().camera)
+        })
+    }
+
+    fn render_output_size(&self) -> (u32, u32) {
+        self.renderer
+            .as_ref()
+            .map(Renderer::output_size)
+            .unwrap_or((UI_CANVAS_WIDTH, UI_CANVAS_HEIGHT))
+    }
+
+    fn player_ground_point(&self) -> Option<[f32; 2]> {
+        let player = self.session.entities().find_character_by_name("P")?;
+        Some([f32::from(player.position.x), f32::from(player.position.y)])
+    }
+
+    fn player_world_z(&self) -> Option<f32> {
+        let player = self.session.entities().find_character_by_name("P")?;
+        let world = self.session.map()?;
+        Some(
+            world
+                .height_at(i32::from(player.position.x), i32::from(player.position.y))
+                .map(|height| height as f32)
+                .unwrap_or(player.position.z as f32),
+        )
+    }
+
+    fn ground_point_at_cursor(&self) -> Option<[f32; 2]> {
+        let camera = self.projection_camera()?;
+        let world = self.session.map()?;
+        let z = self.player_world_z().unwrap_or(0.0);
+        screen_to_ground_point(
+            camera,
+            self.render_output_size(),
+            self.cursor_canvas,
+            world,
+            z,
+        )
+    }
+
+    fn hover_at_cursor(&self) -> Option<LmbWorldHover> {
+        let camera = self.projection_camera()?;
+        world_hover_at_cursor(
+            &self.session,
+            camera,
+            self.render_output_size(),
+            self.cursor_canvas,
+            WORLD_TARGET_SCREEN_RADIUS,
+        )
     }
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
@@ -1928,18 +2598,55 @@ impl GameWindowApp {
                     self.hovered_dialogue_row = None;
                 }
             }
+            self.left_button_down = false;
             return;
         }
         if self.session.dialogue().is_speaking() {
             let _ = self.session.skip_speech();
             self.hovered_dialogue_row = None;
+            self.left_button_down = false;
             return;
         }
-        if let Some(id) = self.hovered_target_at_cursor() {
-            let outcome = self.session.target_select_id(id);
-            self.apply_target_outcome(outcome);
+        let cutscene = self.session.cutscene_active();
+        let hover = self.hover_at_cursor();
+        let hover_target = hover
+            .as_ref()
+            .map(LmbWorldHover::hover_target)
+            .unwrap_or(HoverTarget::None);
+        let cursor = CursorContext {
+            cutscene,
+            hover: hover_target,
+            target_action_active: false,
+            target_valid: false,
         }
-        self.perform_player_attack();
+        .resolve();
+        let PrimaryClickIntent::World(action) = primary_click_intent(false, false, cursor) else {
+            return;
+        };
+        let outcome =
+            execute_world_context_click(&mut self.session, hover.as_ref(), action, cutscene);
+        match outcome {
+            WorldClickOutcome::MoveToLocation => {
+                let now = Instant::now();
+                let double = is_double_click(self.last_ground_click, now, self.cursor_canvas);
+                self.last_ground_click = Some((now, self.cursor_canvas));
+                self.click_run = double;
+                if let Some(point) = self.ground_point_at_cursor() {
+                    self.click_destination = Some(point);
+                } else {
+                    self.click_destination = None;
+                }
+            }
+            other => {
+                self.click_destination = None;
+                self.click_run = false;
+                self.session.refresh_world_target();
+                if let Some(message) = other.message() {
+                    self.set_feedback(message);
+                }
+                self.prune_hovered_target();
+            }
+        }
     }
 
     fn update_cursor_hover(&mut self) {
@@ -1979,13 +2686,54 @@ impl GameWindowApp {
         if !self.in_game || !self.screens.is_empty() {
             return;
         }
+        let shift_held = self.shift_held();
+        let keyboard_run = self.run_state.should_run(shift_held);
         let input = self.bindings.movement_input(&self.held_keys);
         if input.0 != 0.0 || input.1 != 0.0 {
+            self.click_destination = None;
+            self.click_run = false;
             let camera = self.active_movement_camera();
-            let (step_x, step_y) = movement_step(input, camera);
+            let (step_x, step_y) = movement_step_with_run(input, camera, keyboard_run);
             if (step_x != 0 || step_y != 0) && self.session.move_player(step_x, step_y) {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.clear_zoom();
+                }
+            }
+        } else if self.session.cutscene_active() || self.dialogue_is_active() {
+            self.click_destination = None;
+            self.click_run = false;
+        } else {
+            if self.left_button_down {
+                if let Some(point) = self.ground_point_at_cursor() {
+                    self.click_destination = Some(point);
+                }
+            }
+            if let Some(destination) = self.click_destination {
+                if let Some(player) = self.player_ground_point() {
+                    let run = self.run_state.should_run(shift_held) || self.click_run;
+                    let (step_x, step_y) = click_move_step(player, destination, run);
+                    if step_x == 0 && step_y == 0 {
+                        self.click_destination = None;
+                        self.click_run = false;
+                    } else if self.session.move_player(step_x, step_y) {
+                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                            arbiter.clear_zoom();
+                        }
+                        if let Some(moved) = self.player_ground_point() {
+                            let dx = destination[0] - moved[0];
+                            let dy = destination[1] - moved[1];
+                            if dx * dx + dy * dy <= CLICK_ARRIVAL_RADIUS * CLICK_ARRIVAL_RADIUS {
+                                self.click_destination = None;
+                                self.click_run = false;
+                            }
+                        }
+                    } else {
+                        // Blocked by collision/walkability: stop deterministically.
+                        self.click_destination = None;
+                        self.click_run = false;
+                    }
+                } else {
+                    self.click_destination = None;
                 }
             }
         }
@@ -2199,6 +2947,9 @@ impl ApplicationHandler for GameWindowApp {
                 self.focused = focused;
                 if !focused {
                     self.right_button_down = false;
+                    self.left_button_down = false;
+                    self.click_destination = None;
+                    self.click_run = false;
                     self.held_keys.clear();
                     self.suppressed_skip_keys.clear();
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
@@ -2238,11 +2989,16 @@ impl ApplicationHandler for GameWindowApp {
                 self.update_cursor_hover();
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
             } => {
-                self.handle_mouse_click(event_loop);
+                if state == ElementState::Pressed {
+                    self.left_button_down = self.in_game && self.screens.is_empty();
+                    self.handle_mouse_click(event_loop);
+                } else {
+                    self.left_button_down = false;
+                }
             }
             WindowEvent::MouseInput {
                 state,
@@ -3141,7 +3897,6 @@ mod tests {
         // The same fixed diagonal length stays normalized after rotation.
         let (diagonal_x, diagonal_y) = movement_step(diagonal, Some(yaw_90));
         assert_eq!((diagonal_x, diagonal_y), (68, 68));
-
     }
 
     #[test]

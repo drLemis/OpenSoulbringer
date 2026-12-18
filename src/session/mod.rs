@@ -1319,7 +1319,8 @@ impl GameSession {
             {
                 return None;
             }
-            if !world.walkable_for_actor_at(target_x, target_y) || door_blocked(target_x, target_y) {
+            if !world.walkable_for_actor_at(target_x, target_y) || door_blocked(target_x, target_y)
+            {
                 return None;
             }
             let to = WorldPoint::new(target_x as f32, target_y as f32);
@@ -1711,6 +1712,73 @@ impl GameSession {
         if self.pending_job.is_none() && self.wait_is_ready() {
             self.pending_wait = None;
         }
+    }
+
+    /// True while a scripted cutscene/sequence owns presentation state or a
+    /// blocking cutscene-style wait. Used to suppress world clicks and resolve
+    /// the `.` skip shortcut contextually.
+    pub fn cutscene_active(&self) -> bool {
+        self.dialogue.widescreen()
+            || !self.presentation.active_captures.is_empty()
+            || !self.dialogue.pending_control_names().is_empty()
+            || !self.presentation.scheduled_notifications.is_empty()
+            || matches!(
+                self.pending_wait,
+                Some(PendingWait::Character { .. } | PendingWait::Fade | PendingWait::Camera)
+            )
+    }
+
+    /// Cancel the active scripted cutscene/sequence (`.` SkipCutscene).
+    ///
+    /// Drops the suspended script job and its wait, clears active captures and
+    /// queued capture notifications, releases pending character controls,
+    /// stops scripted controllers on the affected actors, restores gameplay
+    /// presentation state (widescreen off, normal camera, HUD cursor/mouse),
+    /// and clears dialogue speech/choices. Returns `true` when there was an
+    /// active cutscene/sequence to cancel. Deterministic for replay/tests.
+    pub fn skip_cutscene(&mut self) -> bool {
+        let active =
+            self.cutscene_active() || self.pending_job.is_some() || self.pending_wait.is_some();
+        if !active {
+            return false;
+        }
+        let mut cleanup = BTreeSet::new();
+        for key in self.presentation.active_captures.keys() {
+            cleanup.insert(key.to_ascii_lowercase());
+        }
+        for name in self.dialogue.pending_control_names() {
+            cleanup.insert(name.to_ascii_lowercase());
+        }
+        self.presentation.active_captures.clear();
+        self.presentation.scheduled_notifications.clear();
+        self.pending_job = None;
+        self.pending_wait = None;
+        self.dialogue.clear_pending_controls();
+        self.dialogue.skip();
+        self.dialogue.set_widescreen(false);
+        self.presentation.ui_toggles.photo_mode = false;
+        self.presentation.ui_toggles.mouse_visible = true;
+        self.presentation.camera.normal_cam();
+        self.presentation.fade.snap_to(0);
+        self.animations.cancel_captures();
+        for name in cleanup {
+            let character_id = self
+                .entities
+                .find_character_by_name(&name)
+                .map(|character| character.id);
+            if let Ok(character) = self.entities.character_by_name_mut(&name) {
+                character.ai.animation = None;
+            }
+            if let Some(id) = character_id {
+                if let Some(actor_id) = self.ai_actor_for_character.get(&id).copied() {
+                    let _ = self.ai.clear_controllers(actor_id);
+                }
+            }
+        }
+        self.mirror_ai_to_entities();
+        self.sync_animations_from_world();
+        self.audio.drain();
+        true
     }
 
     /// Complete a pending character control action (`UUComplete`).
