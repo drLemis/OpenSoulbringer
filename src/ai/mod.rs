@@ -57,10 +57,10 @@ pub use collision::{
 };
 pub use controller::{
     ATTACK_APPROACH_EXIT_DISTANCE, ATTACK_APPROACH_START_DISTANCE, ATTACK_COOLDOWN_BASE,
-    ATTACK_COOLDOWN_JITTER, AttackController, AttackPhase, AttackStyle, Controller, ControllerKind,
-    ControllerLabel, ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, EngageController, EngageTarget,
-    FOLLOW_RANGE_LONG, FOLLOW_RANGE_NORMAL, FollowController, LookAtController, LookAtTarget,
-    MoveToController, MovementState, RESTRICTED_ATTACK_LEASH_DISTANCE,
+    ATTACK_COOLDOWN_JITTER, AiAttackTiming, AttackController, AttackPhase, AttackStyle, Controller,
+    ControllerKind, ControllerLabel, ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, EngageController,
+    EngageTarget, FOLLOW_RANGE_LONG, FOLLOW_RANGE_NORMAL, FollowController, LookAtController,
+    LookAtTarget, MoveToController, MovementState, RESTRICTED_ATTACK_LEASH_DISTANCE,
     RESTRICTED_WANDER_LEASH_DISTANCE, RESTRICTED_WANDER_RETURN_DISTANCE,
     WANDER_MAX_REFILL_WAYPOINTS, WANDER_PATH_MARGIN, WanderController, WanderPhase,
 };

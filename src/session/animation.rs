@@ -9,6 +9,7 @@ use crate::combat::CombatEvent;
 use crate::entity::{CharacterId, WalkMode as EntityWalkMode};
 
 use super::GameSession;
+use super::ai_combat::action_attack_animation;
 
 impl GameSession {
     /// Deterministic per-actor animation runtime.
@@ -88,6 +89,14 @@ impl GameSession {
         match event {
             CombatEvent::AttackStarted { actor, .. } => {
                 self.animations.trigger_attack(CharacterId(*actor));
+            }
+            CombatEvent::ActionAttackStarted {
+                actor, animation, ..
+            } => {
+                self.animations.trigger_action_attack(
+                    CharacterId(*actor),
+                    &action_attack_animation(animation),
+                );
             }
             CombatEvent::DamageApplied { target, died, .. } if !*died => {
                 self.animations.trigger_hurt(CharacterId(*target), None);

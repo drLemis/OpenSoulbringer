@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use super::actions::{ActionAnimationSelection, AttackActionProfile};
 use super::damage::{
     CONTACT_198_BASE_DAMAGE, CONTACT_198_WEIGHTS, CONTACT_C8_BASE_DAMAGE, CONTACT_C8_WEIGHTS,
     RAND_SCALE, armored_damage, elemental_resistance_delta, trunc_f64_to_i32,
@@ -166,9 +167,15 @@ pub struct AttackRequest {
 pub enum AttackPhase {
     /// No attack controller and no cooldown.
     Idle,
-    /// The attack window (`1200 ms` default) is running.
+    /// Attack windup from decoded action frame data (not used by legacy
+    /// wrapper-only slots, which start directly in `Active`).
+    Windup,
+    /// The active attack window (`1200 ms` default) is running.
     Active,
-    /// The window closed; the shared cooldown (`2500 ms` default) is running.
+    /// Post-active recovery from decoded action frame data.
+    Recovery,
+    /// The active/recovery window closed; the shared cooldown (`2500 ms`
+    /// default) is running.
     Cooldown,
 }
 
@@ -193,6 +200,11 @@ pub enum AttackIssueOutcome {
 pub struct AttackActorSnapshot {
     pub actor: CombatantId,
     pub command: AttackCommand,
+    /// Decoded action ID for action-driven attacks; `None` for legacy wrapper
+    /// command slots.
+    pub action_id: Option<i32>,
+    /// Decoded action frame index (`actions.dat` token 15) when present.
+    pub frame_index: Option<u16>,
     pub phase: AttackPhase,
     /// Shared busy guard state: true while the controller or its cooldown is
     /// active.
@@ -200,7 +212,9 @@ pub struct AttackActorSnapshot {
     /// True only while the controller is in the [`AttackPhase::Active`] window.
     pub controller_active: bool,
     pub elapsed_ms: f64,
+    pub windup_remaining_ms: f64,
     pub window_remaining_ms: f64,
+    pub recovery_remaining_ms: f64,
     pub cooldown_remaining_ms: f64,
     pub cooldown_ms: f64,
 }
@@ -277,6 +291,21 @@ pub enum CombatEvent {
     AttackStarted {
         actor: CombatantId,
         command: AttackCommand,
+    },
+    /// Action-driven attack started with decoded animation selection and
+    /// timing. Emitted in addition to [`CombatEvent::AttackStarted`].
+    ActionAttackStarted {
+        actor: CombatantId,
+        action_id: i32,
+        frame_index: u16,
+        animation: ActionAnimationSelection,
+    },
+    /// Action-driven attack entered its active window. Session layers apply
+    /// spatial hit checks and damage on this event.
+    ActionAttackActive {
+        actor: CombatantId,
+        action_id: i32,
+        frame_index: u16,
     },
     AttackRejectedBusy {
         actor: CombatantId,
@@ -424,14 +453,26 @@ pub trait CombatWorld {
     fn on_damaged_cleared(&mut self, _id: CombatantId) {}
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq)]
+struct ActionAttackSlot {
+    action_id: i32,
+    frame_index: u16,
+    animation: ActionAnimationSelection,
+    windup_ms: f64,
+    recovery_ms: f64,
+}
+
+#[derive(Debug, Clone)]
 struct AttackSlot {
     command: AttackCommand,
     timing: AttackTiming,
     phase: AttackPhase,
     elapsed_ms: f64,
+    windup_remaining_ms: f64,
     window_remaining_ms: f64,
+    recovery_remaining_ms: f64,
     cooldown_remaining_ms: f64,
+    action: Option<ActionAttackSlot>,
 }
 
 impl AttackSlot {
@@ -441,20 +482,77 @@ impl AttackSlot {
             timing,
             phase: AttackPhase::Active,
             elapsed_ms: 0.0,
+            windup_remaining_ms: 0.0,
             window_remaining_ms: timing.window_ms,
+            recovery_remaining_ms: 0.0,
             cooldown_remaining_ms: 0.0,
+            action: None,
         }
+    }
+
+    fn new_action(
+        command: AttackCommand,
+        profile: &AttackActionProfile,
+    ) -> Result<Self, CombatError> {
+        let finishes_invalid = |message: &str| CombatError::InvalidArgument {
+            command: "attack".to_owned(),
+            message: message.to_owned(),
+        };
+        if !profile.windup_ms.is_finite()
+            || profile.windup_ms < 0.0
+            || !profile.active_ms.is_finite()
+            || profile.active_ms <= 0.0
+            || !profile.recovery_ms.is_finite()
+            || profile.recovery_ms < 0.0
+            || !profile.cooldown_ms.is_finite()
+            || profile.cooldown_ms < 0.0
+        {
+            return Err(finishes_invalid(
+                "attack action timing must be finite with nonnegative phases and a positive active window",
+            ));
+        }
+        let phase = if profile.windup_ms > 0.0 {
+            AttackPhase::Windup
+        } else if profile.active_ms > 0.0 {
+            AttackPhase::Active
+        } else {
+            AttackPhase::Recovery
+        };
+        Ok(Self {
+            command,
+            timing: AttackTiming {
+                window_ms: profile.active_ms,
+                cooldown_ms: profile.cooldown_ms,
+            },
+            phase,
+            elapsed_ms: 0.0,
+            windup_remaining_ms: profile.windup_ms,
+            window_remaining_ms: profile.active_ms,
+            recovery_remaining_ms: profile.recovery_ms,
+            cooldown_remaining_ms: 0.0,
+            action: Some(ActionAttackSlot {
+                action_id: profile.action_id,
+                frame_index: profile.frame_index,
+                animation: profile.animation.clone(),
+                windup_ms: profile.windup_ms,
+                recovery_ms: profile.recovery_ms,
+            }),
+        })
     }
 
     fn snapshot(&self, actor: CombatantId) -> AttackActorSnapshot {
         AttackActorSnapshot {
             actor,
             command: self.command,
+            action_id: self.action.as_ref().map(|action| action.action_id),
+            frame_index: self.action.as_ref().map(|action| action.frame_index),
             phase: self.phase,
             busy: self.phase != AttackPhase::Idle,
             controller_active: self.phase == AttackPhase::Active,
             elapsed_ms: self.elapsed_ms,
+            windup_remaining_ms: self.windup_remaining_ms,
             window_remaining_ms: self.window_remaining_ms,
+            recovery_remaining_ms: self.recovery_remaining_ms,
             cooldown_remaining_ms: self.cooldown_remaining_ms,
             cooldown_ms: self.timing.cooldown_ms,
         }
@@ -545,8 +643,11 @@ impl CombatState {
                     },
                     phase: slot.phase,
                     elapsed_ms: slot.elapsed_ms,
+                    windup_remaining_ms: 0.0,
                     window_remaining_ms: slot.window_remaining_ms,
+                    recovery_remaining_ms: 0.0,
                     cooldown_remaining_ms: slot.cooldown_remaining_ms,
+                    action: None,
                 },
             );
         }
@@ -700,12 +801,78 @@ impl CombatState {
         })
     }
 
+    /// Validate and install an action-driven attack controller request using
+    /// the shared decoded action profile.
+    ///
+    /// The same busy guard, controller replacement order, event stream, and
+    /// tick phases are used by player and AI attacks. Legacy wrapper requests
+    /// ([`CombatState::issue_attack`]) remain supported and start directly in
+    /// `Active` because they carry no decoded action profile.
+    pub fn issue_action_attack_request(
+        &mut self,
+        world: &mut dyn CombatWorld,
+        actor: CombatantId,
+        command: AttackCommand,
+        profile: &AttackActionProfile,
+    ) -> Result<AttackIssueOutcome, CombatError> {
+        if !world.contains(actor) {
+            return Err(CombatError::UnknownCombatant { id: actor });
+        }
+        let slot = AttackSlot::new_action(command, profile)?;
+        let own_active = self.attacks.get(&actor).map(|slot| slot.command);
+        let busy = world.ai_busy(actor) || own_active.is_some();
+        if busy {
+            let outcome = AttackIssueOutcome::RejectedBusy {
+                actor,
+                command,
+                active: own_active,
+            };
+            self.events.push(CombatEvent::AttackRejectedBusy {
+                actor,
+                command,
+                active: own_active,
+            });
+            return Ok(outcome);
+        }
+        let request = AttackRequest {
+            actor,
+            command,
+            timing: slot.timing,
+        };
+        world.clear_controller(actor);
+        let phase = slot.phase;
+        let animation = slot.action.as_ref().map(|action| action.animation.clone());
+        let frame_index = profile.frame_index;
+        self.attacks.insert(actor, slot);
+        self.events
+            .push(CombatEvent::AttackStarted { actor, command });
+        if let Some(animation) = animation {
+            self.events.push(CombatEvent::ActionAttackStarted {
+                actor,
+                action_id: profile.action_id,
+                frame_index,
+                animation,
+            });
+        }
+        if phase == AttackPhase::Active {
+            self.events.push(CombatEvent::ActionAttackActive {
+                actor,
+                action_id: profile.action_id,
+                frame_index,
+            });
+        }
+        world.on_attack_started(actor, &request);
+        Ok(AttackIssueOutcome::Started { actor, command })
+    }
+
     /// Advance every attack window and cooldown by `dt_ms` milliseconds.
     ///
-    /// Processing is deterministic and ordered by `CombatantId`. The active
-    /// window closes first (`AttackWindowClosed`), then a cooldown of
-    /// `2500 ms` default runs (`AttackCooldownFinished`). A slot is removed
-    /// when its cooldown finishes, making the actor idle again.
+    /// Processing is deterministic and ordered by `CombatantId`. Action slots
+    /// advance `Windup -> Active -> Recovery -> Cooldown`; legacy slots with no
+    /// decoded action profile start `Active` and advance `Active -> Cooldown`
+    /// as before. The active window closes with `AttackWindowClosed`, then a
+    /// cooldown of `2500 ms` default runs (`AttackCooldownFinished`). A slot is
+    /// removed when its cooldown finishes, making the actor idle again.
     pub fn tick(&mut self, dt_ms: f64) -> Result<CombatTickReport, CombatError> {
         if !dt_ms.is_finite() || dt_ms < 0.0 {
             return Err(CombatError::InvalidTickDelta { delta: dt_ms });
@@ -718,19 +885,50 @@ impl CombatState {
                 let mut finished = false;
                 if let Some(slot) = self.attacks.get_mut(&actor) {
                     let mut remaining = dt_ms;
-                    if slot.phase == AttackPhase::Active {
+                    if slot.phase == AttackPhase::Windup && remaining > 0.0 {
+                        if remaining >= slot.windup_remaining_ms {
+                            let used = slot.windup_remaining_ms;
+                            remaining -= used;
+                            slot.elapsed_ms += used;
+                            slot.windup_remaining_ms = 0.0;
+                            slot.phase = AttackPhase::Active;
+                            if let Some(action) = slot.action.as_ref() {
+                                local_events.push(CombatEvent::ActionAttackActive {
+                                    actor,
+                                    action_id: action.action_id,
+                                    frame_index: action.frame_index,
+                                });
+                            }
+                        } else {
+                            slot.elapsed_ms += remaining;
+                            slot.windup_remaining_ms -= remaining;
+                            remaining = 0.0;
+                        }
+                    }
+                    if slot.phase == AttackPhase::Active && remaining > 0.0 {
                         if remaining >= slot.window_remaining_ms {
                             let used = slot.window_remaining_ms;
                             remaining -= used;
+                            slot.elapsed_ms += used;
                             slot.window_remaining_ms = 0.0;
-                            slot.elapsed_ms = slot.timing.window_ms;
-                            slot.phase = AttackPhase::Cooldown;
-                            slot.cooldown_remaining_ms = slot.timing.cooldown_ms;
+                            let recovery_ms = slot
+                                .action
+                                .as_ref()
+                                .map(|action| action.recovery_ms)
+                                .unwrap_or(0.0);
+                            if recovery_ms > 0.0 {
+                                slot.phase = AttackPhase::Recovery;
+                                slot.recovery_remaining_ms = recovery_ms;
+                            } else {
+                                slot.phase = AttackPhase::Cooldown;
+                                slot.cooldown_remaining_ms = slot.timing.cooldown_ms;
+                            }
                             local_events.push(CombatEvent::AttackWindowClosed {
                                 actor,
                                 command: slot.command,
                             });
-                            if slot.timing.cooldown_ms <= 0.0 {
+                            if slot.phase == AttackPhase::Cooldown && slot.timing.cooldown_ms <= 0.0
+                            {
                                 local_events.push(CombatEvent::AttackCooldownFinished {
                                     actor,
                                     command: slot.command,
@@ -740,6 +938,27 @@ impl CombatState {
                         } else {
                             slot.elapsed_ms += remaining;
                             slot.window_remaining_ms -= remaining;
+                            remaining = 0.0;
+                        }
+                    }
+                    if !finished && slot.phase == AttackPhase::Recovery && remaining > 0.0 {
+                        if remaining >= slot.recovery_remaining_ms {
+                            let used = slot.recovery_remaining_ms;
+                            remaining -= used;
+                            slot.elapsed_ms += used;
+                            slot.recovery_remaining_ms = 0.0;
+                            slot.phase = AttackPhase::Cooldown;
+                            slot.cooldown_remaining_ms = slot.timing.cooldown_ms;
+                            if slot.timing.cooldown_ms <= 0.0 {
+                                local_events.push(CombatEvent::AttackCooldownFinished {
+                                    actor,
+                                    command: slot.command,
+                                });
+                                finished = true;
+                            }
+                        } else {
+                            slot.elapsed_ms += remaining;
+                            slot.recovery_remaining_ms -= remaining;
                             remaining = 0.0;
                         }
                     }

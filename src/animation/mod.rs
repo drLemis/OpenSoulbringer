@@ -207,6 +207,32 @@ pub struct ActorAnimationInput {
     pub hurt_code: Option<u8>,
 }
 
+/// Decoded action/capture animation selection supplied by the combat action
+/// profile. The clip uses the action capture name (or a weapon action frame
+/// label) and the per-action frame count so different actions expose distinct
+/// animation state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionAttackAnimation {
+    pub clip_name: String,
+    pub capture_pose: Option<String>,
+    pub frame_count: u32,
+    pub frame_duration_ms: u32,
+    pub windup_frames: u32,
+    pub active_frames: u32,
+    pub recovery_frames: u32,
+    pub active_start_frame: u32,
+    pub active_end_frame: u32,
+    pub selection_frame: u16,
+}
+
+impl ActionAttackAnimation {
+    pub fn duration_ms(&self) -> u32 {
+        self.frame_count
+            .max(1)
+            .saturating_mul(self.frame_duration_ms.max(1))
+    }
+}
+
 /// Scripted capture in progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ScriptedCapture {
@@ -224,6 +250,9 @@ pub struct ActorAnimationState {
     pub model: Option<String>,
     /// Current clip descriptor (name, kind, frames, duration, playback).
     pub clip: AnimationClip,
+    /// Decoded action clip selected by a combat action profile while
+    /// `attack_remaining_ms` is running.
+    pub attack_clip: Option<AnimationClip>,
     /// Current zero-based frame index inside `clip`.
     pub frame_index: u32,
     /// Milliseconds elapsed inside the current frame.
@@ -267,6 +296,7 @@ impl ActorAnimationState {
             name: input.name.clone(),
             model: input.model.clone(),
             clip: AnimationClip::default_for(AnimationClipKind::Idle),
+            attack_clip: None,
             frame_index: 0,
             frame_clock_ms: 0,
             completed: false,
@@ -393,6 +423,9 @@ impl ActorAnimationState {
             return AnimationClip::default_for(AnimationClipKind::Hurt);
         }
         if self.attack_remaining_ms.unwrap_or(0) > 0 {
+            if let Some(clip) = &self.attack_clip {
+                return clip.clone();
+            }
             return AnimationClip::default_for(AnimationClipKind::Attack);
         }
         if self.moving_linger_ms > 0 {
@@ -424,7 +457,27 @@ impl ActorAnimationState {
 
     fn begin_attack(&mut self) {
         let attack = AnimationClip::default_for(AnimationClipKind::Attack);
+        self.attack_clip = None;
         self.attack_remaining_ms = Some(attack.duration_ms());
+        self.frame_index = 0;
+        self.frame_clock_ms = 0;
+        self.completed = false;
+        self.refresh();
+    }
+
+    fn begin_action_attack(&mut self, animation: &ActionAttackAnimation) {
+        let attack = AnimationClip::new(
+            AnimationClipKind::Attack,
+            animation.clip_name.clone(),
+            animation.frame_count.max(1),
+            animation.frame_duration_ms.max(1),
+            AnimationPlayback::OneShot,
+        );
+        self.attack_remaining_ms = Some(attack.duration_ms());
+        self.attack_clip = Some(attack);
+        if animation.capture_pose.is_some() {
+            self.pose = animation.capture_pose.clone();
+        }
         self.frame_index = 0;
         self.frame_clock_ms = 0;
         self.completed = false;
@@ -436,6 +489,7 @@ impl ActorAnimationState {
         self.hurt_remaining_ms = Some(hurt.duration_ms());
         self.hurt_code = Some(code.unwrap_or(0));
         self.attack_remaining_ms = None;
+        self.attack_clip = None;
         self.frame_index = 0;
         self.frame_clock_ms = 0;
         self.completed = false;
@@ -451,6 +505,7 @@ impl ActorAnimationState {
         self.pose = None;
         self.capture_remaining_ms = None;
         self.attack_remaining_ms = None;
+        self.attack_clip = None;
         self.hurt_remaining_ms = None;
         self.moving_linger_ms = 0;
         self.frame_index = 0;
@@ -466,6 +521,7 @@ impl ActorAnimationState {
         self.pose = None;
         self.capture_remaining_ms = None;
         self.attack_remaining_ms = None;
+        self.attack_clip = None;
         self.hurt_remaining_ms = None;
         self.completed = false;
         self.frame_index = 0;
@@ -481,6 +537,12 @@ impl ActorAnimationState {
         if let Some(remaining) = self.attack_remaining_ms {
             let next = remaining.saturating_sub(dt_ms);
             self.attack_remaining_ms = (next > 0).then_some(next);
+            if self.attack_remaining_ms.is_none() {
+                self.attack_clip = None;
+                if self.pose.is_some() && self.scripted_capture.is_none() {
+                    self.pose = None;
+                }
+            }
         }
         if let Some(remaining) = self.hurt_remaining_ms {
             let next = remaining.saturating_sub(dt_ms);
@@ -619,6 +681,7 @@ pub struct AnimationRuntime {
     actors: BTreeMap<CharacterId, ActorAnimationState>,
     pending_captures: BTreeMap<String, (String, u32)>,
     pending_mcaps: BTreeMap<String, AnimationMcapOverride>,
+    pending_action_attacks: BTreeMap<CharacterId, ActionAttackAnimation>,
     player_model: Option<String>,
 }
 
@@ -746,6 +809,24 @@ impl AnimationRuntime {
         }
     }
 
+    /// Trigger a decoded action attack clip for a character. Requests for an
+    /// actor not yet synced into the runtime are stored and applied on the next
+    /// [`AnimationRuntime::sync`].
+    pub fn trigger_action_attack(
+        &mut self,
+        character_id: CharacterId,
+        animation: &ActionAttackAnimation,
+    ) {
+        if let Some(state) = self.actors.get_mut(&character_id) {
+            if !state.dead {
+                state.begin_action_attack(animation);
+            }
+        } else {
+            self.pending_action_attacks
+                .insert(character_id, animation.clone());
+        }
+    }
+
     /// Trigger the hurt clip for a character (non-lethal damage event).
     pub fn trigger_hurt(&mut self, character_id: CharacterId, code: Option<u8>) {
         if let Some(state) = self.actors.get_mut(&character_id) {
@@ -784,6 +865,8 @@ impl AnimationRuntime {
         let present: BTreeSet<CharacterId> =
             inputs.iter().map(|input| input.character_id).collect();
         self.actors.retain(|id, _| present.contains(id));
+        self.pending_action_attacks
+            .retain(|id, _| present.contains(id));
 
         for input in inputs {
             let state = self
@@ -792,6 +875,11 @@ impl AnimationRuntime {
                 .or_insert_with(|| ActorAnimationState::new(input));
             state.apply_input(input, model.as_deref());
             let key = input.name.to_ascii_lowercase();
+            if let Some(animation) = self.pending_action_attacks.remove(&input.character_id) {
+                if !state.dead {
+                    state.begin_action_attack(&animation);
+                }
+            }
             if let Some((animation, duration_ticks)) = self.pending_captures.remove(&key) {
                 state.begin_capture(
                     &animation,

@@ -1832,6 +1832,7 @@ fn live_controller_to_ai(controller: &LiveController) -> Result<Controller, Save
             phase: live_attack_phase_to_ai(*phase),
             timer: *timer,
             swing_index: *swing_index,
+            timing: None,
             movement: live_movement_to_ai(movement),
         }),
         LiveControllerKind::MoveTo {
@@ -2003,8 +2004,10 @@ fn live_combat_slot(slot: CombatSlotState) -> LiveCombatSlot {
         window_ms: slot.window_ms,
         cooldown_ms: slot.cooldown_ms,
         phase: match slot.phase {
-            CombatAttackPhase::Cooldown => LiveCombatPhase::Cooldown,
-            CombatAttackPhase::Active | CombatAttackPhase::Idle => LiveCombatPhase::Active,
+            CombatAttackPhase::Cooldown | CombatAttackPhase::Recovery => LiveCombatPhase::Cooldown,
+            CombatAttackPhase::Active | CombatAttackPhase::Windup | CombatAttackPhase::Idle => {
+                LiveCombatPhase::Active
+            }
         },
         elapsed_ms: slot.elapsed_ms,
         window_remaining_ms: slot.window_remaining_ms,

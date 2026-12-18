@@ -2797,6 +2797,9 @@ fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
                 format!("Hit {target_name} for {damage} damage ({hp_before} -> {hp_after} HP)")
             }
         }
+        PlayerAttackOutcome::Started { target_name, .. } => {
+            format!("Attack started on {target_name}")
+        }
         PlayerAttackOutcome::Skipped { target_name, .. } => {
             format!("Attack on {target_name} had no effect")
         }

@@ -29,9 +29,9 @@ use std::fmt;
 
 use super::actor::{ActorId, ActorKind, ActorSpawn, AiActor, CharacterRef, WalkMode};
 use super::controller::{
-    AttackController, AttackPhase, AttackStyle, Controller, ControllerKind, ControllerLabel,
-    EngageController, EngageTarget, FollowController, LookAtController, LookAtTarget,
-    MoveToController, MovementState, RESTRICTED_WANDER_LEASH_DISTANCE,
+    AiAttackTiming, AttackController, AttackPhase, AttackStyle, Controller, ControllerKind,
+    ControllerLabel, EngageController, EngageTarget, FollowController, LookAtController,
+    LookAtTarget, MoveToController, MovementState, RESTRICTED_WANDER_LEASH_DISTANCE,
     RESTRICTED_WANDER_RETURN_DISTANCE, WanderController, WanderPhase,
 };
 use super::error::AiError;
@@ -106,15 +106,23 @@ pub struct AiConfig {
     pub default_wander_radius: f32,
     /// Pause between wander legs (approximation).
     pub wander_pause_seconds: f32,
-    /// Attack wind-up before an attack request is emitted (approximation;
-    /// attack setup stores 1200 ms / 2500 ms cooldown/capture delays).
+    /// Fallback wind-up before an attack request when no decoded
+    /// [`crate::combat::AttackActionProfile`] was attached to the controller.
+    /// Decoded action timing supplies `AiAttackTiming::windup_seconds` when
+    /// available; `0.4` remains the documented legacy fallback used only for
+    /// synthetic/scripted attacks without action data (the original model
+    /// animation keyframes are open).
     pub attack_windup_seconds: f32,
-    /// Cooldown after a looping moving attack.
+    /// Fallback cooldown after a looping moving attack when no decoded action
+    /// profile is attached. `1.2` remains the documented legacy fallback; the
+    /// verified wrapper base cooldown is `2500 ms`.
     pub attack_cooldown_seconds: f32,
-    /// Cooldown after a looping static attack (2500 ms constant).
+    /// Fallback cooldown after a looping static attack (verified wrapper base
+    /// `2500 ms`).
     pub static_attack_cooldown_seconds: f32,
-    /// Melee reach used for attack approach and requests (approximation from
-    /// the `70.0f` movement threshold).
+    /// Shared fallback melee reach used for attack approach and requests when
+    /// no decoded action range is attached (the original per-class collision
+    /// shape is open; see `combat::spatial::MELEE_ATTACK_REACH`).
     pub attack_range: f32,
     /// Sight range for `WanderButAttackOnSight` wrappers (open).
     pub sight_range: f32,
@@ -278,6 +286,8 @@ pub struct AttackRequest {
     pub facing: f32,
     pub range: f32,
     pub swing_index: u32,
+    /// Decoded action timing when the session resolved an action profile.
+    pub timing: Option<AiAttackTiming>,
     /// Engine frame index when the attack was emitted.
     pub frame: u64,
 }
@@ -626,6 +636,25 @@ impl AiEngine {
         actor.provoked = true;
         actor.target = Some(source);
         Ok(())
+    }
+
+    /// Attach decoded action timing to the actor's active attack controller,
+    /// if one is installed. Returns true when a controller was updated.
+    pub fn set_active_attack_timing(
+        &mut self,
+        actor_id: ActorId,
+        timing: Option<AiAttackTiming>,
+    ) -> Result<bool, AiError> {
+        let actor = self.actor_required_mut(actor_id)?;
+        let Some(controller) = actor.active_controller_mut() else {
+            return Ok(false);
+        };
+        if let ControllerKind::Attack(attack) = &mut controller.kind {
+            attack.timing = timing;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Set the busy guard (`AI+0xb4`). Non-zero/busy rejects new controller
@@ -980,6 +1009,7 @@ fn update_wander(
                         phase: AttackPhase::Approach,
                         timer: 0.0,
                         swing_index: 0,
+                        timing: None,
                         movement: MovementState::new(),
                     }));
                 }
@@ -1259,11 +1289,27 @@ fn update_attack(
         .target
         .and_then(|target_id| ctx.views.get(&target_id))
         .map(|view| view.position);
+    let timing = controller.timing;
+    let attack_range = timing
+        .map(|timing| timing.range)
+        .unwrap_or(ctx.config.attack_range);
+    let windup_seconds = timing
+        .map(|timing| timing.windup_seconds)
+        .unwrap_or(ctx.config.attack_windup_seconds);
+    let cooldown_seconds = timing
+        .map(|timing| timing.cooldown_seconds)
+        .unwrap_or_else(|| {
+            if controller.style.is_static() {
+                ctx.config.static_attack_cooldown_seconds
+            } else {
+                ctx.config.attack_cooldown_seconds
+            }
+        });
     match controller.phase {
         AttackPhase::Approach => {
             if let Some(position) = target_position {
                 let distance = actor.position.distance(position);
-                if distance > ctx.config.attack_range + ARRIVAL_EPSILON {
+                if distance > attack_range + ARRIVAL_EPSILON {
                     if controller.style.is_static() {
                         actor.velocity = WorldPoint::ZERO;
                         actor.face_point(position);
@@ -1272,7 +1318,7 @@ fn update_attack(
                     let outcome = steer_toward(
                         actor,
                         position,
-                        ctx.config.attack_range,
+                        attack_range,
                         None,
                         &mut controller.movement,
                         ctx.config,
@@ -1296,7 +1342,7 @@ fn update_attack(
             }
             actor.velocity = WorldPoint::ZERO;
             controller.phase = AttackPhase::Windup;
-            controller.timer = ctx.config.attack_windup_seconds.max(0.0);
+            controller.timer = windup_seconds.max(0.0);
             ControllerAction::Continue
         }
         AttackPhase::Windup => {
@@ -1314,8 +1360,9 @@ fn update_attack(
                     target_point: target_position,
                     origin: actor.position,
                     facing: actor.facing,
-                    range: ctx.config.attack_range,
+                    range: attack_range,
                     swing_index: controller.swing_index,
+                    timing,
                     frame: ctx.frame,
                 };
                 ctx.attack_requests.push(request.clone());
@@ -1323,11 +1370,7 @@ fn update_attack(
                 controller.swing_index = controller.swing_index.wrapping_add(1);
                 if controller.style.loops() {
                     controller.phase = AttackPhase::Recover;
-                    controller.timer = if controller.style.is_static() {
-                        ctx.config.static_attack_cooldown_seconds.max(0.0)
-                    } else {
-                        ctx.config.attack_cooldown_seconds.max(0.0)
-                    };
+                    controller.timer = cooldown_seconds.max(0.0);
                     ControllerAction::Continue
                 } else {
                     if let Some(target_id) = controller.target {

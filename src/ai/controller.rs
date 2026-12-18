@@ -287,6 +287,20 @@ pub enum AttackPhase {
     Recover,
 }
 
+/// Data-derived attack timing shared from the session's decoded action profile
+/// into the AI attack controller. When absent, the AI controller uses the
+/// configurable fallback fields on [`super::AiConfig`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AiAttackTiming {
+    pub action_id: Option<i32>,
+    pub frame_index: u16,
+    pub windup_seconds: f32,
+    pub active_seconds: f32,
+    pub recovery_seconds: f32,
+    pub cooldown_seconds: f32,
+    pub range: f32,
+}
+
 /// Attack controller installed by the seven attack commands.
 ///
 /// Approximated behavior: if a target exists, non-static variants approach
@@ -307,6 +321,8 @@ pub struct AttackController {
     pub timer: f32,
     /// Monotonic swing counter for emitted requests.
     pub swing_index: u32,
+    /// Decoded action timing when the session resolved an action profile.
+    pub timing: Option<AiAttackTiming>,
     pub movement: MovementState,
 }
 
@@ -441,6 +457,7 @@ impl Controller {
             phase: AttackPhase::Approach,
             timer: 0.0,
             swing_index: 0,
+            timing: None,
             movement: MovementState::new(),
         }))
     }

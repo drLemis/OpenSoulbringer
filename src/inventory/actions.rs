@@ -42,6 +42,39 @@ pub const ACTIONS_RECORD_STRIDE: usize = 0x2C;
 /// Number of contiguous item-use actions with callbacks (`0..=81`).
 pub const ACTION_ITEM_USE_LIMIT: i32 = 82;
 
+/// Required-skill sentinel used by weapon/spell actions (`token 19`): the
+/// original comparison rejects any character without `stat >= 9999`, so the
+/// action is effectively disabled.
+pub const ACTION_SKILL_REQUIREMENT_DISABLED: i32 = 9999;
+
+/// Decoded action category from the EXE registration routines.
+///
+/// Evidence (`ghidra/notes/gameplay-gaps.md` 2.1.1 and the registration code):
+/// - IDs `0..=81` use the item-use callback table (`FUN_0068f430`).
+/// - Token 14 weapon-class rows use the weapon-action path (`FUN_004162a4`).
+/// - IDs `256..=332` use the ability/spell path (`FUN_00416664`).
+/// - IDs `400..=411` use the utility/object action path (`FUN_00416404`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionKind {
+    ItemUse,
+    Weapon,
+    AbilitySpell,
+    Utility,
+}
+
+/// Character skill stat compared against the decoded action requirement.
+///
+/// `FUN_0041ea30` compares descriptor `+0x0a` (token 19) against character
+/// stat 8 (`+0x28`) for zero-cost actions and against stat 9 (`+0x2a`) when
+/// token 5 (descriptor `+0x0e`) is nonzero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionRequirementStat {
+    /// Character stat `+0x28` (token 5 == 0: weapon/physical actions).
+    Combat,
+    /// Character stat `+0x2a` (token 5 != 0: ability/spell actions).
+    Magic,
+}
+
 /// Flag bit from token index 6 (`+0x10` bit 1).
 pub const ACTION_FLAG_TOKEN6: u32 = 0x02;
 /// Flag bit from token index 7.
@@ -274,6 +307,105 @@ impl ActionRecord {
     /// True for records that carry a weapon class.
     pub const fn is_weapon_action(&self) -> bool {
         self.weapon_class != 0
+    }
+
+    /// Decoded action category.
+    pub const fn kind(&self) -> ActionKind {
+        if self.is_item_use() {
+            ActionKind::ItemUse
+        } else if self.weapon_class != 0 {
+            ActionKind::Weapon
+        } else if self.id >= 400 && self.id <= 411 {
+            ActionKind::Utility
+        } else {
+            ActionKind::AbilitySpell
+        }
+    }
+
+    /// Token 5 (`+0x0c`, low `u16` stored at descriptor `+0x0e`): resource or
+    /// power cost checked against character secondary value `+0x30` in
+    /// `FUN_0041ea30`. Retail weapon actions use `0`; spell actions use
+    /// `8..=600`.
+    pub fn resource_cost(&self) -> u16 {
+        self.param_5.clamp(0, i32::from(u16::MAX)) as u16
+    }
+
+    /// Token 15 (`+0x16`, descriptor `+0x04`): action/animation frame index.
+    ///
+    /// For weapon actions `FUN_004162a4` stores this value at descriptor `+4`
+    /// and `FUN_0045ca8c` matches active weapon action records on it. The
+    /// frame-list update (`FUN_1004ecf0`) copies the same field into actor
+    /// field `+0x44`. Retail values are `0..=26`.
+    pub fn frame_index(&self) -> u16 {
+        self.param_15
+    }
+
+    /// Token 17 (`+0x1c`, low `u16` stored at descriptor `+0x12`): capture /
+    /// animation resource identifier. Retail values are constant per capture
+    /// name (for example `MSP_LGT2` -> `234`, `MSP_PER2` -> `715`).
+    pub fn capture_resource_id(&self) -> u16 {
+        self.param_17.clamp(0, i32::from(u16::MAX)) as u16
+    }
+
+    /// Token 18 (`+0x1e`, descriptor `+0x0c`): action execution / targeting
+    /// mode. `FUN_004171d4` and `FUN_004168cc` dispatch on this byte:
+    /// `4..=6` call the action callback directly, `7..=9` use an
+    /// entity/position target, and `1..=3` face the target before execution.
+    pub fn execution_mode(&self) -> u8 {
+        (self.param_18 & 0xff) as u8
+    }
+
+    /// Token 19 (`+0x20`, descriptor `+0x0a`): required skill value.
+    ///
+    /// `FUN_0041ea30` compares it against character stat 8 (`+0x28`) when
+    /// token 5 is zero and stat 9 (`+0x2a`) when token 5 is nonzero. The
+    /// retail sentinel `9999` disables the action and returns `None` here.
+    pub fn skill_requirement(&self) -> Option<u16> {
+        if self.param_19 == ACTION_SKILL_REQUIREMENT_DISABLED || self.param_19 < 0 {
+            None
+        } else {
+            Some(self.param_19.min(i32::from(u16::MAX)) as u16)
+        }
+    }
+
+    /// Stat compared against [`ActionRecord::skill_requirement`].
+    pub fn requirement_stat(&self) -> ActionRequirementStat {
+        if self.resource_cost() == 0 {
+            ActionRequirementStat::Combat
+        } else {
+            ActionRequirementStat::Magic
+        }
+    }
+
+    /// Decoded availability check matching `FUN_0041ea30` (cost, skill
+    /// requirement, and the `9999` disable sentinel).
+    pub fn usable_with(
+        &self,
+        combat_skill: u16,
+        magic_skill: u16,
+        available_resource: i16,
+    ) -> bool {
+        let cost = self.resource_cost();
+        if cost != 0 && i32::from(available_resource) < i32::from(cost) {
+            return false;
+        }
+        let Some(requirement) = self.skill_requirement() else {
+            return false;
+        };
+        match self.requirement_stat() {
+            ActionRequirementStat::Combat => combat_skill >= requirement,
+            ActionRequirementStat::Magic => magic_skill >= requirement,
+        }
+    }
+
+    /// True when the action uses a ranged/missile delivery.
+    pub const fn is_ranged_action(&self) -> bool {
+        self.weapon_class == WeaponClass::Missile as u16
+    }
+
+    /// True when the record carries an animation capture string.
+    pub fn has_capture(&self) -> bool {
+        self.capture.is_some()
     }
 
     /// Weapon class parsed from token 14.
@@ -525,6 +657,53 @@ impl ActionsFile {
             .iter()
             .filter(|record| record.is_weapon_action())
             .count()
+    }
+
+    /// Records bound to an object definition ID (case-insensitive), ordered by
+    /// action ID.
+    pub fn records_for_object<'a>(&'a self, object_id: &str) -> Vec<&'a ActionRecord> {
+        self.records_by_id()
+            .filter(|record| {
+                record
+                    .object_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(object_id))
+            })
+            .collect()
+    }
+
+    /// Weapon actions bound to an object definition ID ordered by the decoded
+    /// frame index (token 15), then action ID. This is the order used by the
+    /// action sidebar (at most five actions per object).
+    pub fn weapon_actions_for_object(&self, object_id: &str) -> Vec<&ActionRecord> {
+        let mut actions: Vec<&ActionRecord> = self
+            .records_for_object(object_id)
+            .into_iter()
+            .filter(|record| record.kind() == ActionKind::Weapon)
+            .collect();
+        actions.sort_by_key(|record| (record.frame_index(), record.id));
+        actions
+    }
+
+    /// Find the weapon action matching the equipped object, weapon class, and
+    /// active frame selector, mirroring the scan in `FUN_0045ca8c`
+    /// (`desc+4 == frame_index`, `desc+2 == weapon_class`, `desc+6/+8 ==`
+    /// weapon object index/group).
+    pub fn weapon_action_for(
+        &self,
+        object_id: &str,
+        weapon_class: WeaponClass,
+        frame_index: u16,
+    ) -> Option<&ActionRecord> {
+        self.records_by_id().find(|record| {
+            record.kind() == ActionKind::Weapon
+                && record.weapon_class == weapon_class.value()
+                && record.frame_index() == frame_index
+                && record
+                    .object_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(object_id))
+        })
     }
 }
 

@@ -194,6 +194,11 @@ impl AiActor {
         self.controllers.first()
     }
 
+    /// Mutable access to the active controller.
+    pub fn active_controller_mut(&mut self) -> Option<&mut Controller> {
+        self.controllers.first_mut()
+    }
+
     /// Active controller label, or [`ControllerLabel::Idle`].
     pub fn active_label(&self) -> ControllerLabel {
         self.controllers

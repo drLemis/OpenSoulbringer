@@ -540,6 +540,7 @@ fn execute_for_actor<W: ScriptWorld + ?Sized>(
                 phase: AttackPhase::Approach,
                 timer: 0.0,
                 swing_index: 0,
+                timing: None,
                 movement: MovementState::new(),
             }));
             install(engine, actor_id, controller, placement)?;

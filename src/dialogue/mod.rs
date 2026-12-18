@@ -30,7 +30,7 @@ pub use dialogue::{
     PORTRAIT_CACHE_CAPACITY, PORTRAIT_CACHE_FIRST_SLOT, TimingModel, chars_for_part,
 };
 pub use error::DialogueError;
-pub use profile::{Profile, ProfileRegistry};
+pub use profile::{Profile, ProfileAbility, ProfileRegistry};
 pub use text::{
     KEY_LEN, TextDictionary, is_valid_key, load_stage1_dictionary, load_uni_dictionary,
 };
