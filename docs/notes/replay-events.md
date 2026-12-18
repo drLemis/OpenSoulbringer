@@ -65,6 +65,8 @@ New events:
 | `load_slot <slot-or-name>` / `load <target>` | slot number, folder name (`save-1`, `save0`), or directory | Loads through `AppContext::load_save_target`, refreshes terrain/world resources, and enters game state. |
 | `use_item <id-or-name>` | quoted or unquoted item object id or instance name | Resolves in player `P` backpack (recursive containers), calls `GameSession::use_item`. Fails clearly when the item is absent or has no item-use action. |
 | `equip <id-or-name>` / `equip_item <id-or-name>` | item object id or instance name | Resolves the player backpack `ItemId` and calls `GameSession::equip_item`. Fails clearly when absent or not equippable. |
+| `fade <target> [duration_ticks]` | target opacity (`0..=100`) and optional positive tick duration (default 1) | Calls `GameSession::start_fade` (P8.2.2 fade overlay). |
+| `palfade [black\|rpg\|<level>]` | optional palette fade argument | Runs the script `PalFade` command through `GameSession::execute_action`. |
 
 Unknown or unsupported commands fail at parse time with the source line number
 and the supported-event list. Unsupported examples: `attack`, `attack_nearest`,

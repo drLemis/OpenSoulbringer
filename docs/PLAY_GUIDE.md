@@ -158,7 +158,25 @@ Camera controls work in follow and script camera modes:
 `F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
 and captured frames do not apply gamma.
 
-## 7. Known limitations
+## 7. Fades and script presentation
+
+Map travel, teleport rectangles, loads, and quits fade through black. The
+windowed game pauses simulation ticks during the transition fade and resumes
+after a load or New Game fades in. Script `Fade` and `PalFade` commands draw a
+black overlay over the game frame while the fade opacity changes; `UUFade`
+waits until the visible fade finishes.
+
+Script commands change the game presentation:
+
+- `PhotoOn` hides the gameplay HUD for a clean view. `PhotoOff` shows it again.
+- `HideMouse` hides the software and window cursor. `ShowMouse` shows them.
+- `ShowTeleportNames` lists the current map's teleport point names at the top
+  left. `HideTeleportNames` hides the list.
+- `DrawSword`, `UndrawSword`, `DrawSwordRemember`, and `UndrawSwordRemember`
+  change the weapon-box sword silhouette.
+- `Message` and `MessageId` show a timed HUD message above the HUD.
+
+## 8. Known limitations
 
 - This preview is playable, but it is not complete parity with the original
   game. The parity campaign continues.

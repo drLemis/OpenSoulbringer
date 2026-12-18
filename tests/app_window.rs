@@ -191,6 +191,39 @@ fn windowed_play_audio_enabled_and_skip_intro_smoke() {
 
 #[test]
 #[ignore = "opens a real window briefly; run manually with --ignored"]
+fn windowed_play_scene_transition_fade_smoke() {
+    let fixture = Fixture::new();
+    fixture.write_text("config.toml", "schema_version = 1\n");
+    let save_root = fixture.path("save_out_fade_transition");
+    let output = Command::new(env!("CARGO_BIN_EXE_opensoulbringer"))
+        .env_remove("SOULBRINGER_GAME_DIR")
+        .env_remove("OPENSOULBRINGER_CONFIG")
+        .arg("play")
+        .arg("--config")
+        .arg(fixture.path("config.toml"))
+        .arg("--data-root")
+        .arg(&fixture.root)
+        .arg("--map")
+        .arg("demo")
+        .arg("--seed")
+        .arg("7")
+        .arg("--width")
+        .arg("320")
+        .arg("--height")
+        .arg("240")
+        .arg("--auto-quit-after-ticks")
+        .arg("2")
+        .arg("--save-dir")
+        .arg(&save_root)
+        .output()
+        .expect("run opensoulbringer play");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "window run failed: {stderr}");
+    assert_save_files(&save_root);
+}
+
+#[test]
+#[ignore = "opens a real window briefly; run manually with --ignored"]
 fn windowed_play_invalid_intro_falls_back_to_map() {
     let fixture = Fixture::new();
     fixture.write_text("config.toml", "schema_version = 1\n");

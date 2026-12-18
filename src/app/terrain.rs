@@ -36,7 +36,7 @@ use crate::save::CameraSection;
 use crate::session::GameSession;
 use crate::world::{PlayerStart, WorldMap};
 
-use super::common::hud_view_from_session;
+use super::common::{hud_view_from_session, hud_visible_from_session};
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
 /// camera target must move before terrain/object meshes are rebuilt.
@@ -326,14 +326,19 @@ pub fn select_camera(
 /// position (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
     let view = hud_view_from_session(session);
+    let presentation = session.presentation();
     HudState {
         health: view.health,
         mana: view.mana,
         enemy_health: None,
         labels: true,
         slot_dots: true,
-        weapon_sword: true,
-        cursor,
+        weapon_sword: presentation.sword.presented_drawn(),
+        cursor: if presentation.ui_toggles.mouse_visible {
+            cursor
+        } else {
+            None
+        },
         compass: true,
     }
 }
@@ -867,11 +872,13 @@ impl TerrainView {
             }
         }
 
-        // HUD and cursor.
-        if let Some(assets) = self.hud_assets.as_ref() {
-            let state = hud_state_from_session(session, cursor);
-            draw_hud(renderer, assets, &state)
-                .map_err(|error| format!("HUD draw failed: {error}"))?;
+        // HUD and cursor (hidden by PhotoOn).
+        if hud_visible_from_session(session) {
+            if let Some(assets) = self.hud_assets.as_ref() {
+                let state = hud_state_from_session(session, cursor);
+                draw_hud(renderer, assets, &state)
+                    .map_err(|error| format!("HUD draw failed: {error}"))?;
+            }
         }
         Ok(())
     }

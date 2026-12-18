@@ -287,6 +287,8 @@ impl GameSession {
             entity.facing = angle;
         }
         self.sync_ai_from_entities();
+        self.presentation
+            .begin_transition_fade_in(crate::session::TRANSITION_FADE_TICKS);
         self.last_teleport = crate::save::LastTeleport::new(0, entry);
         // Suppress an immediate bounce when the destination lies inside a
         // teleport rectangle.

@@ -22,7 +22,9 @@ use crate::renderer::{
     Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
     TextureId, WindowPresenter,
 };
-use crate::session::{GameSession, PlayerAttackOutcome, PlayerInteractOutcome};
+use crate::session::{
+    GameSession, PlayerAttackOutcome, PlayerInteractOutcome, TRANSITION_FADE_TICKS,
+};
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
     UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
@@ -39,8 +41,9 @@ use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
     configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
-    dialogue_view_from_session, draw_session_dialogue_overlay_with_options,
-    draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
+    dialogue_view_from_session, draw_fade_overlay, draw_hud_message_overlay,
+    draw_session_dialogue_overlay_with_options, draw_session_overlays_with_options,
+    draw_teleport_names_overlay, frame_limit_interval, load_ui_assets_for_language,
     present_options_from_display, present_rgba_frame, render_session_frame, resolve_intro_path,
 };
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
@@ -67,6 +70,23 @@ const MOVE_STEP_FIXED: f32 = 96.0;
 const INTRO_INPUT_GRACE: Duration = Duration::from_millis(250);
 const WINDOWED_START_POINT: &str = "pP_TALK";
 const WINDOWED_START_MAP: &str = "eriv";
+
+/// Deferred windowed action completed after the fade-out reaches black.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingSceneAction {
+    NewGame(String),
+    LoadSlot(i32),
+    Quickload,
+    Quit,
+}
+
+/// Windowed fade transition state. Replay/headless paths never use this
+/// state machine; they advance the session fade clock on simulation ticks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SceneTransitionPhase {
+    FadeOut(PendingSceneAction),
+    FadeIn,
+}
 
 /// Run `opensoulbringer [play] ...` with a winit window.
 pub fn run(args: &PlayArgs) -> AppResult<()> {
@@ -236,6 +256,8 @@ struct GameWindowApp {
     gamma: GammaControl,
     world_resources: Option<WorldRenderResources>,
     current_map: Option<String>,
+    transition: Option<SceneTransitionPhase>,
+    transition_accumulated: Duration,
     accumulated: Duration,
     last_update: Instant,
     game_ticks_elapsed: u64,
@@ -325,6 +347,8 @@ impl GameWindowApp {
             gamma: GammaControl::new(),
             world_resources: None,
             current_map: None,
+            transition: None,
+            transition_accumulated: Duration::ZERO,
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
             game_ticks_elapsed: 0,
@@ -674,21 +698,129 @@ impl GameWindowApp {
         }
     }
 
+    fn begin_transition(&mut self, action: PendingSceneAction) {
+        if self.transition.is_some() || self.exit_requested {
+            return;
+        }
+        let level = self.session.presentation().fade.level;
+        if level >= 100 {
+            self.session.start_fade(100, 0);
+        } else {
+            self.session.start_fade(100, TRANSITION_FADE_TICKS);
+        }
+        self.transition = Some(SceneTransitionPhase::FadeOut(action));
+        self.transition_accumulated = Duration::ZERO;
+        self.accumulated = Duration::ZERO;
+        self.held_keys.clear();
+        self.right_button_down = false;
+        self.refresh_pointer_capture();
+    }
+
+    fn begin_scene_fade_in(&mut self) {
+        self.session.restart_fade(100, 0, TRANSITION_FADE_TICKS);
+        self.transition = Some(SceneTransitionPhase::FadeIn);
+        self.transition_accumulated = Duration::ZERO;
+        self.accumulated = Duration::ZERO;
+    }
+
+    fn transition_ready_to_finish(&self) -> bool {
+        let fade = &self.session.presentation().fade;
+        match self.transition {
+            Some(SceneTransitionPhase::FadeOut(_)) => !fade.active && fade.level >= 100,
+            Some(SceneTransitionPhase::FadeIn) => !fade.active,
+            None => false,
+        }
+    }
+
+    fn step_transition_tick(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(phase) = self.transition.clone() else {
+            return;
+        };
+        match phase {
+            SceneTransitionPhase::FadeOut(action) => {
+                self.session.advance_fade_clock();
+                let fade = &self.session.presentation().fade;
+                if !fade.active && fade.level >= 100 {
+                    self.finish_transition_action(action, event_loop);
+                }
+            }
+            SceneTransitionPhase::FadeIn => {
+                self.session.advance_fade_clock();
+                if !self.session.presentation().fade.active {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+        }
+    }
+
+    fn finish_transition_action(
+        &mut self,
+        action: PendingSceneAction,
+        event_loop: &ActiveEventLoop,
+    ) {
+        match action {
+            PendingSceneAction::Quit => {
+                self.transition = None;
+                self.transition_accumulated = Duration::ZERO;
+                self.finish_quit(event_loop);
+            }
+            PendingSceneAction::NewGame(map) => {
+                if self.apply_new_game(&map) {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+            PendingSceneAction::LoadSlot(slot) => {
+                if self.apply_load_slot(slot) {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+            PendingSceneAction::Quickload => {
+                if self.apply_quickload() {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+        }
+    }
+
     fn start_new_game(&mut self, map: &str) {
+        if self.apply_new_game(map) {
+            self.begin_scene_fade_in();
+        }
+    }
+
+    fn apply_new_game(&mut self, map: &str) -> bool {
         match self.session.load_map(map) {
             Ok(_) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.enter_game();
+                true
             }
             Err(error) => {
                 self.in_game = false;
                 self.status = Some(format!("New Game failed for map '{map}': {error}"));
+                false
             }
         }
     }
 
     fn load_game_target(&mut self, target: &str) {
+        if self.apply_load_target(target) {
+            self.begin_scene_fade_in();
+        }
+    }
+
+    fn apply_load_target(&mut self, target: &str) -> bool {
         match self.ctx.load_save_target(&mut self.session, target) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
@@ -696,16 +828,20 @@ impl GameWindowApp {
                 self.status = None;
                 self.enter_game();
                 println!("window: loaded save {description}");
+                true
             }
             Err(error) => {
                 self.in_game = false;
                 self.status = Some(format!("Load Game failed: {error}"));
+                false
             }
         }
     }
 
     fn enter_game(&mut self) {
         self.in_game = true;
+        self.transition = None;
+        self.transition_accumulated = Duration::ZERO;
         self.screens.clear();
         self.hovered_dialogue_row = None;
         self.held_keys.clear();
@@ -800,7 +936,7 @@ impl GameWindowApp {
         match action {
             MainMenuAction::NewGame => {
                 let map = self.args.map.clone().unwrap_or_else(|| "eriv".to_owned());
-                self.start_new_game(&map);
+                self.begin_transition(PendingSceneAction::NewGame(map));
             }
             MainMenuAction::LoadGame => {
                 self.open_load_game_screen();
@@ -917,7 +1053,7 @@ impl GameWindowApp {
         }
         self.inventory_filter_category = state.filter_category;
     }
-    fn load_slot_from_screen(&mut self, slot: i32) {
+    fn apply_load_slot(&mut self, slot: i32) -> bool {
         match load_save_slot(&self.ctx, &mut self.session, slot) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
@@ -925,9 +1061,11 @@ impl GameWindowApp {
                 self.status = None;
                 self.enter_game();
                 println!("window: loaded save {description}");
+                true
             }
             Err(error) => {
                 self.screens.push_message("Error loading game!", error);
+                false
             }
         }
     }
@@ -959,7 +1097,9 @@ impl GameWindowApp {
     fn handle_screen_outcome(&mut self, outcome: ScreenOutcome, event_loop: &ActiveEventLoop) {
         match outcome {
             ScreenOutcome::None | ScreenOutcome::Closed => {}
-            ScreenOutcome::LoadSlot(slot) => self.load_slot_from_screen(slot),
+            ScreenOutcome::LoadSlot(slot) => {
+                self.begin_transition(PendingSceneAction::LoadSlot(slot))
+            }
             ScreenOutcome::SaveSlot(slot) => self.save_slot_from_screen(slot),
             ScreenOutcome::OpenScreen(kind) => self.open_screen_kind(kind),
             ScreenOutcome::QuitConfirmed => self.request_quit(event_loop),
@@ -972,6 +1112,45 @@ impl GameWindowApp {
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
+        if self.exit_requested {
+            return;
+        }
+        if self.intro_active {
+            self.finish_quit(event_loop);
+            return;
+        }
+        if self.renderer.is_some() && self.window.is_some() {
+            if matches!(
+                self.transition,
+                Some(SceneTransitionPhase::FadeOut(PendingSceneAction::Quit))
+            ) {
+                return;
+            }
+            if self.transition.is_some() {
+                // Replace an in-flight transition with a quit fade.
+                if matches!(self.transition, Some(SceneTransitionPhase::FadeIn)) {
+                    let level = self.session.presentation().fade.level;
+                    if level >= 100 {
+                        self.session.start_fade(100, 0);
+                    } else {
+                        self.session.start_fade(100, TRANSITION_FADE_TICKS);
+                    }
+                }
+                self.transition = Some(SceneTransitionPhase::FadeOut(PendingSceneAction::Quit));
+                self.transition_accumulated = Duration::ZERO;
+                self.accumulated = Duration::ZERO;
+                self.held_keys.clear();
+                self.right_button_down = false;
+                self.refresh_pointer_capture();
+            } else {
+                self.begin_transition(PendingSceneAction::Quit);
+            }
+            return;
+        }
+        self.finish_quit(event_loop);
+    }
+
+    fn finish_quit(&mut self, event_loop: &ActiveEventLoop) {
         if self.exit_requested {
             return;
         }
@@ -1000,6 +1179,14 @@ impl GameWindowApp {
         event_loop.exit();
     }
 
+    fn sync_cursor_visibility(&mut self) {
+        let visible =
+            !self.pointer_capture.active() && self.session.presentation().ui_toggles.mouse_visible;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_visible(visible);
+        }
+    }
+
     fn refresh_pointer_capture(&mut self) {
         let was_active = self.pointer_capture.active();
         self.pointer_capture.update(
@@ -1009,19 +1196,16 @@ impl GameWindowApp {
             self.modal_paused(),
         );
         let active = self.pointer_capture.active();
-        if was_active == active {
-            return;
+        if was_active != active {
+            if let Some(window) = self.window.as_ref() {
+                if active {
+                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                } else {
+                    let _ = window.set_cursor_grab(CursorGrabMode::None);
+                }
+            }
         }
-        let Some(window) = self.window.as_ref() else {
-            return;
-        };
-        if active {
-            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-            window.set_cursor_visible(false);
-        } else {
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
-        }
+        self.sync_cursor_visibility();
     }
 
     fn dialogue_is_active(&self) -> bool {
@@ -1082,6 +1266,10 @@ impl GameWindowApp {
             self.status = Some("Quickload is disabled ([save] quicksave = false)".to_owned());
             return;
         }
+        self.begin_transition(PendingSceneAction::Quickload);
+    }
+
+    fn apply_quickload(&mut self) -> bool {
         match self.ctx.load_quick_session(&mut self.session) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
@@ -1092,9 +1280,11 @@ impl GameWindowApp {
                 self.hovered_dialogue_row = None;
                 self.status = Some(format!("Quickload loaded {description}"));
                 self.refresh_pointer_capture();
+                true
             }
             Err(error) => {
                 self.status = Some(format!("Quickload failed: {error}"));
+                false
             }
         }
     }
@@ -1107,6 +1297,9 @@ impl GameWindowApp {
                 }
                 self.skip_intro(event_loop);
             }
+            return;
+        }
+        if self.transition.is_some() {
             return;
         }
         let PhysicalKey::Code(code) = event.physical_key else {
@@ -1327,7 +1520,7 @@ impl GameWindowApp {
     }
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
-        if Instant::now() < self.input_grace_until {
+        if Instant::now() < self.input_grace_until || self.transition.is_some() {
             return;
         }
         let (cx, cy) = self.cursor_canvas;
@@ -1443,6 +1636,7 @@ impl GameWindowApp {
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
+        self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
         let map_changed = self.current_map.as_deref()
             != self.session.map().map(|world| world.entry().level.as_str());
@@ -1527,6 +1721,10 @@ impl GameWindowApp {
             )
         };
         if let Err(message) = draw_result {
+            self.fail_message(message, event_loop);
+            return;
+        }
+        if let Err(message) = draw_fade_overlay(renderer, &self.session) {
             self.fail_message(message, event_loop);
             return;
         }
@@ -1730,6 +1928,39 @@ impl ApplicationHandler for GameWindowApp {
             self.advance_intro(dt, event_loop);
             if self.exit_requested {
                 return;
+            }
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+            let frame_limit = self.ctx.resolved.effective.display.frame_limit;
+            if let Some(frame_time) = frame_limit_interval(frame_limit) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(now + frame_time));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+            return;
+        }
+        if self.transition.is_some() {
+            let tick_dt = Duration::from_millis(TICK_MS);
+            if self.transition_ready_to_finish() {
+                self.step_transition_tick(event_loop);
+                if self.exit_requested {
+                    return;
+                }
+            }
+            self.transition_accumulated += dt;
+            let mut steps = 0u32;
+            while self.transition.is_some() && self.transition_accumulated >= tick_dt && steps < 10
+            {
+                self.transition_accumulated -= tick_dt;
+                self.step_transition_tick(event_loop);
+                steps += 1;
+                if self.exit_requested {
+                    return;
+                }
+            }
+            if steps >= 10 {
+                self.transition_accumulated = Duration::ZERO;
             }
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
@@ -2204,6 +2435,7 @@ fn draw_game_frame(
                 options.number_choices,
                 options.dialogue,
             )?;
+            draw_hud_message_overlay(renderer, session, ui)?;
         } else {
             draw_session_overlays_with_options(
                 renderer,
@@ -2222,6 +2454,7 @@ fn draw_game_frame(
             options.number_choices,
         )?;
     }
+    draw_teleport_names_overlay(renderer, session, ui)?;
     if options.dialogue_log_enabled && options.dialogue_log_open {
         if let Some(assets) = ui {
             draw_dialogue_log_screen(renderer, assets, session.dialogue_history())
@@ -2352,6 +2585,7 @@ pub(crate) fn render_replay_frame(
                     DialogueRenderOptions::default(),
                 )
                 .map_err(AppError::runtime)?;
+                draw_hud_message_overlay(renderer, session, ui).map_err(AppError::runtime)?;
             } else {
                 draw_session_overlays_with_options(
                     renderer,
@@ -2384,6 +2618,7 @@ pub(crate) fn render_replay_frame(
             .map_err(AppError::runtime)?;
         }
     }
+    draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
     draw_status_line(renderer, ui, status).map_err(AppError::runtime)?;
     draw_screen_stack(
         renderer,
@@ -2394,6 +2629,7 @@ pub(crate) fn render_replay_frame(
         inventory_tooltips,
     )
     .map_err(AppError::runtime)?;
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     let frame = renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;
@@ -2434,6 +2670,7 @@ pub(crate) fn render_menu_frame(
         inventory_tooltips,
     )
     .map_err(AppError::runtime)?;
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))

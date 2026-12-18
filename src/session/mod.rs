@@ -63,8 +63,8 @@ pub use presentation::{
     FilterRecord, FireRecord, HudMessage, HudMessageRecord, InlineFilterRecord, LightRadiusState,
     LiquidState, McapOverride, MessagePumpState, PresentationState, QuestEntry, QuestLog,
     ScheduledNotification, SequenceMode, SequenceState, ShopPanelState, SightTriggerRecord,
-    SpecialControlRecord, SpellPanelState, SwapRecord, SwordState, TeleportMoveRecord,
-    TeleportState, UiPanelState, UiToggles, WeatherCue, WeatherState,
+    SpecialControlRecord, SpellPanelState, SwapRecord, SwordState, TRANSITION_FADE_TICKS,
+    TeleportMoveRecord, TeleportState, UiPanelState, UiToggles, WeatherCue, WeatherState,
 };
 pub use script_state::{
     CharsetTable, HexCompassList, HexStoneEntry, HexStoneStore, MacroEntry, MacroStore,
@@ -677,6 +677,26 @@ impl GameSession {
         &self.presentation
     }
 
+    /// Start a scripted or windowed fade from the current level to `target`.
+    /// Progress advances through session ticks or [`Self::advance_fade_clock`].
+    pub fn start_fade(&mut self, target: i32, duration_ticks: u32) {
+        self.presentation.fade.start(target, duration_ticks);
+    }
+
+    /// Restart a fade from an explicit opacity level (used for transition
+    /// fade-ins from opaque black).
+    pub fn restart_fade(&mut self, from: i32, target: i32, duration_ticks: u32) {
+        self.presentation
+            .fade
+            .restart_from(from, target, duration_ticks);
+    }
+
+    /// Advance only the fade clock by one tick. Windowed transition pauses use
+    /// this instead of a full simulation tick while screens are open.
+    pub fn advance_fade_clock(&mut self) {
+        self.presentation.fade.tick();
+    }
+
     /// Typed quest log entries (`QLAdd` / `QLRemove` / `QLDelete`).
     pub fn quest_log(&self) -> &QuestLog {
         &self.quest_log
@@ -1184,6 +1204,8 @@ impl GameSession {
         )
         .map_err(SessionError::Map)?;
         let level = world.entry().level.clone();
+        let replacing_map = self.world.is_some() || self.active_map.is_some();
+        let previous_fade = self.presentation.fade.clone();
         self.reset_entity_store_preserving_definitions()?;
         self.inventory.clear_characters();
         self.pending_job = None;
@@ -1191,6 +1213,16 @@ impl GameSession {
         self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
         self.presentation.reset_for_map();
+        if replacing_map {
+            if previous_fade.target >= 100 || (previous_fade.is_opaque() && !previous_fade.active) {
+                // A script already faded to opaque black: stay black until it
+                // runs its own fade-out.
+                self.presentation.fade.snap_to(100);
+            } else {
+                self.presentation
+                    .begin_transition_fade_in(TRANSITION_FADE_TICKS);
+            }
+        }
         self.world = Some(world);
         self.active_map = Some(level.clone());
         self.tele_tracker_initialized = false;
@@ -2297,8 +2329,3 @@ fn _keep_imports(
     _: &VoicePartMap,
 ) {
 }
-
-
-
-
-

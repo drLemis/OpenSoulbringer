@@ -92,6 +92,10 @@ impl QuestLog {
     }
 }
 
+/// Default duration in session ticks (`100 ms` each) for automatic map,
+/// teleport, load, and window transition fades.
+pub const TRANSITION_FADE_TICKS: u32 = 4;
+
 /// Screen fade state (`Fade` / `UUFade` / `PalFade`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FadeState {
@@ -124,6 +128,49 @@ impl FadeState {
         } else {
             self.active = true;
         }
+    }
+
+    /// Restart a fade from an explicit opacity level.
+    pub fn restart_from(&mut self, from: i32, target: i32, duration_ticks: u32) {
+        self.level = from.clamp(0, 100);
+        self.from = self.level;
+        self.target = target;
+        self.duration_ticks = duration_ticks;
+        self.elapsed_ticks = 0;
+        self.fade_count = self.fade_count.saturating_add(1);
+        if duration_ticks == 0 {
+            self.level = target;
+            self.active = false;
+        } else {
+            self.active = true;
+        }
+    }
+
+    /// Snap to a settled opacity level without starting a fade.
+    pub fn snap_to(&mut self, level: i32) {
+        let level = level.clamp(0, 100);
+        self.level = level;
+        self.from = level;
+        self.target = level;
+        self.duration_ticks = 0;
+        self.elapsed_ticks = 0;
+        self.active = false;
+    }
+
+    /// Overlay alpha (`0..=255`) for the current opacity level.
+    pub fn alpha(&self) -> u8 {
+        let level = self.level.clamp(0, 100) as u32;
+        ((level * 255 + 50) / 100) as u8
+    }
+
+    /// True when the fade overlay changes any pixel in the current state.
+    pub fn is_visible(&self) -> bool {
+        self.level > 0
+    }
+
+    /// True when the overlay is fully opaque.
+    pub fn is_opaque(&self) -> bool {
+        self.level >= 100
     }
 
     pub fn tick(&mut self) {
@@ -320,6 +367,12 @@ impl SwordState {
         self.remembered = Some(self.drawn);
         self.drawn = drawn;
         self.operations = self.operations.saturating_add(1);
+    }
+
+    /// Visible weapon state. Before any script sword command the legacy HUD
+    /// draws the sword silhouette; afterwards the scripted state controls it.
+    pub fn presented_drawn(&self) -> bool {
+        self.operations == 0 || self.drawn
     }
 }
 
@@ -780,6 +833,16 @@ impl PresentationState {
         *self = Self::default();
         self.player_model = player_model;
         self.hook_history = hook_history;
+    }
+
+    /// Start an automatic transition fade-in from black. A script fade that
+    /// already targets opaque black is preserved so the script keeps control
+    /// of when the screen becomes visible again.
+    pub fn begin_transition_fade_in(&mut self, duration_ticks: u32) {
+        if self.fade.target >= 100 || (self.fade.is_opaque() && !self.fade.active) {
+            return;
+        }
+        self.fade.restart_from(100, 0, duration_ticks);
     }
 
     pub fn tick_clocks(&mut self) {

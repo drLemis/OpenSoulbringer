@@ -19,7 +19,7 @@ use crate::dialogue::load_uni_dictionary;
 use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
 use crate::renderer::{
     Color, FilterMode, PresentOptions, PresentRect, Quad, Rect, Renderer, RgbaFrame, TextureId,
-    present_rect,
+    UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, present_rect,
 };
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QuickSaveMetadata, SaveDat, WriteOptions,
@@ -28,8 +28,9 @@ use crate::save::{
 };
 use crate::session::{GameSession, SessionConfig};
 use crate::text::{
-    DialogueRenderOptions, DialogueView as TextDialogueView, HudView as TextHudView, TextUiAssets,
-    choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
+    DialogueRenderOptions, DialogueView as TextDialogueView, FontRole, HudView as TextHudView,
+    TextStyle, TextUiAssets, choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
+    draw_role_text,
 };
 use crate::world::{WorldRenderResources, draw_world_snapshot};
 
@@ -623,8 +624,146 @@ pub fn hud_view_from_session(session: &GameSession) -> TextHudView {
         health,
         mana,
         enemy_health,
-        message: None,
+        message: session
+            .presentation()
+            .hud_messages
+            .last()
+            .map(|message| message.text.clone()),
     }
+}
+
+/// True when the HUD and its software cursor are visible. `PhotoOn` hides the
+/// gameplay HUD for a clean photo view while dialogue remains visible.
+pub fn hud_visible_from_session(session: &GameSession) -> bool {
+    !session.presentation().ui_toggles.photo_mode
+}
+
+/// Draw the full-canvas fade overlay from `session.presentation().fade`.
+///
+/// The overlay is black with alpha derived from the fade level (`0..=100`).
+/// A transparent fade issues no draw command so existing parity frames stay
+/// byte-identical.
+pub fn draw_fade_overlay(renderer: &mut Renderer, session: &GameSession) -> Result<(), String> {
+    let fade = &session.presentation().fade;
+    if !fade.is_visible() {
+        return Ok(());
+    }
+    let alpha = fade.alpha();
+    if alpha == 0 {
+        return Ok(());
+    }
+    renderer
+        .draw_ui_rect(
+            Rect::new(0.0, 0.0, UI_CANVAS_WIDTH as f32, UI_CANVAS_HEIGHT as f32),
+            Color::rgba(0, 0, 0, alpha),
+        )
+        .map_err(|error| format!("fade overlay draw failed: {error}"))
+}
+
+/// Teleport point names on the active map (`tele.dat` order).
+pub fn teleport_name_labels(session: &GameSession) -> Vec<String> {
+    session
+        .map()
+        .map(|world| {
+            world
+                .text()
+                .tele
+                .iter()
+                .map(|point| point.id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Draw the `ShowTeleportNames` debug overlay when enabled.
+pub fn draw_teleport_names_overlay(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+) -> Result<(), String> {
+    if !session.presentation().ui_toggles.teleport_names_visible {
+        return Ok(());
+    }
+    let labels = teleport_name_labels(session);
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let row_height = 16.0f32;
+    let rows = labels.len().min(12);
+    let panel_width = 240.0f32;
+    renderer
+        .draw_ui_rect(
+            Rect::new(8.0, 8.0, panel_width, rows as f32 * row_height + 6.0),
+            Color::rgba(8, 10, 16, 190),
+        )
+        .map_err(|error| format!("teleport names panel draw failed: {error}"))?;
+    for (index, label) in labels.iter().take(rows).enumerate() {
+        let y = 11.0 + index as f32 * row_height;
+        renderer
+            .draw_ui_rect(
+                Rect::new(14.0, y + 4.0, 6.0, 6.0),
+                Color::rgb(140, 220, 255),
+            )
+            .map_err(|error| format!("teleport name marker draw failed: {error}"))?;
+        if let Some(assets) = ui {
+            let rect = Rect::new(26.0, y, panel_width - 24.0, row_height);
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Tooltip,
+                640,
+                label,
+                rect,
+                &TextStyle::left().with_color(Color::WHITE),
+            )
+            .map_err(|error| format!("teleport name text draw failed: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Draw the active script HUD message box over the render3d HUD.
+pub fn draw_hud_message_overlay(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+) -> Result<(), String> {
+    if !hud_visible_from_session(session) {
+        return Ok(());
+    }
+    let Some(message) = session.presentation().hud_messages.last() else {
+        return Ok(());
+    };
+    let Some(assets) = ui else {
+        return Ok(());
+    };
+    let box_rect = Rect::new(140.0, 390.0, 360.0, 22.0);
+    renderer
+        .draw_ui_rect(box_rect, Color::rgba(12, 10, 16, 230))
+        .map_err(|error| format!("HUD message box draw failed: {error}"))?;
+    renderer
+        .draw_ui_rect(
+            Rect::new(box_rect.x, box_rect.y, box_rect.width, 1.0),
+            Color::rgb(168, 138, 72),
+        )
+        .map_err(|error| format!("HUD message border draw failed: {error}"))?;
+    let text_rect = Rect::new(
+        box_rect.x + 4.0,
+        box_rect.y + 2.0,
+        box_rect.width - 8.0,
+        box_rect.height - 4.0,
+    );
+    draw_role_text(
+        renderer,
+        assets,
+        FontRole::Tooltip,
+        640,
+        &message.text,
+        text_rect,
+        &TextStyle::centered().with_color(Color::WHITE),
+    )
+    .map_err(|error| format!("HUD message text draw failed: {error}"))?;
+    Ok(())
 }
 
 /// Build a text-overlay dialogue view from the live session, or `None` when no
@@ -707,8 +846,10 @@ pub fn draw_session_overlays_with_options(
     let Some(assets) = ui else {
         return Ok(());
     };
-    let hud = hud_view_from_session(session);
-    draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
+    if hud_visible_from_session(session) {
+        let hud = hud_view_from_session(session);
+        draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
+    }
     if let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
         draw_dialogue_screen_with_options(renderer, assets, &dialogue, &render_options)
             .map_err(|error| error.to_string())?;
@@ -755,10 +896,12 @@ pub fn render_session_frame(
                     DialogueRenderOptions::default(),
                 )
                 .map_err(AppError::runtime)?;
+                draw_hud_message_overlay(renderer, session, ui).map_err(AppError::runtime)?;
             } else {
                 draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
                     .map_err(AppError::runtime)?;
             }
+            draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
         }
         None => {
             let snapshot = session.map_snapshot().map_err(|error| {
@@ -771,8 +914,10 @@ pub fn render_session_frame(
                 .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
             draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
                 .map_err(AppError::runtime)?;
+            draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
         }
     }
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     let frame = renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;
