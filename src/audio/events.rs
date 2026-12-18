@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use super::cutscene::CutsceneEvent;
+use super::cutscene::{
+    CutsceneAudioSource, CutsceneAudioStartRequest, CutsceneAudioStopReason, CutsceneEvent,
+};
 
 /// Linear gain settings. All values are clamped to `0.0..=1.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,6 +269,10 @@ pub enum BackendEvent {
         reason: VoiceStopReason,
     },
     VolumesSet(AudioVolumes),
+    CutsceneAudioStart(CutsceneAudioStartRequest),
+    CutsceneAudioStop {
+        reason: CutsceneAudioStopReason,
+    },
 }
 
 /// Audio output backend contract. Implementations must not block or panic.
@@ -300,6 +306,28 @@ pub trait SoundBackend {
     /// Default is a no-op.
     fn set_voice_language(&mut self, language: &str) {
         let _ = language;
+    }
+    /// Return `true` when this backend can mix a live cutscene audio stream.
+    /// Recording/Null backends log the start/stop lifecycle without decoding.
+    fn supports_cutscene_audio(&self) -> bool {
+        false
+    }
+    /// Start streaming cutscene audio. `source` is `None` for silent logging
+    /// backends and `Some` for real output. Default is a no-op.
+    fn cutscene_audio_start(
+        &mut self,
+        request: &CutsceneAudioStartRequest,
+        source: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        let _ = (request, source);
+    }
+    /// Stop cutscene audio immediately and release any decoder child.
+    fn cutscene_audio_stop(&mut self, reason: CutsceneAudioStopReason) {
+        let _ = reason;
+    }
+    /// Milliseconds of cutscene audio mixed since playback started, if active.
+    fn cutscene_audio_position_ms(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -380,6 +408,19 @@ impl SoundBackend for NullSoundBackend {
 
     fn set_volumes(&mut self, volumes: &AudioVolumes) {
         self.events.push(BackendEvent::VolumesSet(*volumes));
+    }
+
+    fn cutscene_audio_start(
+        &mut self,
+        request: &CutsceneAudioStartRequest,
+        _source: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        self.events
+            .push(BackendEvent::CutsceneAudioStart(request.clone()));
+    }
+
+    fn cutscene_audio_stop(&mut self, reason: CutsceneAudioStopReason) {
+        self.events.push(BackendEvent::CutsceneAudioStop { reason });
     }
 }
 

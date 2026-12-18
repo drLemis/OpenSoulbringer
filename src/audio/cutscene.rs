@@ -950,6 +950,82 @@ pub struct FfmpegAudioSource {
     channels: u16,
 }
 
+/// Readable PCM stream used as a cutscene audio track.
+///
+/// Implementations return interleaved signed 16-bit samples for the source's
+/// own sample rate and channel count. An empty vector means EOF. The real
+/// backend resamples and buffers the stream on a worker thread; tests inject
+/// deterministic stub sources without spawning FFmpeg.
+pub trait CutsceneAudioSource: Send {
+    /// Source sample rate in Hz.
+    fn sample_rate(&self) -> u32;
+    /// Source channel count (mono or stereo).
+    fn channels(&self) -> u16;
+    /// Read up to `max_frames` interleaved frames of PCM16 samples.
+    fn read_samples(&mut self, max_frames: usize) -> DataResult<Vec<i16>>;
+    /// Decode and discard `frames` source frames to resume at an offset.
+    fn skip_frames(&mut self, mut frames: u64) -> DataResult<()> {
+        let channels = usize::from(self.channels().max(1));
+        while frames > 0 {
+            let request = frames.min(4096) as usize;
+            let chunk = self.read_samples(request)?;
+            if chunk.is_empty() {
+                break;
+            }
+            let got = (chunk.len() / channels) as u64;
+            if got == 0 {
+                break;
+            }
+            frames = frames.saturating_sub(got);
+        }
+        Ok(())
+    }
+}
+
+/// Request metadata for starting cutscene audio playback on a backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutsceneAudioStartRequest {
+    /// Source movie path used to reopen the decoder after focus loss.
+    pub path: Option<PathBuf>,
+    /// Decoded PCM sample rate in Hz.
+    pub sample_rate: u32,
+    /// Decoded PCM channel count.
+    pub channels: u16,
+    /// Timeline offset in milliseconds to skip before mixing.
+    pub start_offset_ms: u64,
+}
+
+/// Reason cutscene audio stopped on a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutsceneAudioStopReason {
+    /// Any-input skip ended the cutscene.
+    Skipped,
+    /// Playback reached the end of the movie.
+    Finished,
+    /// The frame source failed.
+    Error,
+    /// The window lost focus and cutscene audio was suspended.
+    FocusLost,
+    /// Another cutscene replaced the active one.
+    Replaced,
+    /// Cutscene state was cleared or the app is shutting down.
+    Shutdown,
+}
+
+impl CutsceneAudioStopReason {
+    /// Short stable label for diagnostics and tests.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::Finished => "finished",
+            Self::Error => "error",
+            Self::FocusLost => "focus_lost",
+            Self::Replaced => "replaced",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
 impl FfmpegAudioSource {
     /// Start decoding audio track 0 of `path` after resolving the FFmpeg
     /// executable with [`resolve_ffmpeg_program`].
@@ -1123,5 +1199,19 @@ impl Drop for FfmpegAudioSource {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+impl CutsceneAudioSource for FfmpegAudioSource {
+    fn sample_rate(&self) -> u32 {
+        FfmpegAudioSource::sample_rate(self)
+    }
+
+    fn channels(&self) -> u16 {
+        FfmpegAudioSource::channels(self)
+    }
+
+    fn read_samples(&mut self, max_frames: usize) -> DataResult<Vec<i16>> {
+        FfmpegAudioSource::read_samples(self, max_frames)
     }
 }

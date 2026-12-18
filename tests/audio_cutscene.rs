@@ -635,3 +635,232 @@ fn audio_ffmpeg_adapters_fail_cleanly_when_executable_is_absent() {
         err.message
     );
 }
+
+struct StubAudioSource {
+    sample_rate: u32,
+    channels: u16,
+    chunks: Vec<i16>,
+    cursor: usize,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StubAudioSource {
+    fn new(
+        sample_rate: u32,
+        channels: u16,
+        frames: usize,
+        dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            sample_rate,
+            channels,
+            chunks: vec![1_000; frames * usize::from(channels)],
+            cursor: 0,
+            dropped,
+        }
+    }
+}
+
+impl CutsceneAudioSource for StubAudioSource {
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn read_samples(&mut self, max_frames: usize) -> DataResult<Vec<i16>> {
+        let channels = usize::from(self.channels);
+        let available = (self.chunks.len() - self.cursor) / channels;
+        let take = available.min(max_frames);
+        let start = self.cursor;
+        self.cursor += take * channels;
+        Ok(self.chunks[start..self.cursor].to_vec())
+    }
+}
+
+impl Drop for StubAudioSource {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct RetainingBackend {
+    recorded: NullSoundBackend,
+    source: Option<Box<dyn CutsceneAudioSource>>,
+    stops: Vec<CutsceneAudioStopReason>,
+    position: Option<u64>,
+}
+
+impl RetainingBackend {
+    fn new() -> Self {
+        Self {
+            recorded: NullSoundBackend::new(),
+            source: None,
+            stops: Vec::new(),
+            position: None,
+        }
+    }
+}
+
+impl SoundBackend for RetainingBackend {
+    fn sfx_start(&mut self, request: &SfxStartRequest) {
+        self.recorded.sfx_start(request);
+    }
+    fn sfx_stop(&mut self, slot: usize, name: &str, reason: SfxStopReason) {
+        self.recorded.sfx_stop(slot, name, reason);
+    }
+    fn sfx_fade(&mut self, slot: usize, name: &str, duration_ms: u64) {
+        self.recorded.sfx_fade(slot, name, duration_ms);
+    }
+    fn music_start(&mut self, request: &MusicStartRequest) {
+        self.recorded.music_start(request);
+    }
+    fn music_stop(&mut self, name: &str, reason: MusicStopReason) {
+        self.recorded.music_stop(name, reason);
+    }
+    fn music_fade(&mut self, name: &str, from_volume: f32, to_volume: f32, duration_ms: u64) {
+        self.recorded
+            .music_fade(name, from_volume, to_volume, duration_ms);
+    }
+    fn voice_start(&mut self, request: &VoiceStartRequest) {
+        self.recorded.voice_start(request);
+    }
+    fn voice_stop(&mut self, line_id: &str, reason: VoiceStopReason) {
+        self.recorded.voice_stop(line_id, reason);
+    }
+    fn set_volumes(&mut self, volumes: &AudioVolumes) {
+        self.recorded.set_volumes(volumes);
+    }
+    fn supports_cutscene_audio(&self) -> bool {
+        true
+    }
+    fn cutscene_audio_start(
+        &mut self,
+        request: &CutsceneAudioStartRequest,
+        source: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        let _ = self.recorded.cutscene_audio_start(request, None);
+        self.source = source;
+    }
+    fn cutscene_audio_stop(&mut self, reason: CutsceneAudioStopReason) {
+        self.stops.push(reason);
+        self.source.take();
+    }
+    fn cutscene_audio_position_ms(&self) -> Option<u64> {
+        self.position
+    }
+}
+
+#[test]
+fn audio_cutscene_audio_sync_state_focus_and_cleanup() {
+    // Drift corrections use the audio clock only outside the tolerance.
+    assert_eq!(sync_cutscene_tick_dt(0, 40, 40, CUTSCENE_SYNC_TOLERANCE_MS), 40);
+    assert_eq!(sync_cutscene_tick_dt(1000, 40, 500, CUTSCENE_SYNC_TOLERANCE_MS), 0);
+    assert_eq!(sync_cutscene_tick_dt(1000, 40, 1500, CUTSCENE_SYNC_TOLERANCE_MS), 120);
+    assert_eq!(sync_cutscene_tick_dt(1000, 0, 5000, CUTSCENE_SYNC_TOLERANCE_MS), 0);
+
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut engine = AudioEngine::with_backend(AudioEngineConfig::default(), RetainingBackend::new());
+    engine.start_cutscene_with_audio_source(
+        StubSource::new(synthetic_metadata(4, 4, 3)),
+        StubAudioSource::new(44_100, 2, 4410, dropped.clone()),
+    );
+    assert!(engine.cutscene_audio_active());
+    assert!(engine.backend().source.is_some());
+    engine.advance(0);
+    engine.advance(40);
+    assert_eq!(
+        engine.snapshot().cutscene.expect("cutscene").current_frame,
+        Some(1)
+    );
+    engine.skip_cutscene();
+    assert!(!engine.cutscene_audio_active());
+    assert_eq!(
+        engine.backend().stops,
+        vec![CutsceneAudioStopReason::Skipped]
+    );
+    assert!(engine.backend().source.is_none());
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Deterministic Null lifecycle: open records start, focus suspends with
+    // cleanup, resume records the skipped offset, and skip stops audio.
+    let dir = TempDir::new("cutscene-audio-null");
+    let path = dir.path().join("intro.bik");
+    fs::write(&path, synthetic_bink_bytes()).expect("write synthetic bink");
+    let mut null_engine = AudioEngine::new(AudioEngineConfig::default());
+    null_engine.open_cutscene(&path).expect("open synthetic intro");
+    assert!(null_engine.cutscene_audio_active());
+    null_engine.advance(40);
+    null_engine.suspend_cutscene_audio();
+    assert!(!null_engine.cutscene_audio_active());
+    null_engine.resume_cutscene_audio();
+    assert!(null_engine.cutscene_audio_active());
+    null_engine.skip_cutscene();
+    assert!(!null_engine.cutscene_audio_active());
+    let events = null_engine.backend().events();
+    assert!(matches!(
+        events.first(),
+        Some(BackendEvent::CutsceneAudioStart(request))
+            if request.sample_rate == 44_100 && request.channels == 2
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CutsceneAudioStop {
+            reason: CutsceneAudioStopReason::FocusLost
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CutsceneAudioStart(request) if request.start_offset_ms == 40
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CutsceneAudioStop {
+            reason: CutsceneAudioStopReason::Skipped
+        }
+    )));
+}
+
+#[test]
+#[ignore = "manual real-device and real-data cutscene audio check"]
+fn audio_cutscene_intro_real_device_manual_check() {
+    let root = match std::env::var_os("SOULBRINGER_GAME_DIR") {
+        Some(value) if !value.is_empty() => std::path::PathBuf::from(value),
+        _ => {
+            eprintln!("skipped: set SOULBRINGER_GAME_DIR to the original game root");
+            return;
+        }
+    };
+    let intro_path = AudioAssets::new(&root)
+        .intro_bik_path()
+        .expect("find intro.bik under SOULBRINGER_GAME_DIR");
+    let mut engine = match AudioEngine::with_real_backend(AudioEngineConfig::default()) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("skipped: real winmm device unavailable: {error}");
+            return;
+        }
+    };
+    engine
+        .open_cutscene(&intro_path)
+        .expect("open intro with real cutscene audio");
+    assert!(engine.cutscene_audio_active());
+    engine.advance(0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let buffers = engine.backend().buffers_written();
+    let position = engine.backend().cutscene_audio_position_ms();
+    assert!(buffers > 0, "winmm device did not consume buffers");
+    assert!(
+        position.is_some_and(|ms| ms > 0),
+        "cutscene audio position did not advance: {position:?}"
+    );
+    engine.skip_cutscene();
+    assert!(!engine.cutscene_audio_active());
+    assert!(!engine.backend().cutscene_audio_active());
+    eprintln!(
+        "real-device cutscene audio smoke: buffers_queued={buffers} position_ms={position:?}"
+    );
+}

@@ -90,13 +90,12 @@ packaging script.
 
 ## Known limitations
 
-- **Intro audio is not wired into the app cutscene path.** `FfmpegAudioSource`
-  can decode the Bink audio track to 44.1 kHz stereo signed 16-bit PCM, and
-  tests cover it. However, `AudioRuntime::start_intro` and
-  `AudioEngine::open_cutscene` open only the video `CutscenePlayer`; no caller
-  in `src/app/**` starts `FfmpegAudioSource` or mixes its PCM with the audio
-  backend. The windowed intro therefore shows video only. Intro audio playback
-  and audio/video sync remain open work, as noted in the release README.
+- **Intro audio is wired into the app cutscene path (Wave 2 / issue #67).**
+  `FfmpegAudioSource` decodes the Bink audio track to 44.1 kHz stereo PCM, a
+  worker resamples it into the mixer's cutscene stream, and `AudioRuntime`
+  pauses/cleans up the decoder on focus loss and skip. See
+  `docs/notes/audio-backend.md` section 7.1 for sync, fallback, and manual
+  check notes.
 - **Missing FFmpeg still skips the intro.** If discovery finds no override and
   no sibling `ffmpeg.exe`, and `ffmpeg` is absent from `PATH`, the intro is
   skipped with a warning. Place `ffmpeg.exe` beside `opensoulbringer.exe` or set

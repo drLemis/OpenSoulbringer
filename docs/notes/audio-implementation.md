@@ -330,13 +330,14 @@ Simplified or not modeled:
   pending track as the clean-room plan requires.
 - `FadeSFX` uses a linear fade over `sfx_fade_ms`. The original state-1 consumer
   was not traced.
-- Exact world ambient/emitter/random scheduling and cell tracking are not
-  modeled. `wsfx.dat` records are parsed and indexed. `NextAreaSFXRandom` and
-  attached entries are modeled.
+- `wsfx.dat` scheduling (emitters, ambient loops, random intervals) is wired
+  through `WsfxScheduler` on map/cell transitions and session ticks (Wave 2,
+  issue #84). Exact original probability curves and 3D attenuation remain
+  polish; see `docs/notes/audio-backend.md` section 7.2.
 - Voice part progression is exposed through `start_voice_part`. The dialogue
   module owns line text and part-advance policy.
-- Cutscene audio is not mixed by the engine. `FfmpegAudioSource` provides PCM
-  chunks for a real backend.
+- Cutscene audio is fed from `FfmpegAudioSource` through the streaming queue and
+  synchronized with the video timeline (Wave 2 / #67).
 - Full FFmpeg video and audio decode of real `intro.bik` was not run in tests.
   Tests cover metadata, timing, skip, argument builders, and clean failure when
   the executable is absent.
@@ -436,7 +437,9 @@ after session startup.
   test suite. It remains an optional runtime path.
 - The windowed renderer does not yet present cutscene frames. The windowed loop
   integration above is the contract for that work.
-- World SFX ambient/emitter/random timers need a session-level area tracker.
+- World SFX ambient/emitter/random timers are wired through the deterministic
+  session scheduler; exact original probability/cooldown details beyond the
+  5 s ambient cooldown and `freq*1000` random range remain approximations.
 - Exact 3D pan/attenuation and EAX reverb need a future real backend.
 
 ---
@@ -513,8 +516,8 @@ Result: all test targets passed with 0 failures. Lib unit tests: 174 passed, 2 i
 
 1. Wire `AudioRuntime` in `src/app/common.rs` to `AudioEngine<SelectedSoundBackend>` or `AudioEngine<WinmmSoundBackend>` with fallback logging. App edits were outside the P6.5 file scope.
 2. Present cutscene frames in the window layer with `current_cutscene_rgba`, handle any-input skip, and set `intro_played` on finish, skip, or error.
-3. Feed `FfmpegAudioSource` PCM into a cutscene audio path and sync it with the video timeline.
-4. Wire ambient and random `wsfx.dat` scheduling to session area and cell transitions.
+3. Cutscene audio is fed from `FfmpegAudioSource` through the streaming queue and synchronized against the video timeline (Wave 2 / #67).
+4. Ambient and random `wsfx.dat` scheduling is wired to session area and cell transitions (Wave 2 / #84).
 5. Add 3D pan/attenuation and EAX reverb if parity requires them.
 6. Run an app-level focus-loss mute smoke check with the real backend.
 

@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::audio::{
     AudioAssets, AudioEngine, AudioEngineConfig, AudioEvent, AudioSnapshot, CommandError,
-    CommandOutcome, NullSoundBackend, WavTable, WsfxTable, load_flags,
-    resolve_relative_case_insensitive,
+    CommandOutcome, NullSoundBackend, SfxPlayOptions, WavTable, WsfxAction, WsfxScheduler,
+    WsfxTable, load_flags, resolve_relative_case_insensitive,
 };
 
 use super::find_data_file;
@@ -21,6 +21,7 @@ pub(crate) struct SessionAudio {
     event_log: Vec<AudioEvent>,
     wavs: WavTable,
     wsfx: WsfxTable,
+    wsfx_scheduler: WsfxScheduler,
 }
 
 impl fmt::Debug for SessionAudio {
@@ -78,6 +79,7 @@ impl SessionAudio {
             event_log: Vec::new(),
             wavs,
             wsfx,
+            wsfx_scheduler: WsfxScheduler::new(seed),
         }
     }
 
@@ -130,6 +132,48 @@ impl SessionAudio {
             let drain = self.event_log.len() - MAX_AUDIO_EVENT_LOG;
             self.event_log.drain(0..drain);
         }
+    }
+
+    /// Evaluate `wsfx.dat` ambient/emitter/random scheduling for the current
+    /// map, cell, and named trigger areas, and trigger attached entries on
+    /// area/cell transitions.
+    pub fn sync_wsfx_location(
+        &mut self,
+        level: &str,
+        cell: (i32, i32),
+        areas: &[String],
+        now_ms: u64,
+    ) {
+        let frame = self
+            .wsfx_scheduler
+            .evaluate(level, cell, areas, now_ms, &self.wsfx);
+        for area in &frame.entered_areas {
+            let _ = self.engine.activate_area(area);
+        }
+        if frame.cell_changed {
+            let _ = self.engine.activate_current_cell();
+        }
+        for action in frame.actions {
+            match action {
+                WsfxAction::Play {
+                    name,
+                    percent,
+                    looped,
+                    target,
+                    ..
+                } => {
+                    let options = SfxPlayOptions::listener()
+                        .with_target(target)
+                        .with_percent(percent)
+                        .with_looped(looped);
+                    let _ = self.engine.play_sfx(&name, options);
+                }
+                WsfxAction::Stop { name, .. } => {
+                    let _ = self.engine.stop_sfx(&name);
+                }
+            }
+        }
+        self.drain();
     }
 }
 

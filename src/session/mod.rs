@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 
 use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest, WorldPoint};
 use crate::animation::{AnimationRuntime, SESSION_TICK_MS};
-use crate::audio::{AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, WavTable, WsfxTable};
+use crate::audio::{
+    AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, VoiceStopReason, WavTable, WsfxTable,
+};
 use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
 use crate::dialogue::{
@@ -1205,7 +1207,11 @@ impl GameSession {
         }
         self.advance_animations(SESSION_TICK_MS);
         // 1. Input / dialogue waits / choice state.
+        let was_dialogue_speaking = self.dialogue.is_speaking();
         self.dialogue.tick();
+        if was_dialogue_speaking && !self.dialogue.is_speaking() && self.audio.engine().is_speaking() {
+            self.audio.engine_mut().stop_voice(VoiceStopReason::StopCommand);
+        }
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
             if *remaining > 0 {
                 *remaining -= 1;
@@ -1234,6 +1240,7 @@ impl GameSession {
         self.tick_item_effects();
         // 4c. Teleport rectangle transitions from `tele.dat`.
         let _ = check_teleport_transitions(self);
+        self.sync_world_wsfx();
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();
@@ -1390,6 +1397,7 @@ impl GameSession {
         player.position = WorldPosition::new(x, y, z);
         player.facing = point.angle;
         self.sync_ai_from_entities();
+        self.sync_world_wsfx();
         Ok(true)
     }
 
@@ -1474,7 +1482,37 @@ impl GameSession {
                 .unwrap_or_default();
             self.record_map_arrival(previous_map, level, entry, position, false);
         }
+        self.sync_world_wsfx();
         Ok(())
+    }
+
+    /// Evaluate world SFX scheduling and attached area/cell activation for the
+    /// active map and player position.
+    pub(crate) fn sync_world_wsfx(&mut self) {
+        let Some(level) = self.active_level() else {
+            return;
+        };
+        let position = self
+            .entities
+            .find_character_by_name("P")
+            .map(|player| player.position)
+            .unwrap_or_default();
+        let x = i32::from(position.x);
+        let y = i32::from(position.y);
+        let areas: Vec<String> = self
+            .world
+            .as_ref()
+            .map(|world| {
+                world
+                    .areas_at(x, y)
+                    .into_iter()
+                    .map(|area| area.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cell = crate::world::cell_coords(x, y);
+        let now_ms = self.clock_ms();
+        self.audio.sync_wsfx_location(&level, cell, &areas, now_ms);
     }
 
     /// Initialize cart records from `levels/<level>/rtr.dat` when present.
@@ -1691,6 +1729,9 @@ impl GameSession {
     /// Skip the active dialogue speech line.
     pub fn skip_speech(&mut self) -> bool {
         let skipped = self.dialogue.skip_speech();
+        if skipped {
+            self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
+        }
         if self.pending_job.is_none() && self.wait_is_ready() {
             self.pending_wait = None;
         }
@@ -1708,7 +1749,11 @@ impl GameSession {
 
     /// Skip/cancel both speech and an active choice menu.
     pub fn skip_dialogue(&mut self) {
+        let was_speaking = self.dialogue.is_speaking();
         self.dialogue.skip();
+        if was_speaking {
+            self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
+        }
         if self.pending_job.is_none() && self.wait_is_ready() {
             self.pending_wait = None;
         }

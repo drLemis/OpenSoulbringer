@@ -14,17 +14,23 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use super::assets::AudioAssets;
+use super::cutscene::{
+    CutsceneAudioSource, CutsceneAudioStartRequest, CutsceneAudioStopReason,
+};
 use super::error::{AudioError, AudioResult};
 use super::events::{
     AudioVolumes, BackendEvent, MusicStartRequest, MusicStopReason, NullSoundBackend,
     SfxStartRequest, SfxStopReason, SoundBackend, VoiceStartRequest, VoiceStopReason,
 };
-use super::mixer::{DEFAULT_BUFFER_COUNT, DEFAULT_BUFFER_FRAMES, Mixer, PcmClip};
+use super::mixer::{
+    DEFAULT_BUFFER_COUNT, DEFAULT_BUFFER_FRAMES, Mixer, OUTPUT_SAMPLE_RATE, PcmClip,
+};
+use super::stream::{PcmStreamQueue, StreamingResampler};
 use super::wav::read_wav;
 
 /// Maximum number of cached SFX/voice clips held by the backend.
@@ -40,6 +46,69 @@ pub struct WinmmSoundBackend {
     assets: Option<AudioAssets>,
     voice_language: Option<String>,
     clip_cache: HashMap<String, Arc<PcmClip>>,
+    cutscene: Option<CutsceneAudioHandle>,
+    cutscene_error: Option<String>,
+}
+
+struct CutsceneAudioHandle {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    queue: Arc<PcmStreamQueue>,
+    start_offset_ms: u64,
+}
+
+/// Decode cutscene PCM on a worker thread, resample it to 32 kHz stereo, and
+/// feed the mix queue. Dropping the source kills its FFmpeg child.
+fn run_cutscene_decode(
+    mut source: Box<dyn CutsceneAudioSource>,
+    request: CutsceneAudioStartRequest,
+    queue: Arc<PcmStreamQueue>,
+    stop: Arc<AtomicBool>,
+) {
+    let sample_rate = source.sample_rate();
+    let channels = source.channels();
+    if sample_rate == 0 || channels == 0 {
+        queue.set_error("cutscene audio source has invalid sample rate or channels".to_owned());
+        return;
+    }
+    if request.start_offset_ms > 0 {
+        let frames = (u128::from(request.start_offset_ms) * u128::from(sample_rate) / 1000) as u64;
+        if let Err(error) = source.skip_frames(frames) {
+            if !stop.load(Ordering::Relaxed) {
+                queue.set_error(error.to_string());
+            }
+            return;
+        }
+    }
+    let mut resampler = StreamingResampler::new(sample_rate, channels);
+    while !stop.load(Ordering::Relaxed) {
+        match source.read_samples(2048) {
+            Ok(samples) if samples.is_empty() => {
+                if !stop.load(Ordering::Relaxed) {
+                    let mut tail = Vec::new();
+                    resampler.flush(&mut tail);
+                    if !tail.is_empty() && !queue.push_stereo(&tail, stop.as_ref()) {
+                        return;
+                    }
+                    queue.finish();
+                }
+                return;
+            }
+            Ok(samples) => {
+                let mut out = Vec::new();
+                resampler.push_samples(&samples, &mut out);
+                if !out.is_empty() && !queue.push_stereo(&out, stop.as_ref()) {
+                    return;
+                }
+            }
+            Err(error) => {
+                if !stop.load(Ordering::Relaxed) {
+                    queue.set_error(error.to_string());
+                }
+                return;
+            }
+        }
+    }
 }
 
 impl WinmmSoundBackend {
@@ -66,6 +135,8 @@ impl WinmmSoundBackend {
             assets: None,
             voice_language: None,
             clip_cache: HashMap::new(),
+            cutscene: None,
+            cutscene_error: None,
         })
     }
 
@@ -88,9 +159,36 @@ impl WinmmSoundBackend {
 
     /// Stop the device thread and close the wave output device. Idempotent.
     pub fn close(&mut self) {
+        self.stop_cutscene_audio();
         if let Some(handle) = self.thread.take() {
             self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = handle.join();
+        }
+    }
+
+    /// Return `true` while a cutscene decoder/mixer stream is configured.
+    pub fn cutscene_audio_active(&self) -> bool {
+        self.cutscene.is_some()
+    }
+
+    /// Last cutscene decoder error captured on stop, if any.
+    pub fn cutscene_audio_error(&self) -> Option<&str> {
+        self.cutscene_error.as_deref()
+    }
+
+    fn stop_cutscene_audio(&mut self) {
+        let Some(mut handle) = self.cutscene.take() else {
+            self.lock_mixer().stop_cutscene_audio();
+            return;
+        };
+        handle.stop.store(true, Ordering::Relaxed);
+        handle.queue.stop();
+        self.lock_mixer().stop_cutscene_audio();
+        if let Some(worker) = handle.worker.take() {
+            let _ = worker.join();
+        }
+        if let Some(error) = handle.queue.take_error() {
+            self.cutscene_error = Some(error);
         }
     }
 
@@ -244,6 +342,7 @@ impl SoundBackend for WinmmSoundBackend {
     }
 
     fn reset(&mut self) {
+        self.stop_cutscene_audio();
         self.lock_mixer().reset();
     }
 
@@ -254,6 +353,56 @@ impl SoundBackend for WinmmSoundBackend {
 
     fn set_voice_language(&mut self, language: &str) {
         self.voice_language = Some(language.to_owned());
+    }
+
+    fn supports_cutscene_audio(&self) -> bool {
+        true
+    }
+
+    fn cutscene_audio_start(
+        &mut self,
+        request: &CutsceneAudioStartRequest,
+        source: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        self.stop_cutscene_audio();
+        let Some(source) = source else {
+            return;
+        };
+        let queue = Arc::new(PcmStreamQueue::new(OUTPUT_SAMPLE_RATE as usize * 3));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.lock_mixer().start_cutscene_audio(Arc::clone(&queue));
+        let worker_queue = Arc::clone(&queue);
+        let worker_stop = Arc::clone(&stop);
+        let worker_request = request.clone();
+        let spawn = std::thread::Builder::new()
+            .name("opensoulbringer-cutscene-audio".to_owned())
+            .spawn(move || run_cutscene_decode(source, worker_request, worker_queue, worker_stop));
+        match spawn {
+            Ok(worker) => {
+                self.cutscene = Some(CutsceneAudioHandle {
+                    stop,
+                    worker: Some(worker),
+                    queue,
+                    start_offset_ms: request.start_offset_ms,
+                });
+            }
+            Err(error) => {
+                self.cutscene_error = Some(format!(
+                    "failed to start cutscene audio worker thread: {error}"
+                ));
+                self.lock_mixer().stop_cutscene_audio();
+            }
+        }
+    }
+
+    fn cutscene_audio_stop(&mut self, _reason: CutsceneAudioStopReason) {
+        self.stop_cutscene_audio();
+    }
+
+    fn cutscene_audio_position_ms(&self) -> Option<u64> {
+        let handle = self.cutscene.as_ref()?;
+        let position = self.lock_mixer().cutscene_position_ms()?;
+        Some(handle.start_offset_ms.saturating_add(position))
     }
 }
 
@@ -332,6 +481,14 @@ impl SelectedSoundBackend {
     pub fn close(&mut self) {
         if let SelectedInner::Real(real) = &mut self.inner {
             real.close();
+        }
+    }
+
+    /// Last cutscene decoder error captured by the real backend, if any.
+    pub fn cutscene_audio_error(&self) -> Option<&str> {
+        match &self.inner {
+            SelectedInner::Real(real) => real.cutscene_audio_error(),
+            SelectedInner::Null(_) => None,
         }
     }
 
@@ -425,6 +582,38 @@ impl SoundBackend for SelectedSoundBackend {
         match &mut self.inner {
             SelectedInner::Real(real) => real.set_voice_language(language),
             SelectedInner::Null(null) => null.set_voice_language(language),
+        }
+    }
+
+    fn supports_cutscene_audio(&self) -> bool {
+        match &self.inner {
+            SelectedInner::Real(real) => real.supports_cutscene_audio(),
+            SelectedInner::Null(_) => false,
+        }
+    }
+
+    fn cutscene_audio_start(
+        &mut self,
+        request: &CutsceneAudioStartRequest,
+        source: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        match &mut self.inner {
+            SelectedInner::Real(real) => real.cutscene_audio_start(request, source),
+            SelectedInner::Null(null) => null.cutscene_audio_start(request, source),
+        }
+    }
+
+    fn cutscene_audio_stop(&mut self, reason: CutsceneAudioStopReason) {
+        match &mut self.inner {
+            SelectedInner::Real(real) => real.cutscene_audio_stop(reason),
+            SelectedInner::Null(null) => null.cutscene_audio_stop(reason),
+        }
+    }
+
+    fn cutscene_audio_position_ms(&self) -> Option<u64> {
+        match &self.inner {
+            SelectedInner::Real(real) => real.cutscene_audio_position_ms(),
+            SelectedInner::Null(_) => None,
         }
     }
 }

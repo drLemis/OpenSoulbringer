@@ -470,6 +470,27 @@ fn audio_real_intro_bik_ffmpeg_decodes_frames_png_and_audio() {
         "unexpected decoded audio frame count {total_frames}"
     );
 
+    // Null-backend engine lifecycle matches the real intro timeline without
+    // opening a device or spawning an audio decoder.
+    let mut engine = AudioEngine::new(AudioEngineConfig::default());
+    engine.open_cutscene(&intro_path).expect("open intro via engine");
+    assert!(engine.cutscene_audio_active());
+    engine.advance(0);
+    engine.skip_cutscene();
+    assert!(!engine.cutscene_audio_active());
+    let events = engine.backend().events();
+    assert!(matches!(
+        events.first(),
+        Some(BackendEvent::CutsceneAudioStart(request))
+            if request.sample_rate == 44_100 && request.channels == 2
+    ));
+    assert!(matches!(
+        events.last(),
+        Some(BackendEvent::CutsceneAudioStop {
+            reason: CutsceneAudioStopReason::Skipped
+        })
+    ));
+
     eprintln!(
         "saved {} and {}; decoded intro audio frames: {total_frames}",
         png0.display(),

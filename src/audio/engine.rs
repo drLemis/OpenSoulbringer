@@ -14,7 +14,10 @@ use std::path::Path;
 use crate::data::bink::VideoFrame;
 
 use super::assets::{AudioAssets, MissingAssetTracker};
-use super::cutscene::{CutsceneEvent, CutsceneFrameSource, CutscenePlayer, CutsceneSnapshot};
+use super::cutscene::{
+    CutsceneAudioSource, CutsceneAudioStartRequest, CutsceneAudioStopReason, CutsceneEndReason,
+    CutsceneEvent, CutsceneFrameSource, CutscenePlayer, CutsceneSnapshot, FfmpegAudioSource,
+};
 use super::events::{
     AudioEvent, AudioEventKind, AudioVolumes, MusicStartRequest, MusicStopReason, NullSoundBackend,
     SfxPlayOptions, SfxStartRequest, SfxStopReason, SfxTarget, SoundBackend, VoiceStartRequest,
@@ -156,6 +159,39 @@ impl SfxStartOutcome {
 pub enum AttachOutcome {
     Added { index: usize },
     Rejected(NoOpReason),
+}
+
+/// Tolerance in milliseconds before the cutscene timeline corrects its
+/// frame clock against the mixed cutscene audio position.
+pub const CUTSCENE_SYNC_TOLERANCE_MS: u64 = 80;
+
+/// Compute how far to advance the cutscene timeline for a wall-clock tick,
+/// using the mixed audio position as clock authority once drift exceeds
+/// `tolerance_ms`.
+///
+/// Within tolerance the wall-clock tick is used unchanged. When audio is
+/// behind, the timeline stalls (or advances only to the audio position). When
+/// audio is ahead, the timeline advances by the wall tick plus the tolerance
+/// so frames catch up gradually.
+pub fn sync_cutscene_tick_dt(
+    elapsed_ms: u64,
+    wall_dt_ms: u64,
+    audio_ms: u64,
+    tolerance_ms: u64,
+) -> u64 {
+    if wall_dt_ms == 0 {
+        return 0;
+    }
+    let wall_target = elapsed_ms.saturating_add(wall_dt_ms);
+    let tolerance = i128::from(tolerance_ms);
+    let diff = i128::from(audio_ms) - i128::from(wall_target);
+    if diff.abs() <= tolerance {
+        return wall_dt_ms;
+    }
+    if audio_ms > wall_target.saturating_add(tolerance_ms) {
+        return wall_dt_ms.saturating_add(tolerance_ms).max(1);
+    }
+    audio_ms.saturating_sub(elapsed_ms)
 }
 
 /// Generic outcome for actions that only succeed or no-op.
@@ -358,6 +394,10 @@ pub struct AudioEngine<B: SoundBackend = NullSoundBackend> {
     missing_tracker: MissingAssetTracker,
     events: Vec<AudioEvent>,
     cutscene: Option<CutscenePlayer>,
+    cutscene_audio_request: Option<CutsceneAudioStartRequest>,
+    cutscene_audio_active: bool,
+    cutscene_audio_suspended: bool,
+    cutscene_audio_error: Option<String>,
 }
 
 impl AudioEngine<NullSoundBackend> {
@@ -421,6 +461,10 @@ impl<B: SoundBackend> AudioEngine<B> {
             missing_tracker: MissingAssetTracker::default(),
             events: Vec::new(),
             cutscene: None,
+            cutscene_audio_request: None,
+            cutscene_audio_active: false,
+            cutscene_audio_suspended: false,
+            cutscene_audio_error: None,
         }
     }
 
@@ -924,6 +968,39 @@ impl<B: SoundBackend> AudioEngine<B> {
         outcomes
     }
 
+    /// Trigger one attached entry by name and target without replaying other
+    /// entries that share the target. Returns `None` when no entry matches.
+    pub fn trigger_attached_entry(
+        &mut self,
+        name: &str,
+        target: &SfxTarget,
+    ) -> Option<SfxStartOutcome> {
+        let entry = self
+            .attached
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name) && entry.target.matches(target))
+            .cloned()?;
+        let outcome = self.play_sfx(
+            &entry.name,
+            SfxPlayOptions {
+                target: entry.target.clone(),
+                percent: entry.percent,
+                looped: entry.looped,
+            },
+        );
+        self.push_event(AudioEventKind::AttachedTriggered {
+            name: entry.name,
+            target: entry.target,
+            slot: outcome.slot(),
+        });
+        Some(outcome)
+    }
+
+    /// Remove attached entries matching `name` without stopping active slots.
+    pub fn remove_attached(&mut self, name: &str) {
+        self.detach_matching(name.trim());
+    }
+
     /// Convenience wrapper to trigger attached area entries.
     pub fn activate_area(&mut self, area: &str) -> Vec<SfxStartOutcome> {
         let target = SfxTarget::Area(area.to_owned());
@@ -1033,6 +1110,84 @@ impl<B: SoundBackend> AudioEngine<B> {
         if self.music.is_some() {
             self.stop_music_internal(MusicStopReason::StopCommand);
         }
+    }
+
+    /// Apply a music fade state forwarded from the session engine.
+    ///
+    /// When the runtime engine already started an identical fade from its
+    /// own queued transition, this is a no-op. Otherwise the current matching
+    /// stream is updated and the backend is notified.
+    pub fn forward_music_fade(
+        &mut self,
+        name: &str,
+        from_volume: f32,
+        to_volume: f32,
+        duration_ms: u64,
+    ) {
+        let Some(stream) = self.music.as_mut() else {
+            return;
+        };
+        if !stream.name.eq_ignore_ascii_case(name) {
+            return;
+        }
+        let from = clamp_volume(from_volume);
+        let to = clamp_volume(to_volume);
+        let same = (stream.fade_from - from).abs() < 1.0e-5
+            && stream.fade_elapsed_ms == 0
+            && stream.fade_duration_ms == duration_ms
+            && stream.fading_out == (to <= 0.0);
+        if same {
+            return;
+        }
+        stream.fading_out = to <= 0.0;
+        stream.fade_from = from;
+        stream.fade_elapsed_ms = 0;
+        stream.fade_duration_ms = duration_ms;
+        stream.fade = from;
+        if duration_ms == 0 {
+            stream.fade = to;
+            if to <= 0.0 {
+                stream.fading_out = true;
+            }
+        }
+        self.backend
+            .music_fade(&stream.name, from, to, duration_ms);
+        let stream_name = stream.name.clone();
+        self.push_event(AudioEventKind::MusicFadeStarted {
+            name: stream_name,
+            from_volume: from,
+            to_volume: to,
+            duration_ms,
+        });
+    }
+
+    /// Force the runtime music stream to match a `MusicStarted` event from
+    /// the session engine (finishing any pending transition immediately).
+    pub fn sync_music_started(&mut self, name: &str, looped: bool) {
+        if self.music.as_ref().is_some_and(|stream| {
+            stream.name.eq_ignore_ascii_case(name) && self.pending_music.is_none()
+        }) {
+            if let Some(stream) = self.music.as_mut() {
+                stream.looped = looped;
+            }
+            return;
+        }
+        if self.music.is_some() {
+            self.stop_music_internal(MusicStopReason::Transition);
+        }
+        let pending_matches = self
+            .pending_music
+            .as_ref()
+            .is_some_and(|pending| pending.name.eq_ignore_ascii_case(name));
+        if pending_matches {
+            let pending = self.pending_music.take();
+            if let Some(pending) = pending {
+                self.start_music_now(&pending.name, looped);
+                return;
+            }
+        }
+        self.pending_music = None;
+        self.start_music_now(name, looped);
     }
 
     /// Start (or replace) a voice line part using the `Say` hook.
@@ -1186,19 +1341,60 @@ impl<B: SoundBackend> AudioEngine<B> {
             voice.elapsed_ms = voice.elapsed_ms.saturating_add(dt_ms);
         }
 
-        // Cutscene timeline.
+        // Cutscene timeline. Use mixed cutscene audio as the clock authority
+        // when it drifts beyond the tolerance; otherwise follow wall dt.
+        let cutscene_dt = if self.cutscene.as_ref().is_some_and(|player| !player.is_done()) {
+            match self.backend.cutscene_audio_position_ms() {
+                Some(audio_ms) => {
+                    let elapsed = self
+                        .cutscene
+                        .as_ref()
+                        .map(|player| player.snapshot().elapsed_ms)
+                        .unwrap_or(0);
+                    sync_cutscene_tick_dt(
+                        elapsed,
+                        dt_ms,
+                        audio_ms,
+                        CUTSCENE_SYNC_TOLERANCE_MS,
+                    )
+                }
+                None => dt_ms,
+            }
+        } else {
+            dt_ms
+        };
         let cutscene_events = self
             .cutscene
             .as_mut()
-            .map(|player| player.tick(dt_ms))
+            .map(|player| player.tick(cutscene_dt))
             .unwrap_or_default();
+        let mut cutscene_stop_reason = None;
         for event in cutscene_events {
+            match &event {
+                CutsceneEvent::Finished { reason } => {
+                    cutscene_stop_reason = Some(match reason {
+                        CutsceneEndReason::Skipped => CutsceneAudioStopReason::Skipped,
+                        CutsceneEndReason::Eof => CutsceneAudioStopReason::Finished,
+                        CutsceneEndReason::Error => CutsceneAudioStopReason::Error,
+                    });
+                }
+                CutsceneEvent::Error { .. } => {
+                    cutscene_stop_reason.get_or_insert(CutsceneAudioStopReason::Error);
+                }
+                _ => {}
+            }
             self.push_event(AudioEventKind::Cutscene(event));
+        }
+        if let Some(reason) = cutscene_stop_reason {
+            self.stop_cutscene_audio(reason);
         }
     }
 
     /// Start a cutscene player with the given frame source.
     pub fn start_cutscene(&mut self, source: Box<dyn CutsceneFrameSource>) {
+        self.stop_cutscene_audio(CutsceneAudioStopReason::Replaced);
+        self.cutscene_audio_suspended = false;
+        self.cutscene_audio_request = None;
         self.cutscene = Some(CutscenePlayer::new(source));
     }
 
@@ -1207,11 +1403,202 @@ impl<B: SoundBackend> AudioEngine<B> {
         self.start_cutscene(Box::new(source));
     }
 
-    /// Open an `intro.bik` cutscene through the FFmpeg adapter.
+    /// Start a cutscene with deterministic stub audio (tests/embedding).
+    pub fn start_cutscene_with_audio_source<S, A>(&mut self, video: S, audio: A)
+    where
+        S: CutsceneFrameSource + 'static,
+        A: CutsceneAudioSource + 'static,
+    {
+        self.stop_cutscene_audio(CutsceneAudioStopReason::Replaced);
+        self.cutscene_audio_suspended = false;
+        self.cutscene_audio_error = None;
+        let sample_rate = audio.sample_rate();
+        let channels = audio.channels();
+        let request = CutsceneAudioStartRequest {
+            path: None,
+            sample_rate,
+            channels,
+            start_offset_ms: 0,
+        };
+        self.cutscene = Some(CutscenePlayer::new(Box::new(video)));
+        self.cutscene_audio_request = Some(request.clone());
+        self.backend
+            .cutscene_audio_start(&request, Some(Box::new(audio)));
+        self.cutscene_audio_active = true;
+    }
+
+    /// Attach a deterministic audio source to an already open cutscene.
+    pub fn attach_cutscene_audio_source<A: CutsceneAudioSource + 'static>(
+        &mut self,
+        audio: A,
+    ) -> bool {
+        if self.cutscene.is_none() {
+            return false;
+        }
+        self.stop_cutscene_audio(CutsceneAudioStopReason::Replaced);
+        self.cutscene_audio_suspended = false;
+        self.cutscene_audio_error = None;
+        let request = CutsceneAudioStartRequest {
+            path: None,
+            sample_rate: audio.sample_rate(),
+            channels: audio.channels(),
+            start_offset_ms: 0,
+        };
+        self.cutscene_audio_request = Some(request.clone());
+        self.backend
+            .cutscene_audio_start(&request, Some(Box::new(audio)));
+        self.cutscene_audio_active = true;
+        true
+    }
+
+    /// Open an `intro.bik` cutscene through the FFmpeg adapters.
+    ///
+    /// The video source starts lazily on the first tick. Audio decode starts
+    /// only on backends that can mix a live stream; silent/Null backends only
+    /// record the deterministic start/stop lifecycle.
     pub fn open_cutscene(&mut self, path: &Path) -> super::error::AudioResult<()> {
         let player = CutscenePlayer::open_intro(path)?;
-        self.cutscene = Some(player);
+        self.begin_cutscene_player(Some(path.to_path_buf()), player);
         Ok(())
+    }
+
+    fn begin_cutscene_player(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        player: CutscenePlayer,
+    ) {
+        self.stop_cutscene_audio(CutsceneAudioStopReason::Replaced);
+        self.cutscene_audio_suspended = false;
+        self.cutscene_audio_error = None;
+        let request = path.as_ref().and_then(|path| {
+            let track = player.metadata().audio_tracks.first()?;
+            Some(CutsceneAudioStartRequest {
+                path: Some(path.clone()),
+                sample_rate: u32::from(track.sample_rate),
+                channels: track.channels().into(),
+                start_offset_ms: 0,
+            })
+        });
+        self.cutscene_audio_request = request.clone();
+        self.cutscene = Some(player);
+        if let Some(request) = request {
+            self.launch_cutscene_audio(request, None);
+        }
+    }
+
+    fn launch_cutscene_audio(
+        &mut self,
+        request: CutsceneAudioStartRequest,
+        source_override: Option<Box<dyn CutsceneAudioSource>>,
+    ) {
+        if let Some(source) = source_override {
+            self.cutscene_audio_request = Some(request.clone());
+            self.backend
+                .cutscene_audio_start(&request, Some(source));
+            self.cutscene_audio_active = true;
+            self.cutscene_audio_error = None;
+            return;
+        }
+        if !self.backend.supports_cutscene_audio() {
+            self.cutscene_audio_request = Some(request.clone());
+            self.backend.cutscene_audio_start(&request, None);
+            self.cutscene_audio_active = true;
+            self.cutscene_audio_error = None;
+            return;
+        }
+        let Some(path) = request.path.clone() else {
+            self.cutscene_audio_active = false;
+            return;
+        };
+        match FfmpegAudioSource::open(&path) {
+            Ok(source) => {
+                let request = CutsceneAudioStartRequest {
+                    path: Some(path),
+                    sample_rate: source.sample_rate(),
+                    channels: source.channels(),
+                    start_offset_ms: request.start_offset_ms,
+                };
+                self.cutscene_audio_request = Some(request.clone());
+                self.backend
+                    .cutscene_audio_start(&request, Some(Box::new(source)));
+                self.cutscene_audio_active = true;
+                self.cutscene_audio_error = None;
+            }
+            Err(error) => {
+                self.cutscene_audio_active = false;
+                self.cutscene_audio_error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn stop_cutscene_audio(&mut self, reason: CutsceneAudioStopReason) {
+        if !self.cutscene_audio_active {
+            return;
+        }
+        self.cutscene_audio_active = false;
+        self.backend.cutscene_audio_stop(reason);
+    }
+
+    /// Suspend active cutscene audio (window focus loss), stopping the decoder
+    /// child and silencing the mixer immediately.
+    pub fn suspend_cutscene_audio(&mut self) {
+        if self.cutscene_audio_active {
+            self.cutscene_audio_suspended = true;
+            self.stop_cutscene_audio(CutsceneAudioStopReason::FocusLost);
+        }
+    }
+
+    /// Resume cutscene audio after focus returns, skipping to the current
+    /// cutscene timeline position so audio stays in sync with video.
+    pub fn resume_cutscene_audio(&mut self) {
+        if !self.cutscene_audio_suspended {
+            return;
+        }
+        self.cutscene_audio_suspended = false;
+        if self.cutscene.as_ref().is_none_or(CutscenePlayer::is_done) {
+            return;
+        }
+        let Some(mut request) = self.cutscene_audio_request.clone() else {
+            return;
+        };
+        let elapsed = self
+            .cutscene
+            .as_ref()
+            .map(|player| player.snapshot().elapsed_ms)
+            .unwrap_or(0);
+        request.start_offset_ms = elapsed;
+        if !self.backend.supports_cutscene_audio() {
+            self.backend.cutscene_audio_start(&request, None);
+            self.cutscene_audio_active = true;
+            self.cutscene_audio_error = None;
+            return;
+        }
+        let Some(path) = request.path.clone() else {
+            return;
+        };
+        match FfmpegAudioSource::open(&path) {
+            Ok(source) => {
+                self.cutscene_audio_request = Some(request.clone());
+                self.backend
+                    .cutscene_audio_start(&request, Some(Box::new(source)));
+                self.cutscene_audio_active = true;
+                self.cutscene_audio_error = None;
+            }
+            Err(error) => {
+                self.cutscene_audio_active = false;
+                self.cutscene_audio_error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Return `true` while cutscene audio is streaming on the backend.
+    pub fn cutscene_audio_active(&self) -> bool {
+        self.cutscene_audio_active
+    }
+
+    /// Last cutscene audio startup/suspend error, if any.
+    pub fn cutscene_audio_error(&self) -> Option<&str> {
+        self.cutscene_audio_error.as_deref()
     }
 
     /// Skip the active cutscene (any input event).
@@ -1221,8 +1608,21 @@ impl<B: SoundBackend> AudioEngine<B> {
             .as_mut()
             .map(|player| player.skip())
             .unwrap_or_default();
+        let mut stop = false;
         for event in events.clone() {
+            if matches!(
+                event,
+                CutsceneEvent::Skipped
+                    | CutsceneEvent::Finished {
+                        reason: CutsceneEndReason::Skipped
+                    }
+            ) {
+                stop = true;
+            }
             self.push_event(AudioEventKind::Cutscene(event));
+        }
+        if stop {
+            self.stop_cutscene_audio(CutsceneAudioStopReason::Skipped);
         }
         events
     }
@@ -1237,8 +1637,18 @@ impl<B: SoundBackend> AudioEngine<B> {
         self.cutscene.as_mut()
     }
 
-    /// Remove the cutscene state.
+    /// Return `true` when a cutscene is loaded and has not finished.
+    pub fn is_cutscene_active(&self) -> bool {
+        self.cutscene
+            .as_ref()
+            .is_some_and(|player| !player.is_done())
+    }
+
+    /// Remove the cutscene state and stop any cutscene audio decoder child.
     pub fn clear_cutscene(&mut self) {
+        self.stop_cutscene_audio(CutsceneAudioStopReason::Shutdown);
+        self.cutscene_audio_suspended = false;
+        self.cutscene_audio_request = None;
         self.cutscene = None;
     }
 
