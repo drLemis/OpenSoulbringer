@@ -681,13 +681,22 @@ impl BindingMap {
 ///   page 18: Up selects the nearest enemy, Down cancels the target.
 ///
 /// Left/Right always cycle the target to the left/right enemy. The original
-/// executable behavior is not yet captured, so no policy is the default.
+/// executable behavior is not yet captured. [`Self::DEFAULT`] follows the
+/// page-12 shortcut table because the manual quick-start route also says to
+/// press Down Arrow to target the brigand. `BindingMap::original` still leaves
+/// target arrows unbound so callers choose the policy explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetArrowPolicy {
     /// Printed shortcut table (page 12).
     ShortcutTable,
     /// Printed combat chapter prose (page 18).
     CombatProse,
+}
+
+impl Default for TargetArrowPolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Semantic target-arrow command from the manual.
@@ -712,6 +721,9 @@ impl TargetArrowCommand {
 }
 
 impl TargetArrowPolicy {
+    /// Preferred in-game policy: the printed shortcut table (page 12).
+    pub const DEFAULT: Self = Self::ShortcutTable;
+
     /// Physical key mapped to the command under this policy.
     pub fn keys_for(self, command: TargetArrowCommand) -> &'static [KeyCode] {
         match (self, command) {

@@ -15,6 +15,7 @@
 mod damage;
 mod error;
 mod rng;
+mod spatial;
 mod state;
 mod types;
 
@@ -25,6 +26,11 @@ pub use damage::{
 };
 pub use error::CombatError;
 pub use rng::{CombatRng, MsVcRand, StubRng};
+pub use spatial::{
+    ATTACK_RANGE_EPSILON, AttackGeometryMiss, CART_COLLISION_RADIUS, CHARACTER_COLLISION_RADIUS,
+    DOOR_COLLISION_RADIUS, MELEE_ATTACK_HALF_ARC, MELEE_ATTACK_REACH, OBJECT_COLLISION_RADIUS,
+    check_attack_geometry, check_attack_range_and_arc, line_of_sight_clear,
+};
 pub use state::{
     ATTACK_COMMANDS, ATTACK_WRAPPER_ATTACK_DISTANCE, ATTACK_WRAPPER_COOLDOWN_JITTER_MS,
     ATTACK_WRAPPER_COOLDOWN_MAX_MS, ATTACK_WRAPPER_COOLDOWN_MIN_MS, ATTACK_WRAPPER_COOLDOWN_MS,
