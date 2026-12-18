@@ -21,33 +21,43 @@
 //! the original high-word `1/256` rule). Character page slots are the
 //! `ER1`/`ER2` `b16s.b16` container pages (`34..=50` for `ER1`).
 //!
-//! Profile assembly follows the verified `.ty7` pipeline in
+//! Profile assembly follows the verified `.ty7`/`mcap` pipeline in
 //! `docs/notes/character-rendering-research.md`: profile directory loading,
-//! `proportions.dat`/`scaling.dat` parsing, world-space skeleton endpoints,
-//! nearest `(rotation, elevation)` frame selection, and depth-tested part
-//! quads. `.ty7` files contain view sprites, not clips, so animation comes
-//! from the deterministic skeleton pose model driven by the session
+//! `proportions.dat`/`scaling.dat` parsing, source-accurate `.cc0`/`.mpb`
+//! skeleton captures (`SET.TY8` limb mapping), world-space skeleton
+//! endpoints, nearest `(rotation, elevation)` frame selection, and
+//! depth-tested part quads. `.ty7` files contain view sprites, not clips;
+//! animation comes from the original `mcap` captures driven by the session
 //! `ActorAnimationSnapshot` (idle, walk, run, attack, hurt, death, capture).
-//! Remaining work: `.ty9` skirt/wing meshes and exact AI point-buffer decode.
+//! `.ty9` skirt/wing procedural meshes remain out of scope and are documented
+//! in the research note.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::renderer::{
-    AlphaTest, BlendState, Color, CompareFunction, DrawState, FilterMode, Rect, Renderer,
-    TextureId, TriangleBatch, Vertex,
+    AlphaTest, BlendState, CompareFunction, DrawState, FilterMode, Rect, Renderer, TextureId,
+    TriangleBatch, Vertex,
 };
 
 use super::Render3dError;
 use super::camera::{Camera, NEAR_W, Projection, Z_SCALE};
 use super::pages::decode_b16_page_rgba;
-use super::terrain::clamp_depth;
+use super::skeleton::{
+    CharacterMotion, HUMAN_POINT_COUNT, Proportions, SkeletonRig, apply_breath as
+    apply_breath_modifier, breath_factor, compute_local_corners_exact,
+    transform_capture_point,
+};
+use super::terrain::{ShadeOptions, clamp_depth, shade_color};
+
+pub use super::skeleton::{
+    Cc0Capture, Cc0Record, HUMAN_LIMBS, LEFT_ARM_POINTS, MpbCapture, RIGHT_ARM_POINTS,
+    RftCapture, TrkCapture, UPPER_BODY_POINTS,
+};
 
 /// Original `.ty7` frame-selection constant `PI_CONST` (`0x03676df0`).
 pub const PI_CONST: f32 = 3.1412598;
-/// Default sprite tint retained from the wave-2 placeholder path.
-pub const CHARACTER_SPRITE_TINT: Color = Color::rgb(200, 185, 170);
 /// Required world draw state for character triangles: depth-tested and
 /// depth-writing with straight-alpha blending and 1-bit alpha cutout.
 pub const CHARACTER_SPRITE_DRAW_STATE: DrawState = DrawState::new(
@@ -112,80 +122,21 @@ impl Ty7Record {
     }
 }
 
-/// Compute `.ty7` local quad corners from the record's page UV corners, the
-/// original virtual-square corners, and `ratio`.
+/// Compute `.ty7` local quad corners with the exact seam-adjusted algorithm
+/// from `0x00552640`, `0x005528dc`, and `0x00552960`.
 ///
-/// Implements the section 2.4 affine formula from
-/// `docs/notes/character-rendering-research.md`:
-///
-/// ```text
-/// P = O0 + a * (O1 - O0) + b * (O3 - O0)
-/// cx = ratio * (0.99 * a - 0.495)
-/// cy = ratio * (0.495 - 0.99 * b)
-/// ```
+/// The original subtracts `255/256 = 0.99609375` on an axis when a UV corner
+/// is not less than both adjacent corners in that axis, centers the corners on
+/// the truncated integer center of the original square, and projects them on
+/// two basis vectors whose length is `min(original side) / ratio`. Retail
+/// records are all 99x99, where this reduces exactly to the validated corner
+/// formula (including the half-texel seam).
 pub fn compute_local_corners(
     uv_corners: [[f32; 2]; 4],
     original_corners: [[f32; 2]; 4],
     ratio: f32,
 ) -> [[f32; 2]; 4] {
-    let mut out = [[0.0f32; 2]; 4];
-    if !ratio.is_finite() {
-        return out;
-    }
-    let o0 = original_corners[0];
-    let e1 = [
-        original_corners[1][0] - o0[0],
-        original_corners[1][1] - o0[1],
-    ];
-    let e2 = [
-        original_corners[3][0] - o0[0],
-        original_corners[3][1] - o0[1],
-    ];
-    let det = e1[0] * e2[1] - e1[1] * e2[0];
-    for (index, uv) in uv_corners.iter().enumerate() {
-        let dx = uv[0] - o0[0];
-        let dy = uv[1] - o0[1];
-        let (a, b) = if det.abs() > 1e-8 {
-            (
-                (dx * e2[1] - dy * e2[0]) / det,
-                (e1[0] * dy - e1[1] * dx) / det,
-            )
-        } else {
-            // Degenerate original square: use its bounding extent so parsing
-            // still yields deterministic local corners.
-            let span_x = original_corners
-                .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
-                    (lo.min(p[0]), hi.max(p[0]))
-                });
-            let span_y = original_corners
-                .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
-                    (lo.min(p[1]), hi.max(p[1]))
-                });
-            let sx = span_x.1 - span_x.0;
-            let sy = span_y.1 - span_y.0;
-            (
-                if sx.abs() > 1e-8 {
-                    (uv[0] - span_x.0) / sx
-                } else {
-                    0.5
-                },
-                if sy.abs() > 1e-8 {
-                    (uv[1] - span_y.0) / sy
-                } else {
-                    0.5
-                },
-            )
-        };
-        let cx = ratio * (0.99 * a - 0.495);
-        let cy = ratio * (0.495 - 0.99 * b);
-        out[index] = [
-            if cx.is_finite() { cx } else { 0.0 },
-            if cy.is_finite() { cy } else { 0.0 },
-        ];
-    }
-    out
+    compute_local_corners_exact(uv_corners, original_corners, ratio)
 }
 
 /// One parsed `.ty7` part file.
@@ -392,6 +343,11 @@ pub struct CharacterProfile {
     pub parts: BTreeMap<String, Ty7Part>,
     pub proportions: Vec<PartParameter>,
     pub scaling: Vec<PartParameter>,
+    /// Source motion metadata/captures discovered under the game's `mcap`
+    /// tree. `None` for synthetic fixture profiles without `mcap` assets, in
+    /// which case [`CharacterSkeleton::rest`] (the captured `startl.cc0` pose)
+    /// is used as the static fallback pose.
+    pub motion: Option<CharacterMotion>,
 }
 
 impl CharacterProfile {
@@ -421,12 +377,62 @@ impl CharacterProfile {
         }
         let proportions = load_parameter_file(&dir.join("proportions.dat"))?;
         let scaling = load_parameter_file(&dir.join("scaling.dat"))?;
+        let motion = CharacterMotion::load_for_profile(dir);
         Ok(Self {
             dir: dir.to_path_buf(),
             parts,
             proportions,
             scaling,
+            motion,
         })
+    }
+
+    /// Source proportion values from `proportions.dat`.
+    pub fn proportions(&self) -> Proportions {
+        let value = |name: &str, default: f32| {
+            self.parameter(&self.proportions, name)
+                .filter(|value| value.is_finite())
+                .unwrap_or(default)
+        };
+        Proportions {
+            upper_body: value("upperbody", 1.0),
+            left_arm: value("leftarm", 1.0),
+            right_arm: value("rightarm", 1.0),
+            shoulder_width_offset: value("shoulderwidthoffset", 0.0),
+            scale: value("scale", 1.0),
+        }
+    }
+
+    /// Ctype index from `type.dat` (defaults to 0 = male).
+    pub fn ctype(&self) -> u8 {
+        self.motion.as_ref().map_or(0, |motion| motion.ctype)
+    }
+
+    /// Skeleton limb mapping (`SET.TY8` when real `mcap` data is present,
+    /// otherwise the retail humanoid mapping).
+    pub fn rig(&self) -> SkeletonRig {
+        self.motion
+            .as_ref()
+            .map(|motion| motion.rig.clone())
+            .unwrap_or_else(SkeletonRig::humanoid)
+    }
+
+    /// Sample the source-accurate local skeleton for `pose`, applying
+    /// `proportions.dat` modifiers and the source idle breathing modifier.
+    pub fn sample_skeleton(&self, pose: &CharacterAnimationPose) -> CharacterSkeleton {
+        let mut points = self
+            .motion
+            .as_ref()
+            .and_then(|motion| motion.sample_points(pose))
+            .unwrap_or_else(|| CharacterSkeleton::rest().points);
+        let proportions = self.proportions();
+        proportions.apply(&mut points, self.ctype());
+        if pose.clip_kind == crate::animation::AnimationClipKind::Idle && pose.frame_count > 1
+        {
+            let progress = pose.frame_index as f32 / pose.frame_count.max(1) as f32;
+            apply_breath_modifier(&mut points, breath_factor(progress * 360.0));
+        }
+        CharacterSkeleton { points }
     }
 
     /// Look up a part by case-insensitive name (`head`, `body`, `larm`, ...).
@@ -646,6 +652,9 @@ pub struct SpriteQuad {
     pub z: [f32; 4],
     /// Average view depth `w` (`0.25 * sum(w)`), used for sorting.
     pub depth: f32,
+    /// Signed shade byte `clamp(world_light + char+0xa9, -128..=127)`.
+    /// Mapped through the original `0x034fa31c` ramp at draw time.
+    pub shade: i32,
 }
 
 impl SpriteQuad {
@@ -717,6 +726,9 @@ pub struct CharacterAnimationPose {
     pub frame_count: u32,
     /// Scripted capture pose name, when one is active.
     pub pose: Option<String>,
+    /// Signed shade byte from `clamp(world_light + char+0xa9, -128..=127)`.
+    /// `0` is neutral white through the retail ramp (`0x034fa31c`).
+    pub shade: i32,
 }
 
 impl CharacterAnimationPose {
@@ -729,6 +741,7 @@ impl CharacterAnimationPose {
             frame_index: 0,
             frame_count: 1,
             pose: None,
+            shade: 0,
         }
     }
 
@@ -753,538 +766,135 @@ impl CharacterAnimationPose {
             frame_index: snapshot.frame_index,
             frame_count: snapshot.frame_count.max(1),
             pose: snapshot.pose.clone(),
+            shade: 0,
         }
     }
 }
 
-/// Hammer rest skeleton in character-local world units (`x` lateral right,
-/// `y` forward, `z` up from ground) from
-/// `docs/notes/character-rendering-research.md` section 3.4.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Source-captured rest pose from `mcap/MALE/NORM/startl.cc0` frame 0
+/// (campaign humanoid `SET.TY8` point order, capture-local coordinates
+/// `(forward, up, right)`). This constant is used only as the static fallback
+/// for synthetic profiles without an `mcap` tree; real profiles load captures
+/// from disk.
+pub const SOURCE_REST_POINTS: [[f32; 3]; HUMAN_POINT_COUNT] = [
+    [20.72, 286.14, 0.57],
+    [114.85, 234.81, 10.74],
+    [38.68, 277.92, 3.02],
+    [12.91, 247.50, -1.14],
+    [-0.00, 144.91, 0.00],
+    [1.27, 228.65, 28.63],
+    [8.37, 229.83, -31.08],
+    [-5.89, 177.55, 36.60],
+    [9.23, 174.65, -39.53],
+    [0.84, 138.63, 44.09],
+    [19.73, 135.11, -42.99],
+    [-3.41, 79.87, 12.34],
+    [0.12, 145.85, 20.05],
+    [-0.12, 143.96, -20.05],
+    [-0.70, 82.28, -19.51],
+    [-3.41, 79.87, 12.34],
+    [-0.70, 82.28, -19.51],
+    [-14.62, 18.93, 12.68],
+    [-14.50, 17.68, -25.86],
+    [11.64, 2.12, 21.07],
+    [16.30, 2.45, -33.83],
+    [0.84, 138.63, 44.09],
+    [19.73, 135.11, -42.99],
+    [1.27, 228.65, 28.63],
+    [8.37, 229.83, -31.08],
+    [66.55, 142.32, 19.82],
+    [61.57, 143.38, -20.38],
+    [11.64, 2.12, 21.07],
+    [16.30, 2.45, -33.83],
+    [68.08, 64.03, 44.09],
+    [8.05, 116.85, 41.35],
+    [-42.23, 59.02, 64.34],
+    [79.86, 66.70, -17.60],
+    [21.42, 116.84, -39.32],
+    [-25.00, 53.28, -53.64],
+];
+
+/// One character pose in capture-local coordinates `(forward, up, right)`.
+///
+/// Use [`CharacterProfile::sample_skeleton`] to obtain a posed skeleton with
+/// proportions/breathing applied; [`CharacterSkeleton::rest`] is the captured
+/// static fallback pose for synthetic profiles without `mcap` assets.
+#[derive(Debug, Clone, PartialEq)]
 pub struct CharacterSkeleton {
-    pub ground: [f32; 3],
-    pub ground_left: [f32; 3],
-    pub ground_right: [f32; 3],
-    pub pelvis: [f32; 3],
-    pub chest: [f32; 3],
-    pub neck: [f32; 3],
-    pub head_top: [f32; 3],
-    pub hip_left: [f32; 3],
-    pub hip_right: [f32; 3],
-    pub knee_left: [f32; 3],
-    pub knee_right: [f32; 3],
-    pub ankle_left: [f32; 3],
-    pub ankle_right: [f32; 3],
-    pub toe_left: [f32; 3],
-    pub toe_right: [f32; 3],
-    pub shoulder_left: [f32; 3],
-    pub shoulder_right: [f32; 3],
-    pub elbow_left: [f32; 3],
-    pub elbow_right: [f32; 3],
-    pub hand_left: [f32; 3],
-    pub hand_right: [f32; 3],
+    pub points: [[f32; 3]; HUMAN_POINT_COUNT],
+}
+
+impl Default for CharacterSkeleton {
+    fn default() -> Self {
+        Self::rest()
+    }
 }
 
 impl CharacterSkeleton {
-    /// Rest skeleton used for Hammer and shared humanoid profiles.
+    /// Construct from capture-local skeleton points.
+    pub fn from_points(points: [[f32; 3]; HUMAN_POINT_COUNT]) -> Self {
+        Self { points }
+    }
+
+    /// Captured static rest pose (`mcap/MALE/NORM/startl.cc0` frame 0).
     pub fn rest() -> Self {
         Self {
-            ground: [0.0, 0.0, 0.0],
-            ground_left: [28.0, 0.0, 0.0],
-            ground_right: [-28.0, 0.0, 0.0],
-            pelvis: [0.0, 0.0, 165.0],
-            chest: [0.0, 0.0, 300.0],
-            neck: [0.0, 0.0, 300.0],
-            head_top: [0.0, 0.0, 360.0],
-            hip_left: [28.0, 0.0, 160.0],
-            hip_right: [-28.0, 0.0, 160.0],
-            knee_left: [28.0, 0.0, 78.0],
-            knee_right: [-28.0, 0.0, 78.0],
-            ankle_left: [28.0, 0.0, 14.0],
-            ankle_right: [-28.0, 0.0, 14.0],
-            toe_left: [28.0, 22.0, 8.0],
-            toe_right: [-28.0, 22.0, 8.0],
-            shoulder_left: [34.0, 0.0, 286.0],
-            shoulder_right: [-34.0, 0.0, 286.0],
-            elbow_left: [37.0, 0.0, 218.0],
-            elbow_right: [-37.0, 0.0, 218.0],
-            hand_left: [38.0, 0.0, 145.0],
-            hand_right: [-38.0, 0.0, 145.0],
+            points: SOURCE_REST_POINTS,
         }
     }
 
-    /// Build the posed skeleton for one animation pose input.
-    pub fn for_animation_pose(pose: &CharacterAnimationPose) -> Self {
-        let mut skeleton = Self::rest();
-        skeleton.apply_pose(pose);
-        skeleton
+    /// Access one skeleton point.
+    pub fn point(&self, index: usize) -> Option<[f32; 3]> {
+        self.points.get(index).copied()
     }
 
-    /// Local `(P3, P2)` bone endpoints for a profile part name.
+    /// Local `(P3, P2)` bone endpoints for a profile part using the retail
+    /// humanoid `SET.TY8` mapping.
+    ///
+    /// `P3 = points[b]`, `P2 = points[a]` matches the renderer call in
+    /// `0x004f9de4` -> `0x0040f2b0` (`P = P3 + (P2 - P3) * anchor`).
     pub fn part_bone(&self, part: &str) -> Option<([f32; 3], [f32; 3])> {
-        let pair = match part.to_ascii_lowercase().as_str() {
-            "body" => (self.pelvis, self.chest),
-            "head" => (self.neck, self.head_top),
-            "uleg" => (self.hip_left, self.knee_left),
-            "lleg" => (self.knee_left, self.ankle_left),
-            "foot" => (self.ankle_left, self.ground_left),
-            "uarm" => (self.shoulder_left, self.elbow_left),
-            "larm" => (self.elbow_left, self.hand_left),
-            "ruleg" | "rleg" => (self.hip_right, self.knee_right),
-            "rlleg" => (self.knee_right, self.ankle_right),
-            "rfoot" => (self.ankle_right, self.ground_right),
-            "ruarm" | "rarm" => (self.shoulder_right, self.elbow_right),
-            "rlarm" => (self.elbow_right, self.hand_right),
-            _ => return None,
-        };
-        Some(pair)
+        self.part_bone_with_rig(&SkeletonRig::humanoid(), part)
     }
 
-    /// Transform a character-local point into world `(X, Y, Zheight)`.
-    pub fn transform_point(position: [f32; 3], facing: f32, point: [f32; 3]) -> [f32; 3] {
-        let (sin, cos) = facing.sin_cos();
-        // Facing 0 points along +X; right is (-sin, cos) in map XY.
-        let right = [-sin, cos];
-        let forward = [cos, sin];
-        [
-            position[0] + right[0] * point[0] + forward[0] * point[1],
-            position[1] + right[1] * point[0] + forward[1] * point[1],
-            position[2] + point[2],
-        ]
+    /// Local `(P3, P2)` endpoints for `part` using `rig`.
+    pub fn part_bone_with_rig(&self, rig: &SkeletonRig, part: &str) -> Option<([f32; 3], [f32; 3])> {
+        let limb = rig.limb(part)?;
+        let a = *self.points.get(limb.points[0])?;
+        let b = *self.points.get(limb.points[1])?;
+        Some((b, a))
     }
 
-    /// World-space `(P3, P2)` part endpoints for `position` and `facing`.
+    /// World-space `(P3, P2)` endpoints using the retail humanoid mapping.
     pub fn world_part_bone(
         &self,
         part: &str,
         position: [f32; 3],
         facing: f32,
     ) -> Option<([f32; 3], [f32; 3])> {
-        let (p3, p2) = self.part_bone(part)?;
+        self.world_part_bone_with_rig(&SkeletonRig::humanoid(), part, position, facing)
+    }
+
+    /// World-space `(P3, P2)` endpoints using `rig`.
+    pub fn world_part_bone_with_rig(
+        &self,
+        rig: &SkeletonRig,
+        part: &str,
+        position: [f32; 3],
+        facing: f32,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let (p3, p2) = self.part_bone_with_rig(rig, part)?;
         Some((
-            Self::transform_point(position, facing, p3),
-            Self::transform_point(position, facing, p2),
+            transform_capture_point(position, facing, p3),
+            transform_capture_point(position, facing, p2),
         ))
     }
 
-    fn apply_pose(&mut self, pose: &CharacterAnimationPose) {
-        use crate::animation::AnimationClipKind;
-        let frame_count = pose.frame_count.max(1);
-        let frame = pose.frame_index % frame_count;
-        let phase = frame as f32 / frame_count as f32 * std::f32::consts::TAU;
-        // One-shot clips start at progress 0 and finish at progress 1.
-        let progress = if frame_count > 1 {
-            frame as f32 / (frame_count - 1) as f32
-        } else {
-            0.5
-        };
-        match pose.clip_kind {
-            AnimationClipKind::Idle => {
-                // Single-frame static idle is the rest skeleton used by the
-                // parity capture path. Animated idle loops breathing bob and
-                // lateral chest sway with feet planted.
-                if frame_count > 1 {
-                    let breath = phase.sin() * 1.4;
-                    let sway = phase.cos() * 0.45;
-                    for point in [
-                        &mut self.pelvis,
-                        &mut self.chest,
-                        &mut self.neck,
-                        &mut self.head_top,
-                        &mut self.shoulder_left,
-                        &mut self.shoulder_right,
-                        &mut self.elbow_left,
-                        &mut self.elbow_right,
-                        &mut self.hand_left,
-                        &mut self.hand_right,
-                    ] {
-                        point[2] += breath;
-                    }
-                    for point in [
-                        &mut self.chest,
-                        &mut self.neck,
-                        &mut self.head_top,
-                        &mut self.shoulder_left,
-                        &mut self.shoulder_right,
-                        &mut self.elbow_left,
-                        &mut self.elbow_right,
-                        &mut self.hand_left,
-                        &mut self.hand_right,
-                    ] {
-                        point[0] += sway;
-                    }
-                }
-            }
-            AnimationClipKind::Walk | AnimationClipKind::Run => {
-                let run = pose.clip_kind == AnimationClipKind::Run;
-                let amp = if run { 0.85 } else { 0.55 };
-                let swing = phase.cos() * amp;
-                let arm_amplitude = if run { 0.80 } else { 0.45 };
-                let arm_swing = phase.cos() * arm_amplitude;
-                let knee_bend = if run { 0.75 } else { 0.42 };
-                // Positive rotation swings the thigh forward (+y). Knee
-                // flexion folds the lower leg backward (-y) on the swing leg.
-                self.pose_leg_left(swing, -(-phase.sin()).max(0.0) * knee_bend);
-                self.pose_leg_right(-swing, -phase.sin().max(0.0) * knee_bend);
-                let elbow = if run { 0.70 } else { 0.28 };
-                self.pose_arm_left(-arm_swing, elbow);
-                self.pose_arm_right(arm_swing, elbow);
-                let bob = 2.0 * phase.sin().abs() * if run { 2.0 } else { 1.2 };
-                // Negative torso X rotation leans the chest forward (+y).
-                let lean = if run { -0.14 } else { -0.06 };
-                self.rotate_torso_about_pelvis(lean, bob);
-            }
-            AnimationClipKind::Attack => {
-                // Keyframes: rest -> backswing windup -> forward strike ->
-                // return. Progress comes from session clip timing.
-                let shoulder_right = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, -0.55), (0.62, 1.85), (1.0, 0.0)],
-                );
-                let elbow_right = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 1.15), (0.62, 0.08), (1.0, 0.0)],
-                );
-                let shoulder_left = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 0.25), (0.62, -0.45), (1.0, 0.0)],
-                );
-                let elbow_left = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 0.30), (0.62, 0.45), (1.0, 0.0)],
-                );
-                let twist = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 0.30), (0.62, -0.35), (1.0, 0.0)],
-                );
-                let lean = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 0.12), (0.62, -0.22), (1.0, 0.0)],
-                );
-                let bob = keyframe(
-                    progress,
-                    &[(0.0, 0.0), (0.30, 2.0), (0.62, -3.0), (1.0, 0.0)],
-                );
-                self.pose_arm_right(shoulder_right, elbow_right);
-                self.pose_arm_left(shoulder_left, elbow_left);
-                self.rotate_torso_yaw_about_pelvis(twist);
-                self.rotate_torso_about_pelvis(lean, bob);
-            }
-            AnimationClipKind::Hurt => {
-                // Hit reaction ramps from a partial recoil on the first frame
-                // to full backward lean and knee buckle. The default 2-frame
-                // clip therefore changes pose across both of its ticks.
-                let amount = if frame_count > 1 {
-                    0.55 + 0.45 * progress
-                } else {
-                    1.0
-                };
-                let lean = 0.32 * amount;
-                let bend = 0.30 * amount;
-                self.pose_leg_left(-0.12 * amount, -bend);
-                self.pose_leg_right(-0.12 * amount, -bend);
-                self.pose_arm_left(-0.20 * amount, 0.25 * amount);
-                self.pose_arm_right(-0.20 * amount, 0.25 * amount);
-                self.rotate_torso_about_pelvis(lean, -2.5 * amount);
-            }
-            AnimationClipKind::Death => {
-                // Frame 0 already starts the fall; the final frame lies on the
-                // ground around the feet instead of sinking through it.
-                let t = if frame_count > 1 {
-                    ((frame + 1) as f32 / frame_count as f32).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                self.pose_arm_left(-0.35 * t, 0.25 * t);
-                self.pose_arm_right(-0.35 * t, 0.25 * t);
-                self.rotate_torso_about_pelvis(-0.20 * t, 0.0);
-                self.rotate_all_about_ground(1.45 * t);
-            }
-            AnimationClipKind::Capture => {
-                // Named capture gesture table, scaled by a deterministic
-                // keyframe blend over the capture clip duration.
-                let blend = if frame_count <= 1 {
-                    1.0
-                } else {
-                    keyframe(
-                        progress,
-                        &[(0.0, 0.40), (0.45, 1.0), (0.75, 0.85), (1.0, 0.65)],
-                    )
-                };
-                let gesture = capture_gesture(pose.pose.as_deref());
-                self.rotate_torso_about_pelvis(gesture.torso_lean * blend, gesture.bob * blend);
-                self.pose_arm_right(gesture.right_shoulder * blend, gesture.right_elbow * blend);
-                self.pose_arm_left(gesture.left_shoulder * blend, gesture.left_elbow * blend);
-            }
-        }
-    }
-
-    fn pose_leg_left(&mut self, hip_angle: f32, knee_angle: f32) {
-        let hip = self.hip_left;
-        let knee = rotate_x(self.knee_left, hip, hip_angle);
-        let mut ankle = rotate_x(self.ankle_left, hip, hip_angle);
-        let mut toe = rotate_x(self.toe_left, hip, hip_angle);
-        let mut ground = rotate_x(self.ground_left, hip, hip_angle);
-        ankle = rotate_x(ankle, knee, knee_angle);
-        toe = rotate_x(toe, knee, knee_angle);
-        ground = rotate_x(ground, knee, knee_angle);
-        self.knee_left = knee;
-        self.ankle_left = ankle;
-        self.toe_left = toe;
-        self.ground_left = ground;
-    }
-
-    fn pose_leg_right(&mut self, hip_angle: f32, knee_angle: f32) {
-        let hip = self.hip_right;
-        let knee = rotate_x(self.knee_right, hip, hip_angle);
-        let mut ankle = rotate_x(self.ankle_right, hip, hip_angle);
-        let mut toe = rotate_x(self.toe_right, hip, hip_angle);
-        let mut ground = rotate_x(self.ground_right, hip, hip_angle);
-        ankle = rotate_x(ankle, knee, knee_angle);
-        toe = rotate_x(toe, knee, knee_angle);
-        ground = rotate_x(ground, knee, knee_angle);
-        self.knee_right = knee;
-        self.ankle_right = ankle;
-        self.toe_right = toe;
-        self.ground_right = ground;
-    }
-
-    fn pose_arm_left(&mut self, shoulder_angle: f32, elbow_angle: f32) {
-        let shoulder = self.shoulder_left;
-        let elbow = rotate_x(self.elbow_left, shoulder, shoulder_angle);
-        let hand = rotate_x(
-            rotate_x(self.hand_left, shoulder, shoulder_angle),
-            elbow,
-            elbow_angle,
-        );
-        self.elbow_left = elbow;
-        self.hand_left = hand;
-    }
-
-    fn pose_arm_right(&mut self, shoulder_angle: f32, elbow_angle: f32) {
-        let shoulder = self.shoulder_right;
-        let elbow = rotate_x(self.elbow_right, shoulder, shoulder_angle);
-        let hand = rotate_x(
-            rotate_x(self.hand_right, shoulder, shoulder_angle),
-            elbow,
-            elbow_angle,
-        );
-        self.elbow_right = elbow;
-        self.hand_right = hand;
-    }
-
-    fn rotate_torso_about_pelvis(&mut self, angle: f32, bob: f32) {
-        if angle != 0.0 {
-            let pivot = self.pelvis;
-            for point in [
-                &mut self.chest,
-                &mut self.neck,
-                &mut self.head_top,
-                &mut self.shoulder_left,
-                &mut self.shoulder_right,
-                &mut self.elbow_left,
-                &mut self.elbow_right,
-                &mut self.hand_left,
-                &mut self.hand_right,
-            ] {
-                *point = rotate_x(*point, pivot, angle);
-            }
-        }
-        if bob != 0.0 {
-            for point in [
-                &mut self.pelvis,
-                &mut self.chest,
-                &mut self.neck,
-                &mut self.head_top,
-                &mut self.shoulder_left,
-                &mut self.shoulder_right,
-                &mut self.elbow_left,
-                &mut self.elbow_right,
-                &mut self.hand_left,
-                &mut self.hand_right,
-            ] {
-                point[2] += bob;
-            }
-        }
-    }
-
-    fn rotate_torso_yaw_about_pelvis(&mut self, angle: f32) {
-        if angle == 0.0 || !angle.is_finite() {
-            return;
-        }
-        let pivot = self.pelvis;
-        for point in [
-            &mut self.chest,
-            &mut self.neck,
-            &mut self.head_top,
-            &mut self.shoulder_left,
-            &mut self.shoulder_right,
-            &mut self.elbow_left,
-            &mut self.elbow_right,
-            &mut self.hand_left,
-            &mut self.hand_right,
-        ] {
-            *point = rotate_z(*point, pivot, angle);
-        }
-    }
-
-    fn rotate_all_about_ground(&mut self, angle: f32) {
-        if angle == 0.0 || !angle.is_finite() {
-            return;
-        }
-        let pivot = self.ground;
-        for point in [
-            &mut self.ground_left,
-            &mut self.ground_right,
-            &mut self.pelvis,
-            &mut self.chest,
-            &mut self.neck,
-            &mut self.head_top,
-            &mut self.hip_left,
-            &mut self.hip_right,
-            &mut self.knee_left,
-            &mut self.knee_right,
-            &mut self.ankle_left,
-            &mut self.ankle_right,
-            &mut self.toe_left,
-            &mut self.toe_right,
-            &mut self.shoulder_left,
-            &mut self.shoulder_right,
-            &mut self.elbow_left,
-            &mut self.elbow_right,
-            &mut self.hand_left,
-            &mut self.hand_right,
-        ] {
-            *point = rotate_x(*point, pivot, angle);
-        }
-    }
-}
-
-fn rotate_x(point: [f32; 3], pivot: [f32; 3], angle: f32) -> [f32; 3] {
-    if angle == 0.0 || !angle.is_finite() {
-        return point;
-    }
-    let (sin, cos) = angle.sin_cos();
-    let dy = point[1] - pivot[1];
-    let dz = point[2] - pivot[2];
-    [
-        point[0],
-        pivot[1] + dy * cos - dz * sin,
-        pivot[2] + dy * sin + dz * cos,
-    ]
-}
-
-fn rotate_z(point: [f32; 3], pivot: [f32; 3], angle: f32) -> [f32; 3] {
-    if angle == 0.0 || !angle.is_finite() {
-        return point;
-    }
-    let (sin, cos) = angle.sin_cos();
-    let dx = point[0] - pivot[0];
-    let dy = point[1] - pivot[1];
-    [
-        pivot[0] + dx * cos - dy * sin,
-        pivot[1] + dx * sin + dy * cos,
-        point[2],
-    ]
-}
-
-/// Deterministic piecewise-linear pose keyframe evaluation. Keys are
-/// `(progress, value)` sorted by ascending progress in `0.0..=1.0`.
-fn keyframe(progress: f32, keys: &[(f32, f32)]) -> f32 {
-    let progress = if progress.is_finite() {
-        progress.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let Some(&(first_progress, first_value)) = keys.first() else {
-        return 0.0;
-    };
-    if progress <= first_progress {
-        return first_value;
-    }
-    for pair in keys.windows(2) {
-        let (p0, v0) = pair[0];
-        let (p1, v1) = pair[1];
-        if progress <= p1 {
-            let span = p1 - p0;
-            let t = if span.abs() > 1e-6 {
-                ((progress - p0) / span).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            return v0 + (v1 - v0) * t;
-        }
-    }
-    keys[keys.len() - 1].1
-}
-
-/// Named capture gesture parameters. Unknown capture names use the documented
-/// neutral fallback gesture below instead of a string hash.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct CaptureGesture {
-    right_shoulder: f32,
-    right_elbow: f32,
-    left_shoulder: f32,
-    left_elbow: f32,
-    torso_lean: f32,
-    bob: f32,
-}
-
-const CAPTURE_FALLBACK_GESTURE: CaptureGesture = CaptureGesture {
-    right_shoulder: 0.55,
-    right_elbow: 0.35,
-    left_shoulder: 0.25,
-    left_elbow: 0.25,
-    torso_lean: 0.05,
-    bob: 0.0,
-};
-
-fn capture_gesture(name: Option<&str>) -> CaptureGesture {
-    let Some(name) = name else {
-        return CAPTURE_FALLBACK_GESTURE;
-    };
-    match name.to_ascii_lowercase().as_str() {
-        "cm_direct" | "cm_test" => CaptureGesture {
-            right_shoulder: 0.85,
-            right_elbow: 0.45,
-            left_shoulder: 0.25,
-            left_elbow: 0.30,
-            torso_lean: 0.10,
-            bob: 1.0,
-        },
-        "cm_point" => CaptureGesture {
-            right_shoulder: 1.25,
-            right_elbow: 0.10,
-            left_shoulder: 0.10,
-            left_elbow: 0.15,
-            torso_lean: 0.08,
-            bob: 0.0,
-        },
-        "cm_ring_bell" | "cm_ring_bell2" => CaptureGesture {
-            right_shoulder: 1.85,
-            right_elbow: 0.50,
-            left_shoulder: 0.20,
-            left_elbow: 0.20,
-            torso_lean: -0.06,
-            bob: 1.5,
-        },
-        "cm_talk_agree1" | "cm_talk_agree2" => CaptureGesture {
-            right_shoulder: 0.65,
-            right_elbow: 0.55,
-            left_shoulder: 0.15,
-            left_elbow: 0.20,
-            torso_lean: 0.08,
-            bob: 0.5,
-        },
-        "cm_v1_stride_jetty3_jump" => CaptureGesture {
-            right_shoulder: 0.45,
-            right_elbow: 0.25,
-            left_shoulder: -0.35,
-            left_elbow: 0.30,
-            torso_lean: 0.18,
-            bob: 6.0,
-        },
-        _ => CAPTURE_FALLBACK_GESTURE,
+    /// Compatibility helper: without a profile motion source this returns
+    /// the captured rest pose; use [`CharacterProfile::sample_skeleton`] for
+    /// animated captures.
+    pub fn for_animation_pose(_pose: &CharacterAnimationPose) -> Self {
+        Self::rest()
     }
 }
 
@@ -1454,6 +1064,7 @@ pub fn project_part_quad(
         screen,
         z,
         depth: depth * 0.25,
+        shade: 0,
     })
 }
 
@@ -1501,9 +1112,12 @@ pub fn compose_character_quads(
     let view_yaw = (rotated_camera.target[1] - eye[1]).atan2(rotated_camera.target[0] - eye[0]);
     let view_yaw = if view_yaw.is_finite() { view_yaw } else { 0.0 };
     let relative_yaw = facing - view_yaw;
+    let rig = profile.rig();
     let mut quads = Vec::new();
     for (part_name, part) in &profile.parts {
-        let Some((p3, p2)) = skeleton.world_part_bone(part_name, world_position, facing) else {
+        let Some((p3, p2)) =
+            skeleton.world_part_bone_with_rig(&rig, part_name, world_position, facing)
+        else {
             continue;
         };
         let (scale, anchor) = profile.part_scaling(part_name);
@@ -1543,10 +1157,13 @@ pub fn compose_character_sprites(
 
 /// Compose an animated world-space character from `profile` and `pose`.
 ///
-/// The existing animation pose interface drives a deterministic skeleton pose
-/// and facing. Each `.ty7` part is sized from its world-space bone length and
-/// projected through `camera` into `output_size`; parts behind the near clip
-/// are rejected as a whole.
+/// The source capture selected for `pose.clip_kind` (and capture pose name for
+/// scripted captures) is sampled at the frame derived from the snapshot's
+/// normalized progress, then transformed by `proportions.dat` and the source
+/// breathing modifier. Each `.ty7` part is sized from its world-space bone
+/// length and projected through `camera` into `output_size`; parts behind the
+/// near clip are rejected as a whole. A shade byte of `-128` suppresses the
+/// whole character, matching `0x004f9de4`.
 pub fn compose_character_sprites_animated(
     profile: &CharacterProfile,
     pose: &CharacterAnimationPose,
@@ -1554,20 +1171,27 @@ pub fn compose_character_sprites_animated(
     camera: Camera,
     output_size: (u32, u32),
 ) -> Vec<SpriteQuad> {
-    let skeleton = CharacterSkeleton::for_animation_pose(pose);
+    if pose.shade == -128 {
+        return Vec::new();
+    }
+    let skeleton = profile.sample_skeleton(pose);
     let facing = if pose.rotation.is_finite() {
         pose.rotation
     } else {
         0.0
     };
-    compose_character_quads(
+    let mut quads = compose_character_quads(
         profile,
         &skeleton,
         world_position,
         facing,
         camera,
         output_size,
-    )
+    );
+    for quad in &mut quads {
+        quad.shade = pose.shade;
+    }
+    quads
 }
 
 /// Sprite upload/draw cache for character pages.
@@ -1622,8 +1246,9 @@ impl SpriteCache {
         let Some(texture) = self.upload_slot(renderer, quad.page_slot)? else {
             return Ok(false);
         };
+        let color = shade_color(quad.shade, ShadeOptions::retail());
         let mut vertices = Vec::with_capacity(6);
-        let mut corner_vertices = [Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, CHARACTER_SPRITE_TINT); 4];
+        let mut corner_vertices = [Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, color); 4];
         for index in 0..4 {
             let [sx, sy] = quad.screen[index];
             let [u, v] = quad.uv[index];
@@ -1637,7 +1262,7 @@ impl SpriteCache {
                 return Ok(false);
             }
             corner_vertices[index] =
-                Vertex::new(sx, sy, z.clamp(0.0, 1.0), u, v, CHARACTER_SPRITE_TINT);
+                Vertex::new(sx, sy, z.clamp(0.0, 1.0), u, v, color);
         }
         for index in [0usize, 1, 2, 0, 2, 3] {
             vertices.push(corner_vertices[index]);

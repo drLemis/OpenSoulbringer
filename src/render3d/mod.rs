@@ -15,6 +15,7 @@ pub mod compose;
 pub mod hud;
 pub mod objects;
 pub mod pages;
+pub mod skeleton;
 pub mod sprites;
 pub mod terrain;
 pub mod water;
@@ -44,13 +45,18 @@ pub use pages::{
     LevelPageTable, Palette, TextureCache, TexturePage, decode_b16_page_rgba,
     quantize_rgb565_buffer,
 };
+pub use skeleton::{
+    CaptureSource, Cc0Capture, Cc0Record, CharacterMotion, HUMAN_POINT_COUNT, MpbCapture,
+    Proportions, RftCapture, SkeletonLimb, SkeletonRig, TrkCapture, compute_local_corners_exact,
+    transform_capture_point,
+};
 pub use sprites::{
-    CHARACTER_SPRITE_DRAW_STATE, CHARACTER_SPRITE_TINT, CharacterAnimationPose, CharacterPages,
-    CharacterProfile, CharacterSkeleton, PartParameter, PartViewGeometry, SelectedPart,
-    SpriteCache, SpriteQuad, Ty7Part, Ty7Record, compose_character_quads,
-    compose_character_sprites, compose_character_sprites_animated, compute_local_corners,
-    compute_part_view, parse_parameter_text, part_anchor_point, part_world_corners,
-    project_part_quad, select_profile_frames, sort_sprite_quads, sprite_quad_for_part,
+    CHARACTER_SPRITE_DRAW_STATE, CharacterAnimationPose, CharacterPages, CharacterProfile,
+    CharacterSkeleton, PartParameter, PartViewGeometry, SelectedPart, SpriteCache, SpriteQuad,
+    Ty7Part, Ty7Record, compose_character_quads, compose_character_sprites,
+    compose_character_sprites_animated, compute_local_corners, compute_part_view,
+    parse_parameter_text, part_anchor_point, part_world_corners, project_part_quad,
+    select_profile_frames, sort_sprite_quads, sprite_quad_for_part,
 };
 pub use terrain::{
     ShadeOptions, TerrainCoverage, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,

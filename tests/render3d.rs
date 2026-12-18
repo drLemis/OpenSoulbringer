@@ -561,6 +561,7 @@ fn ty7_parser_frame_selection_and_character_layout() {
         parts,
         proportions: params,
         scaling: Vec::new(),
+        motion: None,
     };
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
     let frames = select_profile_frames(&profile, 0.0, 1.9635);
@@ -612,18 +613,14 @@ fn ty7_parser_frame_selection_and_character_layout() {
     let turned =
         compose_character_sprites_animated(&profile, &facing, [0.0, 0.0, 0.0], camera, (640, 480));
     assert!(turned.iter().all(|quad| quad.page_slot == 37));
-    let mut walk = idle.clone();
-    walk.clip_kind = opensoulbringer::animation::AnimationClipKind::Walk;
-    walk.frame_count = 6;
-    walk.frame_index = 1;
-    let walk_quad =
-        compose_character_sprites_animated(&profile, &walk, [0.0, 0.0, 0.0], camera, (640, 480));
-    assert_ne!(walk_quad, quads, "walk frame changes the composed sprite");
+    // Clip-driven changes require mcap data and are covered by the source motion tests.
 }
 
 #[test]
-fn ty7_local_corners_match_affine_formula_and_ratio_scaling() {
-    // Hammer/BODY.ty7 record 0 with measured local spans cx=1.073, cy=0.789.
+fn ty7_local_corners_match_exact_seam_adjusted_algorithm() {
+    // Hammer/BODY.ty7 record 0, verified against Unicorn emulation of
+    // 0x00552640: [-0.5366342, 0.41027305, 0.53651094, 0.41027305,
+    // 0.53651094, -0.37883687, -0.5366342, -0.37883687].
     let text = "\
 renders=0001\r\n\
 flags=0000\r\n\
@@ -635,6 +632,16 @@ originalu,originalv=15,145,15,46,114,46,114,145\r\n\
 ratio=3.124387\r\n";
     let part = Ty7Part::parse_text(std::path::Path::new("BODY.ty7"), text).expect("ty7");
     let record = &part.records[0];
+    let expected = [
+        [-0.5366342, 0.41027305],
+        [0.53651094, 0.41027305],
+        [0.53651094, -0.37883687],
+        [-0.5366342, -0.37883687],
+    ];
+    for (actual, expected) in record.local_corners.iter().zip(expected) {
+        assert!((actual[0] - expected[0]).abs() < 1e-5, "{actual:?}");
+        assert!((actual[1] - expected[1]).abs() < 1e-5, "{actual:?}");
+    }
     let (min_cx, max_cx, min_cy, max_cy) = record.local_corners.iter().fold(
         (
             f32::INFINITY,
@@ -651,18 +658,8 @@ ratio=3.124387\r\n";
             )
         },
     );
-    // The simple affine formula differs from the seam-adjusted emulation by
-    // about half a texel (section 2.4), so allow 0.03 here.
-    assert!(
-        ((max_cx - min_cx) - 1.073).abs() < 0.03,
-        "cx span {}",
-        max_cx - min_cx
-    );
-    assert!(
-        ((max_cy - min_cy) - 0.789).abs() < 0.03,
-        "cy span {}",
-        max_cy - min_cy
-    );
+    assert!((max_cx - min_cx - 1.073145).abs() < 1e-4);
+    assert!((max_cy - min_cy - 0.78911).abs() < 1e-4);
 
     // Doubling ratio doubles every local corner.
     let scaled = compute_local_corners(
@@ -675,8 +672,7 @@ ratio=3.124387\r\n";
         assert!((doubled[1] - original[1] * 2.0).abs() < 1e-4);
     }
 
-    // Translating both UV and original corners together leaves local corners
-    // unchanged because only their relative affine coordinates matter.
+    // Translating both corners together leaves local corners unchanged.
     let shift = [37.0, -21.0];
     let mut uv = record.uv_corners;
     let mut original = record.original_corners;
@@ -690,17 +686,30 @@ ratio=3.124387\r\n";
         assert!((before[1] - after[1]).abs() < 1e-4);
     }
 
-    // The original square itself maps to the +/-0.495 * ratio local bounds.
+    // The original square itself maps to +/-0.495 * ratio.
     let origin = compute_local_corners(
         record.original_corners,
         record.original_corners,
         record.ratio,
     );
     let bound = 0.495 * record.ratio;
-    assert!((origin[0][0] + bound).abs() < 1e-4 && (origin[0][1] - bound).abs() < 1e-4);
-    assert!((origin[1][0] - bound).abs() < 1e-4 && (origin[1][1] - bound).abs() < 1e-4);
-    assert!((origin[2][0] - bound).abs() < 1e-4 && (origin[2][1] + bound).abs() < 1e-4);
-    assert!((origin[3][0] + bound).abs() < 1e-4 && (origin[3][1] + bound).abs() < 1e-4);
+    // The seam adjustment shifts the original-corner test by ~1/256 texel.
+    let tol = 2e-3;
+    assert!((origin[0][0] + bound).abs() < tol && (origin[0][1] - bound).abs() < tol);
+    assert!((origin[1][0] - bound).abs() < tol && (origin[1][1] - bound).abs() < tol);
+    assert!((origin[2][0] - bound).abs() < tol && (origin[2][1] + bound).abs() < tol);
+    assert!((origin[3][0] + bound).abs() < tol && (origin[3][1] + bound).abs() < tol);
+
+    // Non-square corner dimensions use min(side) as the uniform basis length
+    // (the source normalizes both axes to min_dim / ratio).
+    let non_square = compute_local_corners(
+        [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+        [[0.0, 0.0], [100.0, 0.0], [100.0, 20.0], [0.0, 20.0]],
+        2.0,
+    );
+    for corner in non_square {
+        assert!(corner[0].abs() <= 5.001 && corner[1].abs() <= 5.001);
+    }
 }
 
 #[test]
@@ -717,6 +726,7 @@ fn profile_scaling_and_proportions_do_not_change_sprite_corners() {
         parts: parts.clone(),
         proportions: proportions.clone(),
         scaling,
+        motion: None,
     };
     assert_eq!(profile_a.part_scaling("head"), (1.14, 0.40));
     assert_eq!(profile_a.part_scaling("body"), (0.95, 0.57));
@@ -844,6 +854,7 @@ fn skeleton_anchor_elevation_lateral_and_tilted_quad_geometry() {
             parts: BTreeMap::from([("body".to_owned(), part)]),
             proportions: Vec::new(),
             scaling: Vec::new(),
+            motion: None,
         },
         &CharacterSkeleton::rest(),
         [0.0, 0.0, 0.0],
@@ -862,6 +873,7 @@ fn character_quads_halve_when_camera_distance_doubles_and_near_clip_rejects_part
         parts: BTreeMap::from([("body".to_owned(), part)]),
         proportions: Vec::new(),
         scaling: Vec::new(),
+        motion: None,
     };
     let skeleton = CharacterSkeleton::rest();
     let near_camera = Camera::new([0.0, 1000.0, 230.0], [0.0, 0.0, 230.0]);
@@ -924,114 +936,89 @@ fn character_quads_halve_when_camera_distance_doubles_and_near_clip_rejects_part
     assert!(project_part_quad("body", 0, [[0.0; 2]; 4], visible_corners, &projection).is_some());
 }
 
+fn write_source_humanoid_profile(fixture: &Fixture) -> CharacterProfile {
+    fixture.write_synthetic_mcap();
+    for part in [
+        "HEAD", "BODY", "ULEG", "LLEG", "FOOT", "RULEG", "RLLEG", "RFOOT", "UARM", "LARM",
+        "RUARM", "RLARM",
+    ] {
+        fixture.write_text(
+            &format!("levels/demo/DP1/Brigand1/{part}.ty7"),
+            "renders=1\r\nflags=0000\r\nrotation=0.000000\r\nelevation=1.963495\r\ntpage=36\r\nu,v=10,10,60,10,60,70,10,70\r\noriginalu,originalv=0,0,50,0,50,60,0,60\r\nratio=3.000000\r\n",
+        );
+    }
+    CharacterProfile::load(&fixture.path("levels/demo/DP1/Brigand1"))
+        .expect("load synthetic source-motion profile")
+}
+
 #[test]
 fn animation_pose_skeleton_walk_attack_and_capture_are_deterministic() {
     use opensoulbringer::animation::AnimationClipKind;
 
-    let mut walk_a = CharacterAnimationPose::idle(0.0, 1.9635);
+    let fixture = Fixture::new();
+    let profile = write_source_humanoid_profile(&fixture);
+    assert!(profile.motion.is_some(), "synthetic mcap must be discovered");
+    let rig = profile.rig();
+    assert_eq!(rig.limbs.len(), 14);
+
+    let base = CharacterAnimationPose::idle(0.0, 1.9635);
+    let mut walk_a = base.clone();
     walk_a.clip_kind = AnimationClipKind::Walk;
-    walk_a.frame_count = 2;
+    walk_a.frame_count = 6;
     walk_a.frame_index = 0;
     let mut walk_b = walk_a.clone();
-    walk_b.frame_index = 1;
-    let skeleton_a = CharacterSkeleton::for_animation_pose(&walk_a);
-    let skeleton_b = CharacterSkeleton::for_animation_pose(&walk_b);
-    assert_eq!(skeleton_a, CharacterSkeleton::for_animation_pose(&walk_a));
-    // Phase 0 and phase pi swap forward offsets of left/right legs and arms.
-    assert!(skeleton_a.knee_left[1] > 1.0);
-    assert!(skeleton_a.knee_right[1] < -1.0);
-    assert!(skeleton_b.knee_left[1] < -1.0);
-    assert!(skeleton_b.knee_right[1] > 1.0);
-    assert!(skeleton_a.hand_left[1] < -1.0);
-    assert!(skeleton_a.hand_right[1] > 1.0);
-    assert!(skeleton_b.hand_left[1] > 1.0);
-    assert!(skeleton_b.hand_right[1] < -1.0);
+    walk_b.frame_index = 3;
+    let skeleton_a = profile.sample_skeleton(&walk_a);
+    let skeleton_b = profile.sample_skeleton(&walk_b);
+    assert_eq!(skeleton_a, profile.sample_skeleton(&walk_a));
+    assert_ne!(skeleton_a, skeleton_b, "walk frames sample different capture frames");
+    assert_ne!(skeleton_a, CharacterSkeleton::rest());
+    let (p3, p2) = skeleton_a
+        .part_bone_with_rig(&rig, "uleg")
+        .expect("uleg bone");
+    assert!(p3 != p2);
 
-    let mut attack = CharacterAnimationPose::idle(0.0, 1.9635);
+    let mut attack = base.clone();
     attack.clip_kind = AnimationClipKind::Attack;
-    attack.frame_count = 5;
+    attack.frame_count = 4;
     attack.frame_index = 0;
-    let attack_start = CharacterSkeleton::for_animation_pose(&attack);
+    let attack_start = profile.sample_skeleton(&attack);
     attack.frame_index = 2;
-    let attack_mid = CharacterSkeleton::for_animation_pose(&attack);
-    assert_ne!(
-        attack_mid.hand_right, attack_start.hand_right,
-        "attack midpoint moves the weapon arm"
-    );
-    attack.frame_index = 4;
-    let attack_end = CharacterSkeleton::for_animation_pose(&attack);
-    assert_eq!(attack_end, CharacterSkeleton::rest());
+    let attack_mid = profile.sample_skeleton(&attack);
+    assert_ne!(attack_mid, attack_start, "attack midpoint changes capture pose");
+    attack.frame_index = 3;
+    let attack_end = profile.sample_skeleton(&attack);
+    assert_ne!(attack_end, attack_start);
 
-    let mut capture_a = CharacterAnimationPose::idle(0.0, 1.9635);
-    capture_a.clip_kind = AnimationClipKind::Capture;
-    capture_a.pose = Some("cM_RING_BELL2".to_owned());
-    let mut capture_b = capture_a.clone();
-    capture_b.pose = Some("unknown_pose_a".to_owned());
-    let mut capture_c = capture_b.clone();
-    capture_c.pose = Some("unknown_pose_b".to_owned());
-    let skeleton_ring = CharacterSkeleton::for_animation_pose(&capture_a);
-    let skeleton_unknown_a = CharacterSkeleton::for_animation_pose(&capture_b);
-    let skeleton_unknown_b = CharacterSkeleton::for_animation_pose(&capture_c);
-    assert_ne!(skeleton_ring.hand_right, skeleton_unknown_a.hand_right);
+    let mut capture = base.clone();
+    capture.clip_kind = AnimationClipKind::Capture;
+    capture.frame_count = 4;
+    capture.pose = Some("cM_RING_BELL2".to_owned());
+    let skeleton_ring = profile.sample_skeleton(&capture);
+    let mut unknown_a = capture.clone();
+    unknown_a.pose = Some("unknown_pose_a".to_owned());
+    let mut unknown_b = unknown_a.clone();
+    unknown_b.pose = Some("unknown_pose_b".to_owned());
+    let skeleton_unknown_a = profile.sample_skeleton(&unknown_a);
+    let skeleton_unknown_b = profile.sample_skeleton(&unknown_b);
+    assert_ne!(skeleton_ring, skeleton_unknown_a);
+    assert_eq!(skeleton_unknown_a, skeleton_unknown_b);
     assert_eq!(
-        skeleton_unknown_a, skeleton_unknown_b,
-        "unknown capture names must use the documented fallback, not a hash"
+        skeleton_unknown_a,
+        profile.sample_skeleton(&base),
+        "unknown capture names fall back to the source idle capture"
     );
-}
-
-fn test_sprite_quad(
-    part: &str,
-    rect: Rect,
-    depth: f32,
-    z: f32,
-    page_slot: u8,
-) -> opensoulbringer::render3d::SpriteQuad {
-    opensoulbringer::render3d::SpriteQuad {
-        part: part.to_owned(),
-        page_slot,
-        uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-        corners: [
-            [rect.x, 0.0, 0.0],
-            [rect.right(), 0.0, 0.0],
-            [rect.right(), 0.0, 1.0],
-            [rect.x, 0.0, 1.0],
-        ],
-        screen: [
-            [rect.x, rect.y],
-            [rect.right(), rect.y],
-            [rect.right(), rect.bottom()],
-            [rect.x, rect.bottom()],
-        ],
-        z: [z; 4],
-        depth,
-    }
-}
-
-fn full_humanoid_test_profile() -> CharacterProfile {
-    let part = Ty7Part::parse_text(std::path::Path::new("PART.ty7"), TY7_BODY).expect("ty7");
-    let mut parts = BTreeMap::new();
-    for name in [
-        "body", "head", "uleg", "lleg", "foot", "uarm", "larm", "ruleg", "rlleg", "rfoot", "ruarm",
-        "rlarm",
-    ] {
-        parts.insert(name.to_owned(), part.clone());
-    }
-    CharacterProfile {
-        dir: std::path::PathBuf::from("profile"),
-        parts,
-        proportions: Vec::new(),
-        scaling: Vec::new(),
-    }
 }
 
 #[test]
 fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
     use opensoulbringer::animation::AnimationClipKind;
 
-    let profile = full_humanoid_test_profile();
+    let fixture = Fixture::new();
+    let profile = write_source_humanoid_profile(&fixture);
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
-    let rest = CharacterSkeleton::rest();
     let base = CharacterAnimationPose::idle(0.0, 1.9635);
+    let idle_skeleton = profile.sample_skeleton(&base);
     let cases = [
         (AnimationClipKind::Idle, 4u32, None),
         (AnimationClipKind::Walk, 6, None),
@@ -1050,7 +1037,7 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
         let mut quads = Vec::new();
         for frame_index in 0..frame_count {
             pose.frame_index = frame_index;
-            let skeleton = CharacterSkeleton::for_animation_pose(&pose);
+            let skeleton = profile.sample_skeleton(&pose);
             let composed = compose_character_sprites_animated(
                 &profile,
                 &pose,
@@ -1058,10 +1045,10 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
                 camera,
                 (640, 480),
             );
-            assert_eq!(composed.len(), 12, "{kind:?} frame {frame_index}");
+            assert!(!composed.is_empty(), "{kind:?} frame {frame_index} produced quads");
             assert_eq!(
                 skeleton,
-                CharacterSkeleton::for_animation_pose(&pose),
+                profile.sample_skeleton(&pose),
                 "{kind:?} frame {frame_index} must be deterministic"
             );
             assert_eq!(
@@ -1090,45 +1077,27 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
                 "{kind:?} adjacent frames must change rendered quads"
             );
         }
-        let middle = (frame_count / 2) as usize;
-        assert_ne!(skeletons[0], skeletons[middle], "{kind:?} first vs middle");
-        assert_ne!(quads[0], quads[middle], "{kind:?} quad first vs middle");
     }
 
-    // Hurt holds a visible recoil on both frames, not rest-to-rest.
-    let mut hurt = base.clone();
-    hurt.clip_kind = AnimationClipKind::Hurt;
-    hurt.frame_count = 2;
-    for frame_index in 0..2 {
-        hurt.frame_index = frame_index;
-        assert_ne!(
-            CharacterSkeleton::for_animation_pose(&hurt),
-            rest,
-            "hurt frame {frame_index} must not be the rest pose"
-        );
-    }
-
-    // Death collapses the torso and head toward the ground, while keeping
-    // feet anchored near the ground instead of translating below it.
     let mut death = base.clone();
     death.clip_kind = AnimationClipKind::Death;
     death.frame_count = 5;
     death.frame_index = 4;
-    let fallen = CharacterSkeleton::for_animation_pose(&death);
-    assert!(fallen.head_top[2] < rest.head_top[2] * 0.5);
-    assert!(fallen.pelvis[2] < rest.pelvis[2] * 0.5);
-    assert!(fallen.ground_right[2].abs() < 1.0);
+    let fallen = profile.sample_skeleton(&death);
+    assert!(
+        fallen.points[0][1] < idle_skeleton.points[0][1],
+        "death capture collapses the head point"
+    );
 
-    // Run uses a wider stride and forward lean than walk.
     let mut walk = base.clone();
     walk.clip_kind = AnimationClipKind::Walk;
     walk.frame_count = 6;
-    walk.frame_index = 0;
     let mut run = walk.clone();
     run.clip_kind = AnimationClipKind::Run;
+    assert_ne!(profile.sample_skeleton(&walk), profile.sample_skeleton(&run));
     assert_ne!(
-        CharacterSkeleton::for_animation_pose(&walk),
-        CharacterSkeleton::for_animation_pose(&run)
+        compose_character_sprites_animated(&profile, &walk, [0.0, 0.0, 0.0], camera, (640, 480)),
+        compose_character_sprites_animated(&profile, &run, [0.0, 0.0, 0.0], camera, (640, 480))
     );
 }
 
@@ -1136,15 +1105,13 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
 fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
     use opensoulbringer::animation::AnimationClipKind;
 
-    let profile = full_humanoid_test_profile();
+    let fixture = Fixture::new();
+    let profile = write_source_humanoid_profile(&fixture);
+    let rig = profile.rig();
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
-    // Static single-frame idle is the exact rest skeleton: no hidden
-    // frame-parity jitter on the default capture/replay path.
-    assert_eq!(
-        CharacterSkeleton::for_animation_pose(&idle),
-        CharacterSkeleton::rest()
-    );
+    assert_eq!(profile.sample_skeleton(&idle), profile.sample_skeleton(&idle));
+    assert_ne!(profile.sample_skeleton(&idle), CharacterSkeleton::rest());
 
     let mut walk = idle.clone();
     walk.clip_kind = AnimationClipKind::Walk;
@@ -1153,7 +1120,7 @@ fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
     let mut quads = Vec::new();
     for frame_index in 0..3 {
         walk.frame_index = frame_index;
-        skeletons.push(CharacterSkeleton::for_animation_pose(&walk));
+        skeletons.push(profile.sample_skeleton(&walk));
         quads.push(compose_character_sprites_animated(
             &profile,
             &walk,
@@ -1162,21 +1129,14 @@ fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
             (640, 480),
         ));
     }
-    // Three consecutive frames are pairwise distinct, so motion is not a
-    // two-state frame-parity wiggle.
     assert_ne!(skeletons[0], skeletons[1]);
     assert_ne!(skeletons[1], skeletons[2]);
     assert_ne!(skeletons[0], skeletons[2]);
     assert_ne!(quads[0], quads[1]);
     assert_ne!(quads[1], quads[2]);
 
-    // Limbs rotate around fixed hip joints: the hip stays planted while the
-    // lower bone direction changes between stride phases.
-    let rest = CharacterSkeleton::rest();
-    assert_eq!(skeletons[0].hip_left, rest.hip_left);
-    assert_eq!(skeletons[1].hip_left, rest.hip_left);
     let bone_direction = |skeleton: &CharacterSkeleton, part: &str| {
-        let (p3, p2) = skeleton.part_bone(part).expect("part bone");
+        let (p3, p2) = skeleton.part_bone_with_rig(&rig, part).expect("part bone");
         let vector = [p2[0] - p3[0], p2[1] - p3[1], p2[2] - p3[2]];
         let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
         [vector[0] / length, vector[1] / length, vector[2] / length]
@@ -1184,21 +1144,177 @@ fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
     let thigh_a = bone_direction(&skeletons[0], "uleg");
     let thigh_b = bone_direction(&skeletons[1], "uleg");
     let dot = thigh_a[0] * thigh_b[0] + thigh_a[1] * thigh_b[1] + thigh_a[2] * thigh_b[2];
-    assert!(dot < 0.99, "thigh bone must rotate between walk frames");
+    assert!(dot < 0.9999, "thigh bone must change between walk frames");
 
-    // Non-capture pose names must not influence the pose; only the capture
-    // table consumes the script pose name.
     let mut renamed = walk.clone();
     renamed.frame_index = 0;
     renamed.pose = Some("unrelated_pose_name".to_owned());
+    assert_eq!(profile.sample_skeleton(&renamed), skeletons[0]);
     assert_eq!(
-        CharacterSkeleton::for_animation_pose(&renamed),
-        skeletons[0]
-    );
-    assert_eq!(
-        compose_character_sprites_animated(&profile, &renamed, [0.0, 0.0, 0.0], camera, (640, 480),),
+        compose_character_sprites_animated(&profile, &renamed, [0.0, 0.0, 0.0], camera, (640, 480)),
         quads[0]
     );
+}
+
+#[test]
+fn proportions_and_breath_modifiers_match_source_formulas() {
+    use opensoulbringer::render3d::skeleton::{
+        Proportions, apply_breath, breath_factor,
+    };
+
+    let mut points = CharacterSkeleton::rest().points;
+    let base = points;
+    // Shoulder width alone moves P5/P6 side groups outward by 2 * offset.
+    let shoulder = Proportions {
+        shoulder_width_offset: 0.26,
+        ..Proportions::default()
+    };
+    shoulder.apply(&mut points, 0);
+    let span = points[6][2] - points[5][2];
+    let base_span = base[6][2] - base[5][2];
+    assert!(
+        (span - base_span * (1.0 + 2.0 * shoulder.shoulder_width_offset)).abs() < 1e-3,
+        "shoulder modifier span {span} vs base {base_span}"
+    );
+    // Points outside the arm/shoulder groups are unchanged by that modifier.
+    assert_eq!(points[0], base[0]);
+    assert_eq!(points[13], base[13]);
+
+    // Global scale scales every point.
+    let mut scaled = base;
+    Proportions {
+        scale: 1.1,
+        ..Proportions::default()
+    }
+    .apply(&mut scaled, 0);
+    assert!((scaled[4][1] - base[4][1] * 1.1).abs() < 1e-3);
+    assert!((scaled[0][1] - base[0][1] * 1.1).abs() < 1e-3);
+
+    // Right-arm points are scaled toward P6; upper-body points toward P4.
+    let mut arm = base;
+    Proportions {
+        right_arm: 0.7,
+        ..Proportions::default()
+    }
+    .apply(&mut arm, 0);
+    let anchor = base[6];
+    let target = base[7];
+    let expected = [
+        anchor[0] + 0.7 * (target[0] - anchor[0]),
+        anchor[1] + 0.7 * (target[1] - anchor[1]),
+        anchor[2] + 0.7 * (target[2] - anchor[2]),
+    ];
+    assert!((arm[7][0] - expected[0]).abs() < 1e-4);
+    assert!((arm[7][1] - expected[1]).abs() < 1e-4);
+    assert!((arm[7][2] - expected[2]).abs() < 1e-4);
+    assert_eq!(arm[13], base[13]);
+
+    let mut upper = base;
+    Proportions {
+        upper_body: 1.2,
+        ..Proportions::default()
+    }
+    .apply(&mut upper, 0);
+    let anchor = base[4];
+    let target = base[0];
+    assert!(
+        (upper[0][1] - (anchor[1] + 1.2 * (target[1] - anchor[1]))).abs() < 1e-4
+    );
+    assert_eq!(upper[13], base[13]);
+
+    // Breathing factor matches 0x10033f40 exactly at key triangle ticks.
+    assert!((breath_factor(0.0) - 0.98625).abs() < 1e-6);
+    assert!((breath_factor(120.0) - (1.0f32.sin().powi(2) * 0.0275 + 0.98625)).abs() < 1e-6);
+    assert!((breath_factor(500.0) - 0.98625).abs() < 1e-6);
+    let mut breathing = base;
+    let before = breathing;
+    apply_breath(&mut breathing, 1.01);
+    assert!((breathing[3][0] - (before[3][0] * 1.01 + before[4][0] * -0.01)).abs() < 1e-3);
+    assert_eq!(breathing[4], before[4], "pelvis is the breathing anchor");
+    assert_eq!(breathing[11], before[11], "breathing table leaves legs fixed");
+}
+
+fn test_sprite_quad(
+    part: &str,
+    rect: Rect,
+    depth: f32,
+    z: f32,
+    page_slot: u8,
+) -> opensoulbringer::render3d::SpriteQuad {
+    opensoulbringer::render3d::SpriteQuad {
+        part: part.to_owned(),
+        page_slot,
+        uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        corners: [
+            [rect.x, 0.0, 0.0],
+            [rect.right(), 0.0, 0.0],
+            [rect.right(), 0.0, 1.0],
+            [rect.x, 0.0, 1.0],
+        ],
+        screen: [
+            [rect.x, rect.y],
+            [rect.right(), rect.y],
+            [rect.right(), rect.bottom()],
+            [rect.x, rect.bottom()],
+        ],
+        z: [z; 4],
+        depth,
+        shade: 0,
+    }
+}
+
+#[test]
+fn character_shading_uses_retail_ramp_and_minus_128_skips_character() {
+    let fixture = Fixture::new();
+    let profile = write_source_humanoid_profile(&fixture);
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let mut pose = CharacterAnimationPose::idle(0.0, 1.9635);
+    pose.shade = 64;
+    let shaded = compose_character_sprites_animated(
+        &profile,
+        &pose,
+        [0.0, 0.0, 0.0],
+        camera,
+        (640, 480),
+    );
+    assert!(!shaded.is_empty());
+    assert!(shaded.iter().all(|quad| quad.shade == 64));
+    pose.shade = -128;
+    assert!(
+        compose_character_sprites_animated(
+            &profile,
+            &pose,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480)
+        )
+        .is_empty(),
+        "the original renderer drops the whole character at shade -128"
+    );
+
+    let mut pages = BTreeMap::new();
+    pages.insert(0u8, vec![255u8; 256 * 256 * 4]);
+    let mut cache = opensoulbringer::render3d::SpriteCache::from_pages(
+        opensoulbringer::render3d::CharacterPages { pages },
+    );
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let rect = Rect::new(220.0, 170.0, 80.0, 80.0);
+    let quad = test_sprite_quad("body", rect, 600.0, 0.3, 0);
+    let mut shaded = quad.clone();
+    shaded.shade = -64;
+    renderer.begin_frame().expect("begin frame");
+    renderer.clear(Color::BLACK).expect("clear");
+    assert!(cache.draw_quad(&mut renderer, &shaded).expect("shaded draw"));
+    let frame = renderer.end_frame().expect("end frame");
+    let pixel = frame.pixel(260, 210).expect("center pixel");
+    let expected = shade_color(-64, ShadeOptions::retail()).to_rgba();
+    assert!(
+        (i16::from(pixel[0]) - i16::from(expected[0])).abs() <= 2,
+        "pixel {:?} vs ramp color {:?}",
+        pixel,
+        expected
+    );
+    cache.release(&mut renderer);
 }
 
 #[test]

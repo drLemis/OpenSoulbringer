@@ -464,3 +464,183 @@ pub fn spt_record(shape_type: u8, corner_dy: [i16; 4], bound_a: u16, bound_b: u1
 pub fn read_bytes(root: &Path, relative: &str) -> Vec<u8> {
     fs::read(root.join(relative)).expect("read fixture file")
 }
+
+impl Fixture {
+    /// Write minimal humanoid `mcap` assets used by render3d follow tests:
+    /// `SET.TY8`, synthetic `.cc0`/`.mpb`/`.trk` captures for every logical
+    /// clip, and a `vigmcap.dat` capture mapping. The test loader exercises the
+    /// same binary parsers and selection path as retail `mcap` data.
+    pub fn write_synthetic_mcap(&self) {
+        self.write_text("mcap/ctypes.txt", "male\n");
+        self.write_text("mcap/MALE/SET.TY8", SYNTHETIC_SET_TY8);
+        self.write(
+            "mcap/MALE/NORM/startl.cc0",
+            &synthetic_cc0(4, 0),
+        );
+        self.write(
+            "mcap/MALE/NORM/walkl.mpb",
+            &synthetic_mpb(6, 1),
+        );
+        self.write(
+            "mcap/MALE/NORM/walkl.trk",
+            &synthetic_trk(6),
+        );
+        self.write(
+            "mcap/MALE/RUN/walkl.cc0",
+            &synthetic_cc0(6, 2),
+        );
+        self.write(
+            "mcap/MALE/COMB1/AHR2.cc0",
+            &synthetic_cc0(5, 3),
+        );
+        self.write(
+            "mcap/MALE/NORM/fall1.cc0",
+            &synthetic_cc0(5, 4),
+        );
+        self.write(
+            "mcap/SPECIAL/Mgc2.cc0",
+            &synthetic_cc0(4, 5),
+        );
+        self.write_text(
+            "data/vigmcap.dat",
+            "cM_RING_BELL2\t\tMgc2\ncM_TALK_AGREE1\t\tMgc2\n",
+        );
+    }
+}
+
+const SYNTHETIC_SET_TY8: &str = "\
+name=test
+limbs=14
+limb=head
+type=1
+point=0
+point=3
+point=2
+limb=ruarm
+type=1
+point=5
+point=7
+point=21
+limb=rlarm
+type=1
+point=7
+point=9
+point=23
+limb=uarm
+type=1
+point=6
+point=8
+point=22
+limb=larm
+type=1
+point=8
+point=10
+point=24
+limb=ruleg
+type=1
+point=12
+point=15
+point=25
+limb=rlleg
+type=1
+point=15
+point=17
+point=27
+limb=uleg
+type=1
+point=13
+point=16
+point=26
+limb=lleg
+type=1
+point=16
+point=18
+point=28
+limb=rfoot
+type=1
+point=17
+point=19
+point=11
+limb=foot
+type=1
+point=18
+point=20
+point=14
+limb=body
+type=1
+point=3
+point=4
+point=1
+limb=sword1
+type=1
+point=29
+point=30
+point=31
+limb=sword2
+type=1
+point=32
+point=33
+point=34
+";
+
+fn synthetic_point(index: usize, frame: u32, variant: u32) -> [f32; 3] {
+    let f = frame as f32;
+    let v = variant as f32;
+    let i = index as f32;
+    let mut y = 300.0 - i * 7.0 + v * 3.0;
+    if variant == 4 {
+        y -= f * 24.0;
+    }
+    [
+        i * 3.0 + v * 11.0 + f * (0.75 + (index % 4) as f32 * 0.25),
+        y,
+        ((index % 7) as f32 - 3.0) * 12.0
+            + f * ((((index * 5) % 11) as f32) - 5.0) * 1.5,
+    ]
+}
+
+fn synthetic_cc0(frame_count: u32, variant: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&frame_count.to_le_bytes());
+    let intervals = frame_count.saturating_sub(1);
+    for record in 0..36usize {
+        out.extend_from_slice(&intervals.to_le_bytes());
+        for _ in 0..intervals {
+            out.extend_from_slice(&1u16.to_le_bytes());
+        }
+        for frame in 0..frame_count {
+            let point = if record == 0 {
+                [frame as f32 * 3.0, variant as f32, 0.0]
+            } else {
+                synthetic_point(record - 1, frame, variant)
+            };
+            for value in point {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn synthetic_mpb(frame_count: u32, variant: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for frame in 0..frame_count {
+        out.extend_from_slice(&35.0f32.to_le_bytes());
+        for index in 0..35usize {
+            for value in synthetic_point(index, frame, variant) {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn synthetic_trk(frame_count: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    for frame in 0..frame_count {
+        for value in [1.0f32, frame as f32 * 2.0, 0.0, 0.0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}

@@ -389,6 +389,7 @@ fn follow_scene_uses_character_profile_sprite_when_present() {
 }
 
 fn write_humanoid_character_profile(fixture: &Fixture) {
+    fixture.write_synthetic_mcap();
     let ty7 = "renders=1\r\nflags=0000\r\nrotation=0.000000\r\nelevation=1.963495\r\ntpage=36\r\nu,v=10,10,60,10,60,70,10,70\r\noriginalu,originalv=0,0,50,0,50,60,0,60\r\nratio=3.000000\r\n";
     for part in [
         "HEAD", "BODY", "ULEG", "LLEG", "FOOT", "RULEG", "RLLEG", "RFOOT", "UARM", "LARM", "RUARM",
@@ -442,7 +443,7 @@ fn pose_state_for_character(
         character.facing,
         FOLLOW_CHARACTER_ELEVATION,
     );
-    let skeleton = CharacterSkeleton::for_animation_pose(&pose);
+    let skeleton = profile.sample_skeleton(&pose);
     let position = [
         f32::from(character.position.x),
         f32::from(character.position.y),
@@ -512,7 +513,7 @@ fn session_animation_poses_change_across_ticks_for_all_clips() {
     walk_probe.frame_index = frame0.min(5);
     assert_ne!(
         skeleton0,
-        CharacterSkeleton::for_animation_pose(&walk_probe),
+        profile.sample_skeleton(&walk_probe),
         "run pose differs from walk pose"
     );
     session.tick();
@@ -541,11 +542,8 @@ fn session_animation_poses_change_across_ticks_for_all_clips() {
     terminal_attack.clip_kind = AnimationClipKind::Attack;
     terminal_attack.frame_count = 4;
     terminal_attack.frame_index = 3;
-    assert_eq!(
-        CharacterSkeleton::for_animation_pose(&terminal_attack),
-        CharacterSkeleton::rest(),
-        "attack returns to rest on its final frame"
-    );
+    let terminal_attack_skeleton = profile.sample_skeleton(&terminal_attack);
+    assert_ne!(skeleton1, terminal_attack_skeleton);
     assert_ne!(skeleton1, CharacterSkeleton::rest());
 
     // Hurt: the 2-frame one-shot keeps a visible recoil on each tick.
@@ -580,7 +578,9 @@ fn session_animation_poses_change_across_ticks_for_all_clips() {
     assert_ne!(frame1, frame0);
     assert_ne!(skeleton1, skeleton0, "death collapse changes skeleton");
     assert_ne!(quads1, quads0, "death collapse changes rendered quads");
-    assert!(skeleton1.head_top[2] < skeleton0.head_top[2]);
+    assert!(
+        skeleton1.point(0).expect("head point")[1] < skeleton0.point(0).expect("head point")[1]
+    );
 
     // Capture: scripted capture clip frames blend the named gesture.
     session
@@ -1345,8 +1345,8 @@ fn real_data_eriv_hammer_profile_animates_all_clips() {
         first.pose = pose_name.map(str::to_owned);
         let mut middle = first.clone();
         middle.frame_index = (frame_count / 2).max(1);
-        let first_skeleton = CharacterSkeleton::for_animation_pose(&first);
-        let middle_skeleton = CharacterSkeleton::for_animation_pose(&middle);
+        let first_skeleton = profile.sample_skeleton(&first);
+        let middle_skeleton = profile.sample_skeleton(&middle);
         let first_quads = compose_character_sprites_animated(
             &profile,
             &first,

@@ -11,7 +11,7 @@ use super::camera::Camera;
 use super::hud::{HudAssets, HudState, draw_hud};
 use super::objects::{ObjectRenderOptions, ObjectRenderStats, build_objects, draw_object_mesh};
 use super::pages::{TextureCache, quantize_rgb565_buffer};
-use super::sprites::{SpriteCache, compose_character_sprites};
+use super::sprites::{CharacterAnimationPose, SpriteCache, compose_character_sprites_animated};
 use super::terrain::{
     ShadeOptions, TerrainRenderOptions, TerrainRenderStats, build_terrain, draw_terrain_mesh,
 };
@@ -201,10 +201,33 @@ pub fn render_full_frame(
     // pass before snow and HUD).
     if let Some(pose) = &options.character {
         if let Ok(profile) = super::sprites::CharacterProfile::load(&pose.profile_dir) {
-            let quads = compose_character_sprites(
+            let mut animation = CharacterAnimationPose::idle(pose.rotation, pose.elevation);
+            let shade = if options.shade.enabled {
+                let cx = (pose.position[0] / 256.0).floor();
+                let cy = (pose.position[1] / 256.0).floor();
+                let raw = if cx >= 0.0 && cy >= 0.0 {
+                    world.cell(cx as u32, cy as u32).map_or(0, |cell| {
+                        super::terrain::signed_faded_shade(
+                            cell.lighting,
+                            super::terrain::fade_distance(
+                                camera,
+                                pose.position[0],
+                                pose.position[1],
+                            ),
+                            options.shade.fade,
+                        )
+                    })
+                } else {
+                    0
+                };
+                raw.clamp(-128, 127)
+            } else {
+                0
+            };
+            animation.shade = shade;
+            let quads = compose_character_sprites_animated(
                 &profile,
-                pose.rotation,
-                pose.elevation,
+                &animation,
                 pose.position,
                 camera,
                 (options.width, options.height),
