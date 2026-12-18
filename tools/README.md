@@ -78,3 +78,11 @@ Local capture layout (gitignored under `captures/parity/`, or the directory name
 Other sample captures used during development also live under gitignored `captures/`: `captures/original/`, `captures/parity_render3d/`, `captures/game_loop/`, `captures/text/`, `captures/ui/`, `captures/launcher/`, `captures/audio/`, `captures/renderer/`, and `captures/world/`. Set `OPENSOULBRINGER_PARITY_DIR` to relocate the parity capture root without changing the manifest.
 
 Run the runner tests with `python tools/test_parity_run.py` (28 tests at last run). The suite covers manifest/metadata validation, gate and tolerance boundaries, state comparison, `--list`/`--dry-run`/selection, diff output, replay staging, determinism checks, and exit-code behavior.
+
+## Manual facts
+
+`docs/reference/manual-parity-data.json` holds clean-room facts from the printed game manual with printed-page references. `docs/reference/manual-parity.md` maps them to parity checkpoints and lists current-tree gaps. The repository stores no manual prose or images.
+
+```powershell
+python tools/test_manual_facts.py
+```

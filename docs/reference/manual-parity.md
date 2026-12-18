@@ -1,0 +1,181 @@
+# Manual-Derived Parity Reference
+
+Status: extracted 2026-12-18. This note and `docs/reference/manual-parity-data.json` hold clean-room facts extracted from the printed Soulbringer manual PDF in the local game installation.
+
+## Clean-room rule
+
+The repository stores only paraphrased facts, identifiers, numeric limits, and printed-page references. It stores no manual sentences, paragraphs, layout extracts, screenshots, icons, or artwork. The local `manual.pdf` is never copied into the repository or the distribution. The manual's embedded images were inspected locally to read table alignment and screen contents; those images are not reused.
+
+## Source
+
+| Item | Value |
+|---|---|
+| Source | Soulbringer printed manual, Interplay Entertainment / Infogrames, 2000 |
+| Local file | `manual.pdf` in the game installation (outside version control) |
+| PDF pages | 33 |
+| Printed pages | 32; printed page `N` is PDF page `N+1`; PDF page 1 is the cover |
+| Text layer | Present; 33 pages, about 44,000 characters |
+| Embedded images | Screenshots, cursor icons, and artwork; inspected locally only |
+| Structured data | `docs/reference/manual-parity-data.json` |
+
+Use `docs/reference/manual-parity-data.json` as the machine-readable source. This note explains how the facts map to the parity campaign and where the current tree differs.
+
+## Page map
+
+| Printed pages | Section |
+|---|---|
+| 1 | Opening story |
+| 2 | Table of contents |
+| 3 | Mouse and NPC conventions |
+| 4-5 | Quick-start route |
+| 5 | Main menu entries |
+| 5-7 | Options values |
+| 7 | Loading and saving flow |
+| 8-10 | Game interface, camera, movement, cursors |
+| 10-11 | Object selection, actions, combos |
+| 11-12 | Keyboard shortcuts |
+| 13-15 | Inventory and equipment |
+| 15-17 | Character, statistics, journal |
+| 18-20 | Combat, targeting, combos |
+| 20-22 | Magic, Seculorum, mana |
+| 23-24 | Trade, identify, repair, other business |
+| 24-26 | Weapons, armor, damage types |
+| 26-27 | Partial spell-book roster |
+| 27-29 | World of Rathenna names and places |
+| 30-32 | Credits |
+
+## Reference values for parity checks
+
+| Fact | Value | Printed page |
+|---|---|---:|
+| Main-menu entries | 5 (New Game, Load Game, Options, Credits, Quit) in that order | 5 |
+| Options controls | 8 (Blood, Effects, Tooltips, Text Display, Always Run, Music, Sfx, Speech) | 5-7 |
+| Blood values | Gore, Normal, Off | 6 |
+| Effects values | High, Normal, Low | 6 |
+| Tooltips values | On, Off | 6 |
+| Text Display values | Fast, Medium, Slow, Click; ignored when speech volume is above zero | 6 |
+| Always Run values | On, Off | 6 |
+| Action sidebar categories | 6 (Potions/Scrolls, Magic Books, Ranged Weapons, Melee Weapons, Food, Miscellaneous) | 10 |
+| Actions per object | Maximum 5; one current action highlighted blue | 10 |
+| Combo slots | Maximum 15 actions; optional loop start at any action | 20 |
+| Inventory grid | 5 by 5 = 25 slots visible in the printed screenshot; prose gives no count | 13 |
+| Bottom inventory boxes | 3 (drop, send to Hex after first Hex visit, move to backpack/sack) | 13 |
+| Bag nesting depth | 4 levels | 14 |
+| Bag history slots | 4 | 14 |
+| Ring slots | 2 | 14 |
+| Armor regions | Head, body, arms, legs; cloak covers all areas | 24 |
+| Character statistics | 5 (Combat, Strength, Speed, Magic, Health) | 15-16 |
+| Maximum level | 41 | 16 |
+| Cursor states | 7 (normal, cutscene, interact, pickup, talk, fight, target with animated/still states) | 9-10 |
+| Physical damage types | 3 (slashing, crushing, piercing) | 24 |
+| Magic elements | 5 (Fire, Earth, Air, Water, Spirit) | 21-22 |
+| Named spell books in manual | 4; manual states the spell list is partial | 26-27 |
+| Named spells in manual | 11 across the 4 books | 26-27 |
+| Weapon families | 7 (knives, swords, axes, clubs/maces/warhammers, spears/staves, bows, crossbows) | 25-26 |
+| Major realms | 3 (Horath, Talendrah, Thardolin) | 28-29 |
+| Panel shortcuts | 8 keys listed for 9 functions because Space serves skip and panel-back in different contexts | 12 |
+| Keyboard shortcut groups | 5 groups; table pairs keys with actions as rendered on printed pages 11-12 | 11-12 |
+
+## Keyboard shortcut table decoded from the rendered pages
+
+The PDF text layer drops table column order, so the shortcut table was read from the rendered page images. The decoded data is in `keyboard_shortcuts` in the JSON file.
+
+- General keys: Shift run, CapsLock always-run, Z zoom, Space skip one spoken piece in a cutscene, `.` skip the whole cutscene.
+- Action keys: Insert potions/scrolls, Home spells, PageUp ranged, Delete melee, End food, PageDown miscellaneous, `=` cycle forward, `-` cycle backward, Q/W/E/R/T action slots, 1-0 combo buttons.
+- Camera keys: Number Pad 4/6 spin, 8 front, 2 behind, F2/F3 gamma.
+- Target keys: Up/Down/Left/Right as shown in the printed table; the combat chapter prose swaps Up and Down (see manual defects below).
+- Panel keys: I inventory, C character, M combo, J journal, F5 save screen, F6 load screen, Esc options screen, Space back to game while in a panel.
+
+## Quick-start route for manual parity checks
+
+Printed pages 4-5 define a concrete first playable route. It is also the best manual-only acceptance script for the existing playable preview.
+
+1. Start New Game, watch the intro, and stand at the end of the road.
+2. Open the character panel and distribute advancement points across the five statistics.
+3. Search the ferryman house barrels and boxes; ignore the stone and take the fish.
+4. Open the combo panel; rename `Combo1` to `Brigand Basher`.
+5. Put two knife `cut` actions in the combo and loop it to the first slot.
+6. Select food (apple default, fish via arrows) and return to play.
+7. Target the first brigand with a click or the target key, then start the combo.
+8. Eat food when hurt, then restart the combo.
+9. After the brigand dies, take `Allis Ham's Key` from Miscellaneous actions and unlock the Ferryman door.
+10. Talk to the Ferryman for the reward and continue toward Madrigal.
+
+This route exercises the main menu, intro, character panel, inventory search and pickup, combo panel, food use, targeting, combat, key/door use, and dialogue. It does not exercise every screen.
+
+## Manual defects and ambiguities
+
+| ID | Printed pages | Issue | Parity handling |
+|---|---|---:|---|
+| `target_arrow_conflict` | 12 vs 18 | Table: Up cancels target, Down selects nearest. Prose: Up selects nearest, Down cancels. | Capture the original executable input behavior before coding either mapping. |
+| `run_click_wording` | 6 vs 9 | Options text says shift-click; movement text says right shift-click. | Capture whether Shift-click, right-click, or both trigger run. |
+| `foreign_keyboard_localization` | 11 | Editorial note says non-English keyboards invalidate the shortcut table. | Do not treat shortcuts as portable across layouts. |
+| `spell_list_partial` | 26 | Manual states its spell list is partial. | 4 books and 11 spells are a lower bound only. |
+| `inventory_count_visual_only` | 13 | Prose gives no slot count; screenshot shows a 5x5 grid. | Use 25 as screenshot evidence, not prose. |
+
+## Current-tree audit against manual facts
+
+Status values: `match` means the tree aligns with the manual fact; `partial` means some pieces exist; `gap` means the manual behavior is absent or differs; `unverified` needs original-game evidence.
+
+| Area | Manual fact | Current evidence | Status |
+|---|---|---|---|
+| Main menu | Five entries in fixed order | `src/text/render.rs` and `src/text/mod.rs` menu state and draw path | match |
+| Options controls | Eight controls with listed values | `src/app/screens.rs` Options is a read-only config summary (`docs/notes/ui-screens.md`); only audio volumes have typed config fields (`src/config/mod.rs`) | gap |
+| Panel keys | I, C, M, J, F5 save screen, F6 load screen, Esc options, Space back | `src/app/input.rs` binds I and J, F5 quicksave, F6 direct save, Esc pause/back, Space skip speech; C and M absent; panel Esc/Space meanings differ | gap |
+| Action keys | Insert/Home/PageUp/Delete/End/PageDown, `=`/`-`, Q/W/E/R/T | `src/app/input.rs` has no bindings for these actions; E is Interact and F is Attack/Inventory filter | gap |
+| General keys | Shift run, CapsLock always-run, Z zoom, `.` skip cutscene | `src/app/input.rs` has none of these default actions | gap |
+| Camera keys | Numpad 4/6/8/2 orbit/front/back, F2/F3 gamma | `src/app/input.rs` binds no numpad camera or gamma actions; RMB drag exists in `src/app/window.rs` | gap |
+| Combat target keys | Arrows target or cancel; manual contradicts itself | Arrows are movement/menu actions in `src/app/input.rs`; target cycling not wired to manual keys | gap |
+| Combo hotkeys 1-0 | Digits activate combo buttons | Digits bind to dialogue `ChoiceRow` only when `qol.number_choices` is on; no combo runtime found outside HUD labels and script macro storage | gap |
+| Load flow | Row click opens Yes/No confirmation | `docs/notes/ui-screens.md`: valid slot activation loads directly; no prompt | gap |
+| Save flow | Slot click, type name, Return, then Yes/No confirmation | `docs/notes/ui-screens.md`: auto-name `<area> slot <N>` and overwrite prompt for occupied slots; no name entry | partial |
+| Cursors | Seven states with animated/still target cursor | Renderer draws one cursor sprite from `data/tpage82.bin` (`src/render3d/hud.rs`); state selection is not modeled in the window path | gap |
+| HUD elements | Compass, health bars, mana bar, sidebar, three buttons | `src/render3d/hud.rs` and `src/text/ui.rs` draw the HUD and sidebar; pixel parity remains open (`docs/BUGS.md`) | partial |
+| Action sidebar categories | Six item categories | `src/inventory/obj.rs` `ItemCategory` has three buckets (General, Weapon, Armor); `ItemClass` has six raw classes; sidebar category UI not modeled | partial |
+| Actions per object | Max 5; blue current action | `src/inventory/actions.rs` models action records; HUD rows exist; blue-highlight action list and selection are not verified against original | unverified |
+| Combos | Up to 15 actions, custom name, loop at any action | Script macro storage exists (`src/session/script_state.rs` `MacroStore`, `AddMacroEntry`/`AddMacroEntryLoop`); no combo editor or combat combo execution found | gap |
+| Inventory grid | 25 slots | `DEFAULT_INVENTORY_CAPACITY = 25` in `src/entity/character.rs`; matches screenshot | match |
+| Inventory actions | Drag/drop, three boxes, bags, equip, examine, tooltip | `docs/notes/ui-screens.md`: view-only; no drag/drop, equip, use, drop, container browsing, or shop UI wired | gap |
+| Character stats | Five named stats | `stats: [u16; 10]` raw block in `src/entity/character.rs`; no full named mapping for the five manual statistics found | partial |
+| Max level 41 | Highest attainable level is 41 | `EP_LEVEL_THRESHOLDS` has 41 entries for levels 0..=40; `award_ep` has no 41 cap and keeps leveling above 40 (`src/entity/character.rs`); tests assert thresholds up to 42 (`tests/session_fidelity.rs`) | partial |
+| Advancement points | Start and level-up awards; spent points lock on leaving panel | `EP_LEVEL_UP_POINTS = 6` and EP progression exist in `src/entity/character.rs`; start award, panel lock, and spend flow are not evident | partial |
+| Journal | Quest list, completed strike-through, detail updates, bookmark back | `docs/notes/ui-screens.md`: read-only typed quest log entries, title list and body; no strike-through, bookmark flow, or update styling | partial |
+| Combat damage types | Slashing, crushing, piercing | `src/combat/types.rs` has four defense modes plus elemental resistances; `docs/notes/combat-implementation.md` ports action mapping; manual labels are not a code enum | unverified |
+| Armor protection | Region coverage, material ratings, wear on protected hits | `src/inventory/equipment.rs` tracks armor slots and summed armor rating; per-type material tables and wear rules not verified here | unverified |
+| Targeting model | Click or target keys; combos require target | Session auto-target and script combat live in `src/session/ai_combat.rs`; manual key controls are missing (above) | partial |
+| Magic elements | Five elements with zero-sum Seculorum | `src/combat/types.rs` `Element` has Normal plus five elements and resistance offsets; Seculorum balance state not found | partial |
+| Spell books and spells | 4 named books, 11 named spells, partial list | Item definitions are original data outside the repo; no hard-coded spell roster found in `src` | unverified |
+| Trade/identify/repair | Conversation entries, panel layout, restrictions | `src/inventory/shop.rs` and `src/inventory/trade.rs` model shop and trade math (`docs/notes/inventory-implementation.md`); panel UI not modeled | partial |
+| Weapon families | Seven families from knives to crossbows | `src/inventory/obj.rs` has item classes and ammo kinds (Bow, Crossbow, Arrow, Bolt and others); family roster lives in original data | unverified |
+| World names | Rathenna, three realms, places and figures | Names appear in original scripts and flags (for example `docs/SCRIPT_LANG.md`, `tests/session_closure_real_data.rs`); manual gives no map geometry | unverified |
+
+## Limits of the manual for frame parity
+
+The manual has no pixel measurements, font data, panel art, color values, camera angles, or timing data. It cannot replace original screen captures for the 2% frame gate. Use it to:
+
+1. check screen inventory, labels, ordering, option rosters, and keyboard/mouse behavior;
+2. add deterministic replay assertions for menu entries, option values, panel flows, combos, and shortcuts;
+3. define manual playthrough checks that complement the pixel checkpoints in `parity/checkpoints.toml`;
+4. verify that clean-room UI screens expose the same functions in the same order before pixel work starts.
+
+## Recommended checkpoint usage
+
+| Checkpoint | Manual facts that apply |
+|---|---|
+| `main-menu` | Five entries and order; nested Load/Options/Credits entry points |
+| `options-menu` | Eight controls and their value names |
+| `inventory-open` | 5x5 grid, three bottom boxes, bags, equipment regions, ring/held slots, gold and defense fields, tooltip and examine behavior |
+| `journal-open` | Quest list, completed strike-through, detail body, bookmark return |
+| `hud-static` | Compass, health/mana bars, sidebar categories, action slots, cursor states |
+| `dialogue-ferryman` | Ferryman scene and arrival route from the opening story and quick start |
+| `combat-basic` | Targeting rules, three damage types, armor regions, combo limits, weapon families |
+| `save-roundtrip` | Load and save confirmation prompts and naming flow |
+| `tpalace-preview` | Talendrah as a southern ruined realm; no visual geometry given |
+
+## Next evidence needed
+
+1. Windowed original captures for Options, Inventory, Character, Combo, Journal, and Save/Load screens.
+2. Original input tests for the target-arrow conflict and run-click wording.
+3. Confirm whether right-click run, Numpad camera, gamma keys, and Q/W/E/R/T action keys exist in the shipped executable.
+4. Confirm the level cap behavior at 41 in the original `AwardEP` path.
+5. Confirm whether the Hex, bag nesting, and container UI behavior is reachable in the shipped saves.

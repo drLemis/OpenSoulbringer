@@ -112,7 +112,7 @@ Original game files, extracted assets, reference screenshots, and save files sta
 - `docs/RENDERER_API.md` - authoritative renderer DLL export and engine-operation reference.
 - `docs/BUGS.md` - parity, fidelity, and robustness bug log.
 - `docs/notes/` - implementation and research notes; start with `stage-6-plan.md`, `game-loop-implementation.md`, `launcher-implementation.md`, `render3d-wave3.md`, `render-parity.md`, and `parity-report.md`.
-- `docs/reference/` - Phase 0 reference summaries.
+- `docs/reference/` - Phase 0 reference summaries and `manual-parity.md` / `manual-parity-data.json` (clean-room facts extracted from the printed manual, see `DATA_POLICY.md`).
 - `docs/setup/` - environment, installation, and launch notes.
 - `tools/README.md` - frame-diff, parity runner, and reference-scene tools.
 - `ghidra/README.md` - Ghidra notes and analysis scripts for the original binaries.

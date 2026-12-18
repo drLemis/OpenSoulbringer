@@ -1,0 +1,610 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "source": "Soulbringer printed manual (Interplay Entertainment / Infogrames, 2000)",
+    "local_pdf": "manual.pdf in the user's game installation (not committed)",
+    "pdf_pages": 33,
+    "printed_pages": 32,
+    "pdf_page_mapping": "printed page N is PDF page N+1; PDF page 1 is the cover",
+    "pdf_creation_date": "2000-05-30",
+    "pdf_mod_date": "2007-04-21",
+    "text_layer": true,
+    "embedded_images": "screenshots, cursor icons, and artwork; inspected locally only and not copied into this repository",
+    "clean_room_note": "This file stores isolated facts, proper names, numeric limits, and page references. It does not contain manual sentences, paragraph text, or images. Every summary was rewritten in original words for parity checks.",
+    "extraction_date": "2026-12-18"
+  },
+  "sections": [
+    {"name": "front_story", "printed_pages": [1]},
+    {"name": "table_of_contents", "printed_pages": [2]},
+    {"name": "conventions", "printed_pages": [3]},
+    {"name": "quick_start", "printed_pages": [4, 5]},
+    {"name": "main_menu", "printed_pages": [5]},
+    {"name": "options", "printed_pages": [5, 6, 7]},
+    {"name": "loading_and_saving", "printed_pages": [7]},
+    {"name": "gameplay_interface_camera_movement", "printed_pages": [8, 9, 10]},
+    {"name": "object_selection_actions_combos", "printed_pages": [10, 11]},
+    {"name": "keyboard_shortcuts", "printed_pages": [11, 12]},
+    {"name": "inventory", "printed_pages": [13, 14, 15]},
+    {"name": "character", "printed_pages": [15, 16, 17]},
+    {"name": "combat", "printed_pages": [18, 19, 20]},
+    {"name": "magic", "printed_pages": [20, 21, 22]},
+    {"name": "trading_repairing_other_business", "printed_pages": [23, 24]},
+    {"name": "weapons", "printed_pages": [24, 25, 26]},
+    {"name": "spells", "printed_pages": [26, 27]},
+    {"name": "world_of_rathenna", "printed_pages": [27, 28, 29]},
+    {"name": "credits", "printed_pages": [30, 31, 32]}
+  ],
+  "conventions": {
+    "page": 3,
+    "lmb": "single click of the primary mouse button",
+    "rmb": "single click of the secondary mouse button",
+    "middle_mouse": "3-button middle button is unused",
+    "npc": "non-player or AI character"
+  },
+  "main_menu": {
+    "page": 5,
+    "items_in_order": [
+      {"id": "new_game", "action": "start a new game using selected parameters"},
+      {"id": "load_game", "action": "open the load-game panel"},
+      {"id": "options", "action": "open the options panel"},
+      {"id": "credits", "action": "show game credits"},
+      {"id": "quit", "action": "exit to Windows"}
+    ],
+    "screenshot_note": "printed page 5 shows the five stacked main-menu entries over a circular ornament background"
+  },
+  "options": {
+    "pages": [5, 6, 7],
+    "controls": [
+      {
+        "id": "blood",
+        "pages": [6],
+        "kind": "enum",
+        "values": [
+          {"id": "gore", "effect": "full blood and limb effects in combat"},
+          {"id": "normal", "effect": "reduced blood and no limb removal"},
+          {"id": "off", "effect": "no blood; hit effects still appear"}
+        ]
+      },
+      {
+        "id": "effects",
+        "pages": [6],
+        "kind": "enum",
+        "values": [
+          {"id": "high", "effect": "highest effect density; recommended for fast machines"},
+          {"id": "normal", "effect": "default effect count"},
+          {"id": "low", "effect": "reduced effect density for slower machines; fewer weather and other effects"}
+        ]
+      },
+      {
+        "id": "tooltips",
+        "pages": [6],
+        "kind": "enum",
+        "values": [
+          {"id": "on", "effect": "tooltips shown across game and user interface"},
+          {"id": "off", "effect": "tooltips limited to in-game objects"}
+        ]
+      },
+      {
+        "id": "text_display",
+        "pages": [6],
+        "kind": "enum",
+        "values": [
+          {"id": "fast", "effect": "text leaves quickly"},
+          {"id": "medium", "effect": "text timing follows speech duration"},
+          {"id": "slow", "effect": "text remains longer"},
+          {"id": "click", "effect": "text remains until a primary mouse click"}
+        ],
+        "condition": "no effect when the speech volume is above zero"
+      },
+      {
+        "id": "always_run",
+        "pages": [6],
+        "kind": "toggle",
+        "values": [
+          {"id": "on", "effect": "run whenever possible"},
+          {"id": "off", "effect": "run only on double-click or shift-click"}
+        ]
+      },
+      {
+        "id": "music",
+        "pages": [7],
+        "kind": "slider",
+        "effect": "music volume"
+      },
+      {
+        "id": "sfx",
+        "pages": [7],
+        "kind": "slider",
+        "effect": "sound-effect volume"
+      },
+      {
+        "id": "speech",
+        "pages": [7],
+        "kind": "slider",
+        "effect": "voice-over volume"
+      }
+    ],
+    "unspecified": ["default values", "slider ranges", "panel coordinates", "art assets"]
+  },
+  "loading_and_saving": {
+    "page": 7,
+    "load": {
+      "entry_points": ["main menu load option", "in-game menu load option"],
+      "flow": [
+        "click Load with LMB to open the load screen",
+        "click a save row to open a Yes/No confirmation prompt",
+        "Yes loads the save; No returns to the save/load screen"
+      ],
+      "confirm_prompt": "load game: Yes/No"
+    },
+    "save": {
+      "entry_points": ["in-game options screen Save button with LMB"],
+      "flow": [
+        "click a save slot with LMB",
+        "type a save name and press Return",
+        "a Yes/No confirmation box appears",
+        "Yes writes the save; No skips writing"
+      ],
+      "confirm_prompt": "Yes/No save confirmation"
+    },
+    "slots": "count not stated in the manual text"
+  },
+  "game_interface": {
+    "pages": [8],
+    "elements": [
+      {"id": "compass", "effect": "normally points north; can stick and is loosened by clicking a few times; a better compass can be found later; space exists on the right side of the screen for a second similar indicator"},
+      {"id": "health_bars", "effect": "own and enemy health shown as a fraction of total hit points; shows injury only, not toughness"},
+      {"id": "mana_bar", "effect": "own mana"},
+      {"id": "action_sidebar", "effect": "select items and related actions"},
+      {"id": "inventory_button", "effect": "opens inventory"},
+      {"id": "character_button", "effect": "opens character screen and journal access"},
+      {"id": "options_button", "effect": "opens options screen, load/save, or quit"}
+    ],
+    "screenshot_note": "printed page 8 screenshot shows a 640x480-like 4:3 gameplay frame with top-left compass cluster, right vertical action sidebar, and bottom HUD bar"
+  },
+  "camera_and_movement": {
+    "pages": [8, 9, 10],
+    "camera": [
+      {"keys": ["mouse"], "action": "hold RMB and move mouse horizontally to orbit camera around the player"},
+      {"keys": ["NumberPad4"], "action": "spin camera left"},
+      {"keys": ["NumberPad6"], "action": "spin camera right"},
+      {"keys": ["NumberPad8"], "action": "place camera in front of character"},
+      {"keys": ["NumberPad2"], "action": "place camera behind character"},
+      {"keys": ["Z"], "action": "zoom camera on player; camera returns to normal distance while moved"},
+      {"keys": ["F2", "F3"], "action": "adjust gamma correction"}
+    ],
+    "movement": [
+      {"input": "LMB ground click", "action": "walk to the clicked point"},
+      {"input": "hold LMB", "action": "keep moving toward the mouse cursor"},
+      {"input": "double-click ground or shift-click ground", "action": "run to the point; page 9 wording also includes the word right before shift-click"},
+      {"input": "CapsLock or options Always Run", "action": "toggle auto-run"}
+    ]
+  },
+  "cursors": {
+    "pages": [9, 10],
+    "types": [
+      {"id": "normal", "trigger": "default", "click": "LMB moves to location"},
+      {"id": "cutscene", "trigger": "during a cutscene", "click": "world interaction disabled"},
+      {"id": "interact_object", "trigger": "hover over usable object", "examples": ["doors", "boxes", "signs"], "click": "LMB interacts"},
+      {"id": "pickup_item", "trigger": "hover over pickable item", "click": "LMB picks up"},
+      {"id": "talk", "trigger": "hover over talkable character", "click": "LMB starts dialogue"},
+      {"id": "fight", "trigger": "hover over attackable character", "click": "LMB initiates combat"},
+      {"id": "target_action", "trigger": "action needs a target such as bow, spell, or key/door", "states": {"animated": "valid target", "still": "invalid target"}, "click": "LMB executes on valid target; RMB over action sidebar cancels action"}
+    ]
+  },
+  "action_sidebar": {
+    "pages": [10, 11],
+    "object_categories": [
+      {"id": "potions_scrolls", "description": "consumable magic items"},
+      {"id": "magic_books", "description": "pick a spell book, then a spell"},
+      {"id": "ranged_weapons", "description": "bows, crossbows, other ranged weapons"},
+      {"id": "melee_weapons", "description": "melee weapons"},
+      {"id": "food", "description": "food items"},
+      {"id": "miscellaneous", "description": "keys and similar action-bearing items outside the other categories"}
+    ],
+    "current_object": "selected object may differ from the item currently in the character hand; a new selection is drawn when an action is performed",
+    "select_arrows": "cycle objects within the selected category",
+    "max_actions_per_object": 5,
+    "current_action": "one action is highlighted in blue and is the default action in combat",
+    "combos": {
+      "use": "click combo name like an action; only usable in combat"
+    },
+    "screenshot_note": "printed page 10 sidebar shows a current-object panel, category buttons, an action list, and combo rows"
+  },
+  "keyboard_shortcuts": {
+    "pages": [11, 12],
+    "editorial_note": "page 11 states foreign keyboard layouts invalidate the shortcut table and that localization is needed",
+    "general_game_keys": [
+      {"action": "run", "keys": ["SHIFT"]},
+      {"action": "toggle always-run", "keys": ["CAPSLOCK"]},
+      {"action": "zoom camera on player", "keys": ["Z"]},
+      {"action": "skip one spoken dialogue piece in a cutscene", "keys": ["SPACE"]},
+      {"action": "skip entire cutscene", "keys": ["."]}
+    ],
+    "action_keys": [
+      {"action": "select potions and scrolls", "keys": ["INSERT"]},
+      {"action": "select spells", "keys": ["HOME"]},
+      {"action": "select ranged weapons", "keys": ["PAGEUP"]},
+      {"action": "select melee weapons", "keys": ["DELETE"]},
+      {"action": "select food", "keys": ["END"]},
+      {"action": "select miscellaneous items", "keys": ["PAGEDOWN"]},
+      {"action": "cycle items forward", "keys": ["="]},
+      {"action": "cycle items backward", "keys": ["-"]},
+      {"action": "activate action slot", "keys": ["Q", "W", "E", "R", "T"], "mapping": "Q is top action, T is bottom action"},
+      {"action": "activate combo button", "keys": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], "mapping": "digit matches combo button order"}
+    ],
+    "camera_keys": [
+      {"action": "spin camera left", "keys": ["NUMBER PAD 4"]},
+      {"action": "spin camera right", "keys": ["NUMBER PAD 6"]},
+      {"action": "camera front of character", "keys": ["NUMBER PAD 8"]},
+      {"action": "camera behind character", "keys": ["NUMBER PAD 2"]},
+      {"action": "adjust gamma correction", "keys": ["F2", "F3"]}
+    ],
+    "combat_target_keys_table": [
+      {"action": "cancel current target", "keys": ["UP ARROW"]},
+      {"action": "target closest enemy", "keys": ["DOWN ARROW"]},
+      {"action": "target enemy left of current target", "keys": ["LEFT ARROW"]},
+      {"action": "target enemy right of current target", "keys": ["RIGHT ARROW"]}
+    ],
+    "panel_shortcuts": [
+      {"action": "inventory screen", "keys": ["I"]},
+      {"action": "character screen", "keys": ["C"]},
+      {"action": "combo screen", "keys": ["M"]},
+      {"action": "journal screen", "keys": ["J"]},
+      {"action": "save game screen", "keys": ["F5"]},
+      {"action": "load game screen", "keys": ["F6"]},
+      {"action": "options screen", "keys": ["ESC"]},
+      {"action": "back to game", "keys": ["SPACE"], "condition": "only while in a panel"}
+    ]
+  },
+  "quick_start_route": {
+    "pages": [4, 5],
+    "steps": [
+      {"step": 1, "action": "start New Game; watch intro cutscene; arrive standing at the end of the road"},
+      {"step": 2, "action": "open character panel with face button; spend advancement points evenly across the five statistics; return with middle-bottom button"},
+      {"step": 3, "action": "go to the ferryman house; click barrels and boxes to search; ignore the stone and take the fish"},
+      {"step": 4, "action": "use RMB camera rotation to inspect objects"},
+      {"step": 5, "action": "open combo panel; rename Combo1 to Brigand Basher and confirm with Enter"},
+      {"step": 6, "action": "click sword icon at top-right; drag knife cut action into combo slot 1 and slot 2; click loop button beside slot 1 to loop to start"},
+      {"step": 7, "action": "return to game with jewel button at bottom middle; select apple as food; use food arrows to choose fish instead when more healing is needed"},
+      {"step": 8, "action": "walk up road to first brigand; click the brigand or press Down Arrow to target; activate Brigand Basher or press 1 to attack"},
+      {"step": 9, "action": "eat food with eat button or Q when injured; re-click Brigand Basher to keep attacking after eating"},
+      {"step": 10, "action": "after brigand dies, return to ferryman house; click top-right question-mark button for miscellaneous items; select Allis Ham's Key"},
+      {"step": 11, "action": "click unlock action for the key or press Q; use key on Ferryman door; rotate view if needed and click through open doorway"},
+      {"step": 12, "action": "click Ferryman to talk; receive reward; leave and follow road to Madrigal"}
+    ],
+    "named_entities": ["Combo1", "Brigand Basher", "Allis Ham's Key", "Ferryman"]
+  },
+  "inventory": {
+    "pages": [13, 14, 15],
+    "grid": {
+      "visible_in_screenshot": {"rows": 5, "columns": 5, "total": 25},
+      "text_states_slot_count": false
+    },
+    "hover_tooltip": "shows item name at the mouse",
+    "move_item": "LMB click then drag to destination",
+    "bottom_boxes": {
+      "count": 3,
+      "page": 13,
+      "actions": [
+        {"position": "first", "effect": "item drops to ground on return to game"},
+        {"position": "second", "effect": "item sent to the Hex for later recovery; unavailable until first Hex visit"},
+        {"position": "third", "effect": "item placed in first free backpack slot; falls back to a sack if carried, else drops to ground on return to game"}
+      ]
+    },
+    "backpack_icon_click": "return view to the main backpack level",
+    "stackable_items": {
+      "count_display": "number shown below the item icon",
+      "take_one": "hold CTRL while clicking and dragging a stack"
+    },
+    "encumbrance": {
+      "display": "two numbers below inventory spaces: carried weight and total carry capacity",
+      "overweight": "pickup of an over-capacity item drops it on the ground"
+    },
+    "bags": {
+      "max_nesting_levels": 4,
+      "bag_history_slots": 4,
+      "behavior": "one bag shown per slot; click a bag to view contents; dropping an item on a bag inserts it; click history slot to revisit a bag; drag an item onto a bag slot to place it inside"
+    },
+    "equipment": {
+      "armor_equip": "drag armor from inventory onto the character silhouette on the left",
+      "armor_limit": "one piece per armor type; equipping a replacement returns the old piece to inventory",
+      "ring_slots": 2,
+      "ring_placement": "circles on each side of the silhouette",
+      "held_weapon_slot": "circle below the silhouette; held item stays in inventory and gets a blue highlight behind it",
+      "armor_regions": ["head (caps/helmets)", "body (coats/vests)", "arms (sleeves/gloves)", "legs (britches/boots)"],
+      "cloak": "worn cloak protects all body areas"
+    },
+    "summary_fields": [
+      {"id": "defense_icon", "effect": "shows current defense value"},
+      {"id": "gold", "effect": "kept outside inventory as a money total shown above character silhouette"}
+    ],
+    "examine": "RMB on an item opens the item information screen with its description"
+  },
+  "character": {
+    "pages": [15, 16, 17],
+    "statistics": [
+      {"id": "combat", "effects": ["improves weapon move learning", "improves dodging and parrying"]},
+      {"id": "strength", "effects": ["increases damage dealt", "increases carry capacity"]},
+      {"id": "speed", "effects": ["increases combat movement speed", "raises defense"]},
+      {"id": "magic", "effects": ["determines mana point total"]},
+      {"id": "health", "effects": ["determines health and survival"]}
+    ],
+    "displayed_values": [
+      {"id": "hit_points", "effect": "current damage state; restored by eating, red health potions, cure spells, or plot refills to full"},
+      {"id": "mana_points", "effect": "available magical energy"},
+      {"id": "defense", "effect": "defense score"},
+      {"id": "gold", "effect": "money total"},
+      {"id": "level", "effect": "power indicator; maximum attainable level is 41"},
+      {"id": "experience", "effect": "current and next-level requirement shown at bottom of character screen"},
+      {"id": "seculorum", "effect": "magical balance inside the body; sensing it requires training and magic ability"}
+    ],
+    "advancement_points": {
+      "gain": "awarded at game start and on each level-up",
+      "spend": "click + and - icons beside statistics",
+      "lock": "spent points become fixed once the character screen is left",
+      "carry_forward": "unspent points carry to later",
+      "experience_sources": ["completing quests", "defeating opponents"]
+    },
+    "journal": {
+      "access": "click Journal button in character information screen",
+      "list": "outstanding quests; added when an NPC gives a task; completed quests crossed out",
+      "detail": "click a quest to see its detailed description; description may change as more information is learned",
+      "back": "click bookmark at top-left to return to quest list"
+    }
+  },
+  "combat": {
+    "pages": [18, 19, 20],
+    "targeting": {
+      "select_specific": "click target with LMB while sword cursor is shown",
+      "closest_target": "press UP ARROW",
+      "cycle_targets": ["LEFT ARROW", "RIGHT ARROW"],
+      "cancel_target": "press DOWN ARROW",
+      "notes": ["combat moves require a target to connect properly", "combos require a target", "actions can be performed without a target but positioning is difficult"]
+    },
+    "defense": {
+      "armor": "heavier armor absorbs damage when strength is sufficient",
+      "speed": "speed improves leaning away from blows and slightly reduces damage",
+      "dodge_parry": "chance rises with speed and combat statistics; impossible while attacking"
+    },
+    "actions": {
+      "targeted_actions": "actions that normally ask for a target auto-target self or current opponent when a combat target is selected, including spells such as Firebolt",
+      "target_required_for_combos": true
+    },
+    "combos": {
+      "pages": [19, 20],
+      "construction_entry": "press Combo button or RMB the combo to edit",
+      "custom_actions": "any performable actions in any order, including mixed weapons, spells, and item actions",
+      "naming": "click current name, type a new name, confirm with Enter",
+      "selection": "round buttons along the top of the screen choose among combos",
+      "not_in_combat": "combo button only functions in combat",
+      "max_actions": 15,
+      "action_markers": [
+        {"id": "targeted", "effect": "action always requires manual targeting; combo waits for target selection"},
+        {"id": "damage_type", "effect": "cut, crush, or pierce marker when the action deals that damage"},
+        {"id": "element", "effect": "element markers for spells and some other actions"}
+      ],
+      "mixed_combos": "actions can come from any carried object; character switches held items as needed",
+      "looping": "loop button to the right of an action; gold line runs from combo bottom to chosen action; looping can start at a lower action so earlier actions run once before the loop repeats",
+      "stop_conditions": ["combo finishes", "target dies", "player moves", "another action or combo starts"]
+    }
+  },
+  "magic": {
+    "pages": [20, 21, 22],
+    "learning": "character begins with no spells and no magic knowledge; learning requires finding a teacher and required items",
+    "spell_books": {
+      "view": "click book on lectern to list contained spells; click spell name for detail; click book-tab at top-left to return to contents",
+      "sidebar": "each spell book is a sidebar item; its spells appear as actions for that book",
+      "unavailable": "spell action greyed out when mana is insufficient"
+    },
+    "seculorum": {
+      "elements": ["Fire", "Earth", "Air", "Water", "Spirit"],
+      "state": "five elements start balanced; channeling one element strengthens it and weakens another because total does not grow",
+      "resistance": "elemental resistance is determined by seculorum balance",
+      "visibility": "visual representation not accessible without a Hex",
+      "affects_all_living_beings": true
+    },
+    "element_themes": [
+      {"id": "fire", "role": "offensive damage; best at range; risky in close combat"},
+      {"id": "earth", "role": "defensive resilience"},
+      {"id": "air", "role": "close-combat enhancement and utility for exploration"},
+      {"id": "water", "role": "healing and recovery"},
+      {"id": "spirit", "role": "soul effects, speaking with the dead, strong against demons and undead"}
+    ],
+    "mana": {
+      "spend": "each spell drains mana; cannot cast when mana is too low",
+      "restore": ["potions or herbs with high magical properties", "places of magical significance if character knows how to tap them"]
+    }
+  },
+  "spell_books_roster": {
+    "pages": [26, 27],
+    "exhaustive": false,
+    "note": "The manual presents a partial list of learnable spells.",
+    "books": [
+      {
+        "name": "Book of Dreams",
+        "author": "Harbinger",
+        "spells": [
+          {"name": "Firebolt", "element": "Fire"},
+          {"name": "Minor Shielding", "element": "Earth"},
+          {"name": "Death's Recollection", "element": "Spirit"},
+          {"name": "Flare", "element": "Air"},
+          {"name": "Minor Heal", "element": "Water"}
+        ],
+        "count": 5
+      },
+      {
+        "name": "Book of Knives",
+        "author": "Harbinger",
+        "spells": [
+          {"name": "Poison Blade", "element": null},
+          {"name": "Spirit Knives", "element": "Spirit"}
+        ],
+        "count": 2
+      },
+      {
+        "name": "Book of Trinkets",
+        "author": "Harbinger",
+        "spells": [
+          {"name": "Firefly", "element": null},
+          {"name": "Soul Seeker", "element": "Spirit"}
+        ],
+        "count": 2
+      },
+      {
+        "name": "Book of Fears",
+        "author": "Harbinger",
+        "spells": [
+          {"name": "Fear Bolt", "element": "Spirit"},
+          {"name": "Fools Gold", "element": null}
+        ],
+        "count": 2
+      }
+    ],
+    "totals": {"books": 4, "spells": 11}
+  },
+  "trading_repairing_business": {
+    "pages": [23, 24],
+    "panel_layout": "item list right of screen, trader portrait left, current gold and business options below the portrait",
+    "buying_and_selling": {
+      "entry": "conversation options Trade or Buy and Sell",
+      "buy_view": "items the trader is willing to sell",
+      "sell_view": "all owned items shown; only items the trader wants can be sold"
+    },
+    "identifying": {
+      "entry": "conversation option Identify",
+      "screen": "shows unidentified items the identifier recognizes; empty when none apply",
+      "restriction": "identifiers do not teach their trade; another find of the same type may need separate identification"
+    },
+    "repairing": {
+      "entry": "conversation option Repair at a blacksmith",
+      "screen": "only damaged carried items shown",
+      "restriction": "cannot repair currently worn armor; remove it first"
+    },
+    "other_business": "similar panel with layout adjusted for the transaction"
+  },
+  "weapons": {
+    "pages": [24, 25, 26],
+    "damage_types": [
+      {"id": "slashing", "source": "sharp bladed weapons"},
+      {"id": "crushing", "source": "heavy blunt weapons"},
+      {"id": "piercing", "source": "pointed weapons and arrows"}
+    ],
+    "damage_notes": [
+      "an action can deal a different type than another action with the same weapon",
+      "piercing damage is the most effective type against armor",
+      "armor protects the body region it covers",
+      "armor material sets protection rating per damage type: light leather resists slashing but is weak against crushing and nearly useless against piercing; ring mail or hardened studded leather improves crushing and some piercing; plate mail gives best overall protection; exotic armor types exist",
+      "attacks high or low influence struck body region; low attacks favor legs and high attacks favor arms or head; slopes shift where blows land",
+      "weapons wear faster when striking armor with strong protection against their damage type",
+      "some weapons carry elemental damage; some creatures are nearly immune to specific elements"
+    ],
+    "weapon_families": [
+      {"id": "knives", "note": "small and light; low effectiveness"},
+      {"id": "swords", "note": "range from shortswords to greatswords"},
+      {"id": "axes", "note": "includes great two-handed battleaxes"},
+      {"id": "clubs_maces_warhammers", "note": "crushing weapons from wooden clubs to warhammers"},
+      {"id": "spears_staves", "note": "common, versatile, require two hands"},
+      {"id": "bows", "note": "ranged; slower firing; easy ammunition"},
+      {"id": "crossbows", "note": "more damage; can carry a loaded bolt; slow reload"}
+    ]
+  },
+  "world": {
+    "pages": [27, 28, 29],
+    "setting": "Rathenna",
+    "historical_figures": [
+      {"name": "Dark Warlock", "role": "ancient necromancer ruler"},
+      {"name": "Berek the Silvermane", "role": "defeated the Dark Warlock and founded an empire"},
+      {"name": "Skorn", "role": "demon that possessed Silvermane and ruled the empire"},
+      {"name": "Demon Revenants", "role": "allies of Skorn"},
+      {"name": "Harbinger", "role": "warlock hero who banished Skorn into the Well of Souls; credited author of spell books"},
+      {"name": "Horath", "role": "Harbinger mentor"},
+      {"name": "Talendrah", "role": "Harbinger collaborator and namesake of a southern realm"},
+      {"name": "Tamaran", "role": "last warlock; vanished after the Day of Despair"}
+    ],
+    "eras": [
+      {"id": "ancient", "note": "Dark Warlock rule, Silvermane empire, Skorn possession, Harbinger victory, rise of three realms"},
+      {"id": "recent", "note": "Day of Despair destroys two empires; knowledge of Harbinger power fades with Tamaran"}
+    ],
+    "realms": [
+      {
+        "name": "Kingdom of Horath",
+        "location": "west of the Inner Sea",
+        "character": "small farming towns and brigands",
+        "places": [
+          {"name": "Ravenscar", "note": "largest city; overrun by zombies and skeletons since king died"},
+          {"name": "Madrigal", "note": "surviving farming community"},
+          {"name": "Shadowguard", "note": "surviving port town"}
+        ]
+      },
+      {
+        "name": "Principalities of Talendrah",
+        "location": "south",
+        "character": "ruined towns and well-equipped mercenary bandits",
+        "places": [
+          {"name": "Talendrah", "note": "city destroyed in magical cataclysm on Day of Despair"}
+        ]
+      },
+      {
+        "name": "Empire of Thardolin",
+        "location": "east",
+        "character": "cruel Empress; expanding desert from Thardolin City swallows fields and forests"
+      }
+    ],
+    "front_story_facts": [
+      "narrator's father dies in Kalaran and sends the narrator to find uncle Andrus near Madrigal",
+      "narrator reaches a river crossing and boards a ferry whose ferryman knows Madrigal",
+      "winter and dead birds frozen mid-flight establish the unnatural cold",
+      "the manual's quick-start continues from the ferry arrival at the ferryman house"
+    ],
+    "events": [
+      {"name": "Day of Despair", "note": "last king of Horath dies without heir; Talendrah city destroyed by magical cataclysm"},
+      {"name": "Battle of Strife", "note": "Talendrah principalities war; mercenary armies later turn to banditry"}
+    ]
+  },
+  "manual_internal_issues": [
+    {
+      "id": "target_arrow_conflict",
+      "pages": [12, 18],
+      "issue": "Shortcut table maps Up Arrow to cancel target and Down Arrow to nearest target; combat chapter prose maps Up Arrow to closest target and Down Arrow to cancel target.",
+      "parity_impact": "Capture the original game to decide which mapping the executable uses."
+    },
+    {
+      "id": "run_click_wording",
+      "pages": [6, 9],
+      "issue": "Options text says run is triggered by double-click or shift-click; movement text says double-click or right shift-click.",
+      "parity_impact": "Confirm whether right-click or Shift-click (or both) triggers run."
+    },
+    {
+      "id": "foreign_keyboard_localization",
+      "pages": [11],
+      "issue": "Shortcut chapter has an editorial footnote that non-English keyboard layouts invalidate the table and asks for localization.",
+      "parity_impact": "Do not assume shortcut guarantees on non-QWERTY or localized keyboards."
+    },
+    {
+      "id": "spell_list_partial",
+      "pages": [26],
+      "issue": "Spell chapter explicitly says it lists only some learnable spells.",
+      "parity_impact": "The 4 books and 11 spells are a lower bound, not the full roster."
+    },
+    {
+      "id": "inventory_count_visual_only",
+      "pages": [13],
+      "issue": "Inventory prose does not state slot count; the screenshot grid shows 5 rows by 5 columns.",
+      "parity_impact": "Treat 25 as strong screenshot evidence, not prose."
+    }
+  ],
+  "not_specified_by_manual": [
+    "640x480 resolution, pixel coordinates, exact colors, and font pages",
+    "default values and exact ranges for options sliders and toggles",
+    "save slot count",
+    "numeric XP thresholds, stat point counts, and damage or defense formulas",
+    "encumbrance formula, shop price factors, and repair pricing",
+    "complete spell, item, weapon, armor, creature, and quest rosters",
+    "save file layout and file names",
+    "cursor sprite assets and animation frames",
+    "audio track, trigger timing, and cutscene timing",
+    "menu layout beyond listed entries and the printed screenshot",
+    "controller support, key rebinding, quicksave/quickload, and dialogue log"
+  ]
+}
