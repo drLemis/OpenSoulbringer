@@ -847,7 +847,7 @@ impl PresentationState {
         self.fade.restart_from(100, 0, duration_ticks);
     }
 
-    pub fn tick_clocks(&mut self) {
+    pub fn tick_clocks(&mut self) -> Vec<String> {
         self.fade.tick();
         self.camera.tick();
         // Active HUD message durations (10 ticks per script duration unit).
@@ -871,8 +871,8 @@ impl PresentationState {
                 finished_captures.push(key.clone());
             }
         }
-        for key in finished_captures {
-            self.active_captures.remove(&key);
+        for key in &finished_captures {
+            self.active_captures.remove(key);
         }
         // Dove flight completion.
         for dove in self.doves.values_mut() {
@@ -886,5 +886,6 @@ impl PresentationState {
                 }
             }
         }
+        finished_captures
     }
 }

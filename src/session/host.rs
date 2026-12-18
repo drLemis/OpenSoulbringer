@@ -33,6 +33,11 @@ pub(crate) enum ActionOutcome {
     Wait(PendingWait),
 }
 
+/// Default duration in session ticks (100 ms each) for a bare `Capture`
+/// command with no explicit duration argument. This is a deterministic
+/// approximation until the original animation clip table is decoded.
+const DEFAULT_CAPTURE_TICKS: u32 = 10;
+
 /// Entity-context adapter backed by the active world and VM flag snapshot.
 pub(crate) struct SessionEntityContext<'a> {
     pub world: Option<&'a WorldMap>,
@@ -522,6 +527,22 @@ impl GameSession {
         }
         // Unknown atoms in the original VM read as absent CFlags entry -> false.
         Ok(false)
+    }
+
+    /// Complete pending `UUComplete` character controls whose actor is
+    /// missing/dead or whose finite controller and capture timer finished.
+    pub(crate) fn complete_finished_control_actions(&mut self) {
+        let pending = self.dialogue.pending_control_names();
+        for name in pending {
+            let complete = match self.entities.find_character_by_name(&name) {
+                None => true,
+                Some(character) if !character.is_alive() => true,
+                Some(_) => self.character_control_complete(&name),
+            };
+            if complete {
+                self.complete_control_action(&name);
+            }
+        }
     }
 
     pub(crate) fn character_control_complete(&self, name: &str) -> bool {
@@ -1261,10 +1282,13 @@ impl GameSession {
             notifications: notifications.clone(),
             command: command.to_owned(),
         };
-        let duration_ticks = duration_ms.map(|ms| ms.div_ceil(100).max(1)).unwrap_or(1);
+        let duration_ticks = duration_ms
+            .map(|ms| ms.div_ceil(100).max(1))
+            .unwrap_or(DEFAULT_CAPTURE_TICKS);
         self.presentation
             .active_captures
             .insert(character.to_ascii_lowercase(), duration_ticks);
+        let _ = self.dialogue.begin_control_action(character);
         self.presentation
             .captures
             .insert(character.to_ascii_lowercase(), animation.to_owned());

@@ -1197,7 +1197,12 @@ impl GameSession {
         // 0. Audio clock and fade/camera presentation clocks.
         self.audio.advance(TimerAtoms::TICK_MILLIS);
         self.sync_script_index_for_active_map();
-        self.presentation.tick_clocks();
+        let expired_captures = self.presentation.tick_clocks();
+        for key in expired_captures {
+            if let Ok(character) = self.entities.character_by_name_mut(&key) {
+                character.ai.animation = None;
+            }
+        }
         self.advance_animations(SESSION_TICK_MS);
         // 1. Input / dialogue waits / choice state.
         self.dialogue.tick();
@@ -1232,6 +1237,7 @@ impl GameSession {
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();
+        self.complete_finished_control_actions();
         // 6. Script VIG polling and message dispatch.
         if self.config.script.enabled
             && self.config.script.poll_vigs
@@ -1416,6 +1422,7 @@ impl GameSession {
         self.inventory.clear_characters();
         self.pending_job = None;
         self.pending_wait = None;
+        self.dialogue.clear_pending_controls();
         self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
         self.presentation.reset_for_map();
