@@ -1082,6 +1082,29 @@ fn compare_sprite_quads(left: &SpriteQuad, right: &SpriteQuad) -> std::cmp::Orde
         .then_with(|| left.part.cmp(&right.part))
 }
 
+/// Yaw angle of the `.ty7` record that shows a character at `position` facing
+/// `facing` to a camera at `eye`.
+///
+/// `.ty7` record `rotation=0` is the front view (the character faces the
+/// camera). Increasing rotation turns the character's face toward screen
+/// right: `+PI/2` is the screen-right profile, `PI` is the back view, and
+/// `-PI/2` (`3*PI/2`) is the screen-left profile. The camera bearing from the
+/// character to the eye is therefore subtracted from the actor facing yaw.
+/// [`Ty7Part::select_frame`] wraps the nearest-record search modulo `2*PI`.
+pub fn view_selection_rotation(facing: f32, position: [f32; 3], eye: [f32; 3]) -> f32 {
+    if !facing.is_finite()
+        || !position.iter().all(|value| value.is_finite())
+        || !eye.iter().all(|value| value.is_finite())
+    {
+        return 0.0;
+    }
+    let to_eye_yaw = (eye[1] - position[1]).atan2(eye[0] - position[0]);
+    if !to_eye_yaw.is_finite() {
+        return 0.0;
+    }
+    facing - to_eye_yaw
+}
+
 /// Compose world-space part quads for `profile` and a posed `skeleton` at
 /// `world_position` and `facing`.
 ///
@@ -1109,9 +1132,7 @@ pub fn compose_character_quads(
     let rotated_camera = camera.rotated();
     let eye = rotated_camera.eye;
     let projection = Projection::for_output(rotated_camera, output_size.0, output_size.1);
-    let view_yaw = (rotated_camera.target[1] - eye[1]).atan2(rotated_camera.target[0] - eye[0]);
-    let view_yaw = if view_yaw.is_finite() { view_yaw } else { 0.0 };
-    let relative_yaw = facing - view_yaw;
+    let selection_rotation = view_selection_rotation(facing, world_position, eye);
     let rig = profile.rig();
     let mut quads = Vec::new();
     for (part_name, part) in &profile.parts {
@@ -1124,7 +1145,7 @@ pub fn compose_character_quads(
         let Some(view) = compute_part_view(p3, p2, scale, anchor, eye) else {
             continue;
         };
-        let Some((_, record)) = part.select_frame(relative_yaw, view.elevation) else {
+        let Some((_, record)) = part.select_frame(selection_rotation, view.elevation) else {
             continue;
         };
         let corners = part_world_corners(record, &view);
@@ -1319,12 +1340,7 @@ pub fn sprite_quad_for_part(
     let rotated = camera.rotated();
     let projection = Projection::for_output(rotated, output_size.0, output_size.1);
     let view = compute_part_view(p3, p2, scale, anchor, rotated.eye)?;
-    let view_yaw = (rotated.target[1] - rotated.eye[1]).atan2(rotated.target[0] - rotated.eye[0]);
-    let select_yaw = if rotation.is_finite() {
-        rotation - view_yaw
-    } else {
-        0.0
-    };
+    let select_yaw = view_selection_rotation(rotation, view.anchor, rotated.eye);
     let select_elev = if elevation.is_finite() {
         elevation
     } else {

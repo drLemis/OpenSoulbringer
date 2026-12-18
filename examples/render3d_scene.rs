@@ -56,7 +56,7 @@ fn run() -> Result<(), String> {
     let mut character_code = "ER1".to_owned();
     let mut character_anchor = [267.0f32, 293.0];
     let mut character_height = 64.0f32;
-    let mut character_rotation = 0.0f32;
+    let mut character_rotation = std::f32::consts::PI;
     let mut character_elevation = 1.9635f32;
     let mut rgb565 = true;
     let mut shade = opensoulbringer::render3d::ShadeOptions::retail();

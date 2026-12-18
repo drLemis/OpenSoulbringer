@@ -24,12 +24,13 @@ use opensoulbringer::render3d::pages::{
     LevelPageTable, PAGE_BYTES, PALETTE_BYTES, Palette, TextureCache, TexturePage,
     decode_b16_page_rgba, quantize_rgb565_buffer,
 };
+use opensoulbringer::render3d::skeleton::SkeletonRig;
 use opensoulbringer::render3d::sprites::{
     CHARACTER_SPRITE_DRAW_STATE, CharacterAnimationPose, CharacterProfile, CharacterSkeleton,
     Ty7Part, compose_character_quads, compose_character_sprites,
     compose_character_sprites_animated, compute_local_corners, compute_part_view,
     parse_parameter_text, part_anchor_point, part_world_corners, project_part_quad,
-    select_profile_frames, sort_sprite_quads, sprite_quad_for_part,
+    select_profile_frames, sort_sprite_quads, sprite_quad_for_part, view_selection_rotation,
 };
 use opensoulbringer::render3d::terrain::{
     ShadeOptions, TerrainRenderOptions, build_terrain, normalized_uv, render_terrain, shade_color,
@@ -619,7 +620,9 @@ fn ty7_parser_frame_selection_and_character_layout() {
         scaling: Vec::new(),
         motion: None,
     };
-    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    // Camera east of the actor looking west: facing 0 (east) faces the camera
+    // and selects the front record, while PI (west) selects the back record.
+    let camera = Camera::new([1000.0, 0.0, 240.0], [0.0, 0.0, 240.0]);
     let frames = select_profile_frames(&profile, 0.0, 1.9635);
     assert_eq!(frames.len(), 2);
     let quads =
@@ -657,8 +660,9 @@ fn ty7_parser_frame_selection_and_character_layout() {
             .is_empty()
     );
 
-    // Idle frame 0 matches the static rest composition; facing selects the
-    // turned record and walk frames move the posed skeleton.
+    // Idle frame 0 matches the static rest composition; facing away selects
+    // the back record. Clip-driven changes require mcap data and are covered
+    // by the source motion tests.
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
     assert_eq!(
         compose_character_sprites_animated(&profile, &idle, [0.0, 0.0, 0.0], camera, (640, 480)),
@@ -669,7 +673,151 @@ fn ty7_parser_frame_selection_and_character_layout() {
     let turned =
         compose_character_sprites_animated(&profile, &facing, [0.0, 0.0, 0.0], camera, (640, 480));
     assert!(turned.iter().all(|quad| quad.page_slot == 37));
-    // Clip-driven changes require mcap data and are covered by the source motion tests.
+}
+
+fn four_view_head_profile() -> CharacterProfile {
+    let mut text = String::from("renders=0004\r\nflags=0000\r\n");
+    for (index, rotation) in [0.0f32, PI / 2.0, PI, 3.0 * PI / 2.0].into_iter().enumerate() {
+        let tpage = 40 + index as u32;
+        let u0 = 10.0 + index as f32 * 40.0;
+        let u1 = u0 + 30.0;
+        text.push_str(&format!(
+            "rotation={rotation:.6}\r\nelevation=1.570796\r\ntpage={tpage}\r\n\
+             u,v={u0},10,{u0},40,{u1},40,{u1},10\r\n\
+             originalu,originalv=0,0,0,50,40,50,40,0\r\nratio=3.000000\r\n"
+        ));
+    }
+    let head = Ty7Part::parse_text(std::path::Path::new("HEAD.ty7"), &text).expect("head ty7");
+    CharacterProfile {
+        dir: std::path::PathBuf::from("profile"),
+        parts: BTreeMap::from([("head".to_owned(), head)]),
+        proportions: Vec::new(),
+        scaling: Vec::new(),
+        motion: None,
+    }
+}
+
+#[test]
+fn ty7_rotation_selects_front_back_and_profile_views() {
+    let profile = four_view_head_profile();
+    let mut points = CharacterSkeleton::rest().points;
+    // Capture-local (forward, up, right): vertical head bone on the actor axis.
+    points[3] = [0.0, 200.0, 0.0];
+    points[0] = [0.0, 260.0, 0.0];
+    let skeleton = CharacterSkeleton::from_points(points);
+    let position = [0.0, 0.0, 0.0];
+    let camera = Camera::new([0.0, -1000.0, 230.0], [0.0, 0.0, 230.0]);
+    let eye = camera.eye;
+    let wrap = |angle: f32| angle.rem_euclid(std::f32::consts::TAU);
+    let angle_close = |left: f32, right: f32| {
+        let delta = wrap(left - right);
+        delta.min(std::f32::consts::TAU - delta) < 1e-4
+    };
+
+    // Front view (facing the camera: south / -PI/2), screen-right profile
+    // (east / 0), back view (north / PI/2), screen-left profile (west / PI).
+    let cases = [
+        (-PI / 2.0, 40u8, 0.0f32),
+        (0.0, 41, PI / 2.0),
+        (PI / 2.0, 42, PI),
+        (PI, 43, 3.0 * PI / 2.0),
+    ];
+    for (facing, page_slot, expected_rotation) in cases {
+        let selection = view_selection_rotation(facing, position, eye);
+        assert!(
+            angle_close(selection, expected_rotation),
+            "facing {facing}: selection {selection} != {expected_rotation}"
+        );
+        let quads = compose_character_quads(
+            &profile,
+            &skeleton,
+            position,
+            facing,
+            camera,
+            (640, 480),
+        );
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].part, "head");
+        assert_eq!(quads[0].page_slot, page_slot, "facing {facing}");
+        assert_eq!(
+            quads,
+            compose_character_quads(
+                &profile,
+                &skeleton,
+                position,
+                facing,
+                camera,
+                (640, 480),
+            ),
+            "head orientation frame must be deterministic"
+        );
+
+        // The animated composition path (rest capture skeleton, no mcap)
+        // selects the same rotation view.
+        let pose = CharacterAnimationPose::idle(facing, 1.9635);
+        let animated = compose_character_sprites_animated(
+            &profile,
+            &pose,
+            position,
+            camera,
+            (640, 480),
+        );
+        assert_eq!(animated.len(), 1);
+        assert_eq!(animated[0].page_slot, page_slot, "animated facing {facing}");
+    }
+    assert_eq!(view_selection_rotation(f32::NAN, position, eye), 0.0);
+}
+
+#[test]
+fn skeleton_facing_rotates_capture_axes_and_head_bone() {
+    // Capture-local coordinates are (forward, up, right).
+    let point = [10.0f32, 100.0, 20.0];
+    let base = [100.0f32, 200.0, 50.0];
+    let near = |actual: [f32; 3], expected: [f32; 3]| {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(left, right)| (left - right).abs() < 1e-4)
+    };
+    // Facing east: forward +X, right -Y (south), capture up +Z.
+    assert!(near(
+        opensoulbringer::render3d::transform_capture_point(base, 0.0, point),
+        [110.0, 180.0, 150.0]
+    ));
+    // Facing north: forward +Y, right +X (east).
+    assert!(near(
+        opensoulbringer::render3d::transform_capture_point(base, PI / 2.0, point),
+        [120.0, 210.0, 150.0]
+    ));
+    // Facing west: forward -X, right +Y.
+    assert!(near(
+        opensoulbringer::render3d::transform_capture_point(base, PI, point),
+        [90.0, 220.0, 150.0]
+    ));
+    // Facing south: forward -Y, right -X.
+    assert!(near(
+        opensoulbringer::render3d::transform_capture_point(base, -PI / 2.0, point),
+        [80.0, 190.0, 150.0]
+    ));
+
+    let mut points = CharacterSkeleton::rest().points;
+    // Head limb [0, 3, 2]: P3 = point 3 (neck), P2 = point 0 (head top).
+    points[3] = [0.0, 0.0, 0.0];
+    points[0] = [10.0, 100.0, 20.0];
+    let skeleton = CharacterSkeleton::from_points(points);
+    let rig = SkeletonRig::humanoid();
+    let (p3, p2) = skeleton.part_bone_with_rig(&rig, "head").expect("head bone");
+    assert_eq!(p3, [0.0, 0.0, 0.0]);
+    assert_eq!(p2, [10.0, 100.0, 20.0]);
+    let (world_p3, world_p2) = skeleton
+        .world_part_bone_with_rig(&rig, "head", base, 0.0)
+        .expect("world head bone");
+    assert!(near(world_p3, base));
+    assert!(near(world_p2, [110.0, 180.0, 150.0]));
+    let (_, north_head_top) = skeleton
+        .world_part_bone_with_rig(&rig, "head", base, PI / 2.0)
+        .expect("north head bone");
+    assert!(near(north_head_top, [120.0, 210.0, 150.0]));
 }
 
 #[test]

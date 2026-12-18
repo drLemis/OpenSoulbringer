@@ -14,6 +14,10 @@ Sources: `SoulbringeVCnoeax.exe` (image base `0x400000`), `data/ai.dll`
 > implemented. See **section 9** for the implemented formulas, file formats,
 > evidence tests, and explicitly scoped remaining gaps. Sections 3.4, 4.1,
 > and 6-8 below are the earlier planning notes retained for context.
+>
+> **Issue #111 status (2026-12-19):** the `.ty7` yaw-view selection is fixed.
+> Record `rotation=0` is the front view and the camera bearing is subtracted
+> from the actor facing yaw. See **section 9.5**.
 
 ## 1. Conclusions first
 
@@ -390,10 +394,14 @@ For each draw:
    yaw, and scale.
 2. For each part, take `P3` and `P2` from the skeleton and apply sections 3.2
    and 3.3.
-3. Select the nearest record by `(relative_yaw, target_elev)`. Use
-   `relative_yaw = actor_facing - camera_view_yaw` for rotation and
-   `target_elev = pi - acos(dot(normalize(D), normalize(C-P)))` for
+3. Select the nearest record by `(view_rotation, target_elev)`. Use
+   `view_rotation = actor_facing - camera_bearing_yaw` where
+   `camera_bearing_yaw = atan2(C.y - P_actor.y, C.x - P_actor.x)` is the
+   horizontal direction from the character to the camera eye (section 9.5),
+   and `target_elev = pi - acos(dot(normalize(D), normalize(C-P)))` for
    elevation. Wrap angle differences into `[-pi, pi]`.
+   (The earlier planning formula `actor_facing - camera_view_yaw` was 180
+   degrees reversed; see section 9.5.)
 4. Use record `tpage` as page slot, record local corners for world geometry,
    and UV bounding rectangle (or the four `u,v` corners) for texture lookup.
 
@@ -723,3 +731,44 @@ Explicitly scoped gaps (not silent approximations):
 - **Ctype selection:** profile `type.dat` selects ctype; profiles without it
   default to ctype 0 (`male`), matching the retail files where only nonhumanoid
   profiles carry `type.dat`.
+
+### 9.5 Issue #111 orientation fix
+
+`Hammer/HEAD.ty7` elevation `pi/2` records extracted into local sprite space
+show the `.ty7` rotation convention directly:
+
+- `rotation=0`: front view (the character faces the camera).
+- `rotation=+pi/2`: face points screen-right.
+- `rotation=pi`: back view.
+- `rotation=-pi/2` (`3*pi/2`): face points screen-left.
+
+For a character at world `position` facing `facing` viewed from camera `eye`,
+the required record rotation is the actor facing minus the horizontal camera
+bearing from the character to the eye:
+
+```text
+camera_bearing_yaw = atan2(eye.y - position.y, eye.x - position.x)
+record_rotation    = facing - camera_bearing_yaw   (wrapped modulo 2*pi)
+```
+
+This is implemented as `view_selection_rotation` in `src/render3d/sprites.rs`
+and used by `compose_character_quads` and `sprite_quad_for_part`. The #109
+formula used `facing - camera_look_yaw` (camera target minus eye), which is
+180 degrees reversed and also used the camera target rather than the actor
+position. That selected back-facing views for actor-facing-camera poses and
+front-facing views for follow-camera poses behind the actor, so all character
+heads rendered backwards.
+
+`transform_capture_point` still maps capture-local `(forward, up, right)` to
+world `(X, Y, Zheight)` with `forward=(cos, sin)` and `right=(sin, -cos)`;
+`HEAD` bones are `P3=point[3]` (neck) and `P2=point[0]` (head top), so the
+existing skeleton and #92 world-space depth/scale path are unchanged. The
+static reference character setup now faces west (`PI`) toward the capture
+camera, selecting `.ty7` rotation 0 for the `map-eriv` player.
+
+Focused tests in `tests/cases/render_gpu/render3d.rs`:
+
+- `ty7_rotation_selects_front_back_and_profile_views` verifies front, both
+  profiles, and back selection plus deterministic head quads.
+- `skeleton_facing_rotates_capture_axes_and_head_bone` verifies the four
+  facing directions for capture-local forward/right/up and head endpoints.

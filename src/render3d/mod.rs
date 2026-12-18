@@ -57,7 +57,7 @@ pub use sprites::{
     Ty7Part, Ty7Record, compose_character_quads, compose_character_sprites,
     compose_character_sprites_animated, compute_local_corners, compute_part_view,
     parse_parameter_text, part_anchor_point, part_world_corners, project_part_quad,
-    select_profile_frames, sort_sprite_quads, sprite_quad_for_part,
+    select_profile_frames, sort_sprite_quads, sprite_quad_for_part, view_selection_rotation,
 };
 pub use terrain::{
     ShadeOptions, TerrainCoverage, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,
