@@ -69,8 +69,11 @@ the player moves. Pier ramps and platforms (special shape 9) are walkable, so
 the player can walk between the boat, pier, and shore. Movement slides along
 blocked walls when only one axis is open. Living characters near the player
 appear in the world.
-The player uses the existing character sprite path when the level supplies
-the profile. Other characters use colored markers when no profile is wired.
+In follow mode, every living character uses its resolved `.ty7` profile.
+The player profile honors `SetPCModel` (for example `PCstage1`). Other
+characters use their character profile and `cinfo.dat` model mappings. Dead
+characters are not drawn. A warning and a colored fallback marker appear only
+when a profile is missing or fails to load.
 
 The left mouse button acts on dialogue first. During a choice menu, it selects
 the row under the pointer. During a spoken line, it advances the line. In the
@@ -134,17 +137,20 @@ else the default camera.
 - This preview is playable, but it is not complete parity with the original
   game. The parity campaign continues.
 - The follow camera updates the terrain and object meshes in steps of at
-  least 128 world units. The player marker can shift slightly between rebuild
+  least 128 world units. Character sprites can shift slightly between rebuild
   steps.
-- Character art for other characters uses colored markers. The player uses
-  the existing `Brigand1` placeholder sprite when the level provides it.
+- Follow mode draws each living character from its resolved `.ty7` profile
+  with facing, elevation, and animation clip/frame pose. A profile or part
+  that is missing or fails to load uses a colored fallback marker and logs a
+  warning. Exact original part transforms and animation frames remain
+  approximations.
+- Static camera modes (`save`, `default`, `capture`) keep the fixed placeholder
+  character composition for replay and capture parity.
 - Inventory, journal, options, and credits screens are read-only summaries.
   Item use and equip are available through session APIs but not from the
   windowed inventory screen yet.
 - Attack uses the nearest living target in range. It does not use mouse hover
   or a target cursor yet. Talk uses the nearest living character.
-- Static camera modes (`save`, `default`, `capture`) keep the original fixed
-  placeholder composition for replay parity.
 - Audio uses the configured device when available. Without a device, the
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke

@@ -201,12 +201,47 @@ directory was removed afterwards.
   outside this task scope and was modified by another active subagent. This
   task did not touch `src/render3d/**`.
 
+## P8.1.2 follow-up: per-character `.ty7` profiles
+
+Issue #60 replaces the follow-mode placeholder and NPC markers with
+per-character `.ty7` profile rendering.
+
+- `src/app/terrain.rs` now scans the map level code folders and global
+  `data/PCStage*` folders into a case-insensitive `CharacterProfileIndex`.
+  `resolve_character_profile` / `resolve_profile_for_character` resolve each
+  character:
+  - `P` prefers `session.presentation().player_model` (`SetPCModel`), then
+    character profile, actor-model profile, and script ID.
+  - Other characters use their character profile, actor-model profile, script
+    ID, and `cinfo.dat` profile speaker/model mappings, then suffix/category/prefix
+    folder matches.
+  - On real `eriv`, `P` resolves to `PCStage1`, `ALLIS` to `AllisHam`,
+    `ER_BRIG_2` (`mbrigand_wuss`) to `Brigand1`, and `ER_SPIDER_2` to `Spider`.
+- `CharacterPages::load_for_profile` loads either the sibling level
+  `b16s.b16` container or the raw `data/PCStageN/tpageNN.b16` pages.
+- Follow mode caches loaded profiles and page sets per profile/pages directory.
+  Every living character is drawn through `compose_character_sprites_animated`
+  using the P8.1.1 animation snapshot facing, elevation, clip kind, frame, and
+  capture pose. Sprites sort back-to-front by projected feet Y. Dead
+  characters are skipped.
+- Missing or invalid profiles/pages log a warning once and draw the documented
+  colored fallback marker. Valid profiles never use the marker path.
+- Static non-follow camera modes keep the fixed `Brigand1` placeholder
+  composition byte-identical for replay and capture parity.
+- Tests added:
+  - `tests/playable_follow.rs`: `set_pcmodel_changes_player_profile_resolution`,
+    `missing_or_invalid_profile_uses_marker_with_warning`, and ignored real-data
+    `real_data_eriv_character_profiles_resolve_and_render`.
+  - `tests/render3d.rs`: animated pose/facing/frame assertions in
+    `ty7_parser_frame_selection_and_character_layout`.
+
 ## Remaining playability gaps
 
 - Combat is a single deterministic nearest-target melee action. There is no
   target cursor, ranged attack, spell UI, or mouse-hover target selection.
-- NPCs other than the player use colored markers. Per-character `.ty7`
-  profile selection and animation frames are not wired.
+- Exact original `.ty7` part transforms, proportions/scaling application, and
+  per-animation frame tables are still approximations; follow mode uses the
+  documented part-stack layout plus deterministic clip/frame offsets.
 - Inventory and journal screens are read-only. Item use/equip APIs exist on
   `GameSession` but have no window inventory controls.
 - Options screen is a read-only settings summary.
