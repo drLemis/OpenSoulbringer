@@ -349,6 +349,26 @@ pub fn projected_anchor_visible(size: (u32, u32), anchor: [f32; 2]) -> bool {
         && anchor[1] <= size.1 as f32 + margin_y
 }
 
+/// True when a projected quad screen-space bounding rectangle intersects the
+/// output rectangle expanded by the character draw margins.
+pub fn projected_rect_visible(size: (u32, u32), bounds: Rect) -> bool {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+    {
+        return false;
+    }
+    let scale_x = size.0 as f32 / UI_CANVAS_WIDTH as f32;
+    let scale_y = size.1 as f32 / UI_CANVAS_HEIGHT as f32;
+    let margin_x = CHARACTER_DRAW_MARGIN_X * scale_x;
+    let margin_y = CHARACTER_DRAW_MARGIN_Y * scale_y;
+    bounds.right() >= -margin_x
+        && bounds.x <= size.0 as f32 + margin_x
+        && bounds.bottom() >= -margin_y
+        && bounds.y <= size.1 as f32 + margin_y
+}
+
 /// Select the camera pose for `world` from the preference and optional save
 /// `CAM` section. Pure and deterministic for tests.
 pub fn select_camera(
@@ -433,13 +453,15 @@ struct CharacterSetup {
     profile_dir: PathBuf,
     rotation: f32,
     elevation: f32,
+    /// Reference capture feet anchor in 640x480 canvas units, converted to a
+    /// world ground point for static camera modes.
     anchor: [f32; 2],
-    height_px: f32,
 }
 
-/// Pick the level code/profile used by the wave-2 scene example for the
-/// visible character placeholder. Returns `None` when the level has no
-/// `Brigand1` profile directory (for example synthetic fixtures).
+/// Pick the level code/profile for the visible static-camera character.
+/// Prefers the existing Brigand1 placeholder profile, then falls back to the
+/// Hammer profile used by the character-rendering research note. Returns
+/// `None` when no profile exists (for example synthetic fixtures).
 fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
     let level_dir = world.level_dir();
     let mut subdirs: Vec<PathBuf> = fs::read_dir(level_dir)
@@ -450,30 +472,30 @@ fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
         .collect();
     subdirs.sort();
     for subdir in subdirs {
-        let profile_dir = subdir.join("Brigand1");
-        if !profile_dir.is_dir() {
-            continue;
-        }
         let Some(code) = subdir.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        return Some(CharacterSetup {
-            code: code.to_owned(),
-            profile_dir,
-            rotation: 0.0,
-            elevation: 1.9635,
-            anchor: [267.0, 293.0],
-            height_px: 64.0,
-        });
+        for profile in ["Brigand1", "Hammer"] {
+            let profile_dir = subdir.join(profile);
+            if !profile_dir.is_dir() {
+                continue;
+            }
+            return Some(CharacterSetup {
+                code: code.to_owned(),
+                profile_dir,
+                rotation: 0.0,
+                elevation: 1.9635,
+                anchor: [267.0, 293.0],
+            });
+        }
     }
     None
 }
 
-/// Follow-mode `.ty7` lookup elevation in radians (matches the documented
-/// camera profile pose used by the wave-2 scene).
+/// Legacy `.ty7` lookup elevation constant retained for the animation pose
+/// input interface; world-space frame elevation derives from the part bone
+/// direction and camera eye.
 pub const FOLLOW_CHARACTER_ELEVATION: f32 = 1.9635;
-/// Follow-mode character billboard height in screen pixels.
-pub const FOLLOW_CHARACTER_HEIGHT_PX: f32 = 64.0;
 
 /// One resolved `.ty7` profile directory and its page source directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -974,12 +996,31 @@ impl TerrainView {
         } else if let Some(setup) = default_character_setup(world) {
             match CharacterProfile::load(&setup.profile_dir) {
                 Ok(profile) => {
-                    let quads = crate::render3d::compose_character_sprites(
+                    // Convert the reference capture feet anchor from 640x480
+                    // canvas units to a world ground point. Character part
+                    // size then follows the world-space skeleton and camera
+                    // projection instead of a fixed screen pixel height.
+                    let rotated_camera = camera.rotated();
+                    let projection = Projection::for_output(rotated_camera, width, height);
+                    let ground_z = world
+                        .height_at(
+                            camera.target[0].round() as i32,
+                            camera.target[1].round() as i32,
+                        )
+                        .map(|height| height as f32)
+                        .unwrap_or(camera.target[2]);
+                    let anchor_x = setup.anchor[0] * width as f32 / UI_CANVAS_WIDTH as f32;
+                    let anchor_y = setup.anchor[1] * height as f32 / UI_CANVAS_HEIGHT as f32;
+                    let world_position = projection
+                        .invert_on_height_plane(anchor_x, anchor_y, ground_z)
+                        .unwrap_or(camera.target);
+                    let pose = CharacterAnimationPose::idle(setup.rotation, setup.elevation);
+                    let quads = compose_character_sprites_animated(
                         &profile,
-                        setup.rotation,
-                        setup.elevation,
-                        setup.anchor,
-                        setup.height_px,
+                        &pose,
+                        world_position,
+                        camera,
+                        (width, height),
                     );
                     if !quads.is_empty() {
                         match CharacterPages::load_from_level(world.level_dir(), &setup.code) {
@@ -1545,8 +1586,17 @@ impl TerrainView {
         renderer: &mut Renderer,
         session: &GameSession,
     ) -> Result<(), String> {
+        struct PendingCharacter {
+            script_id: String,
+            folder: String,
+            anchor: [f32; 2],
+            drawn: usize,
+        }
         let world = session.map();
-        let mut visible: Vec<(Character, [f32; 2])> = Vec::new();
+        let mut fallback_markers: Vec<(String, [f32; 2])> = Vec::new();
+        let mut pending_characters: Vec<PendingCharacter> = Vec::new();
+        let mut draw_items: Vec<(usize, PathBuf, SpriteQuad)> = Vec::new();
+
         for character in session
             .entities()
             .characters()
@@ -1567,43 +1617,38 @@ impl TerrainView {
                     character.position.z as f32,
                 ],
             };
-            let Some(anchor) = project_world_position(self.camera, self.size, position) else {
+            let Some(anchor_output) = project_world_position(self.camera, self.size, position)
+            else {
                 continue;
             };
-            if !projected_anchor_visible(self.size, anchor) {
-                continue;
-            }
-            visible.push((character, anchor));
-        }
-        // Back-to-front deterministic order by projected feet Y, then script id.
-        visible.sort_by(|left, right| {
-            left.1[1]
-                .total_cmp(&right.1[1])
-                .then_with(|| left.0.script_id.cmp(&right.0.script_id))
-        });
-
-        for (character, anchor) in visible {
-            // Sprite quads and fallback markers are authored in 640x480 canvas
-            // units; convert the projected output anchor once so both scale
-            // around the same world-projected point.
-            let (canvas_x, canvas_y) =
-                output_to_ui_point(anchor[0], anchor[1], self.size.0, self.size.1);
-            let anchor = [canvas_x, canvas_y];
+            let anchor = {
+                let (canvas_x, canvas_y) = output_to_ui_point(
+                    anchor_output[0],
+                    anchor_output[1],
+                    self.size.0,
+                    self.size.1,
+                );
+                [canvas_x, canvas_y]
+            };
             let location = self
                 .profile_index
                 .as_ref()
                 .and_then(|index| resolve_profile_for_character(index, session, &character));
             let Some(location) = location else {
-                let message = format!(
-                    "render3d character profile missing for '{}' (profile='{}'); using fallback marker",
-                    character.script_id, character.profile
-                );
-                self.warn_follow_once(message);
-                draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                if projected_anchor_visible(self.size, anchor_output) {
+                    let message = format!(
+                        "render3d character profile missing for '{}' (profile='{}'); using fallback marker",
+                        character.script_id, character.profile
+                    );
+                    self.warn_follow_once(message);
+                    fallback_markers.push((character.script_id.clone(), anchor));
+                }
                 continue;
             };
             if !self.ensure_follow_profile(&location) || !self.ensure_follow_pages(&location) {
-                draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                if projected_anchor_visible(self.size, anchor_output) {
+                    fallback_markers.push((character.script_id.clone(), anchor));
+                }
                 continue;
             }
 
@@ -1618,32 +1663,71 @@ impl TerrainView {
             };
             let quads = {
                 let Some(Ok(profile)) = self.follow_profile_cache.get(&location.dir) else {
-                    draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                    if projected_anchor_visible(self.size, anchor_output) {
+                        fallback_markers.push((character.script_id.clone(), anchor));
+                    }
                     continue;
                 };
-                compose_character_sprites_animated(
-                    profile,
-                    &pose,
-                    anchor,
-                    FOLLOW_CHARACTER_HEIGHT_PX,
-                )
+                compose_character_sprites_animated(profile, &pose, position, self.camera, self.size)
             };
-            let mut drew = 0usize;
-            if !quads.is_empty() {
-                if let Some(cache) = self.follow_sprite_caches.get_mut(&location.pages_dir) {
-                    drew = cache
-                        .draw_quads(renderer, &quads)
-                        .map_err(|error| format!("character sprite draw failed: {error}"))?;
-                }
+            // Cull parts by their projected quad AABB, not only by the feet
+            // anchor. A valid profile whose parts are all off-screen or
+            // near-clipped simply draws nothing (no fallback marker).
+            let visible_quads: Vec<SpriteQuad> = quads
+                .into_iter()
+                .filter(|quad| projected_rect_visible(self.size, quad.screen_bounds()))
+                .collect();
+            if visible_quads.is_empty() {
+                continue;
             }
-            if drew == 0 {
+            let character_index = pending_characters.len();
+            pending_characters.push(PendingCharacter {
+                script_id: character.script_id.clone(),
+                folder: location.folder.clone(),
+                anchor,
+                drawn: 0,
+            });
+            for quad in visible_quads {
+                draw_items.push((character_index, location.pages_dir.clone(), quad));
+            }
+        }
+
+        // Draw all character parts in one deterministic back-to-front order
+        // across characters: average view depth descending, then page slot,
+        // then part name.
+        draw_items.sort_by(|left, right| {
+            right
+                .2
+                .depth
+                .total_cmp(&left.2.depth)
+                .then_with(|| left.2.page_slot.cmp(&right.2.page_slot))
+                .then_with(|| left.2.part.cmp(&right.2.part))
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        for (character_index, pages_dir, quad) in &draw_items {
+            let Some(cache) = self.follow_sprite_caches.get_mut(pages_dir) else {
+                continue;
+            };
+            if cache
+                .draw_quad(renderer, quad)
+                .map_err(|error| format!("character sprite draw failed: {error}"))?
+            {
+                pending_characters[*character_index].drawn += 1;
+            }
+        }
+        for character in pending_characters {
+            if character.drawn == 0 {
                 let message = format!(
                     "render3d character profile '{}' produced no drawable sprite for '{}'; using fallback marker",
-                    location.folder, character.script_id
+                    character.folder, character.script_id
                 );
                 self.warn_follow_once(message);
-                draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                fallback_markers.push((character.script_id, character.anchor));
             }
+        }
+        for (script_id, anchor) in fallback_markers {
+            draw_fallback_marker(renderer, &script_id, anchor)?;
         }
         Ok(())
     }

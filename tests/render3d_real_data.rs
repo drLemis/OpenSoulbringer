@@ -280,21 +280,37 @@ fn eriv_full_frames_with_objects_character_snow_and_hud() {
     fs::create_dir_all(&out_dir).expect("create output dir");
     let save_camera = save_camera_from_slot(&root, -1).expect("save-1 camera");
 
-    let profile_dir = world.level_dir().join("ER1").join("Brigand1");
+    let brigand_dir = world.level_dir().join("ER1").join("Brigand1");
+    let profile_dir = if brigand_dir.exists() {
+        brigand_dir
+    } else {
+        world.level_dir().join("ER1").join("Hammer")
+    };
+    let capture_camera = capture_camera();
+    let projection = Projection::new(capture_camera, ScreenMapping::reference());
+    let ground_z = world
+        .height_at(
+            capture_camera.target[0].round() as i32,
+            capture_camera.target[1].round() as i32,
+        )
+        .map(|height| height as f32)
+        .unwrap_or(capture_camera.target[2]);
+    let position = projection
+        .invert_on_height_plane(267.0, 293.0, ground_z)
+        .unwrap_or(capture_camera.target);
     let character = profile_dir.exists().then(|| CharacterPose {
         profile_dir,
         pages_code: "ER1".to_owned(),
         rotation: 0.0,
         elevation: 1.9635,
-        anchor: [267.0, 293.0],
-        height_px: 64.0,
+        position,
     });
     let options = FullFrameOptions {
         character,
         ..FullFrameOptions::default()
     };
     let (capture_frame, capture_stats) =
-        render_full_frame(&root, &world, capture_camera(), &options).expect("capture full frame");
+        render_full_frame(&root, &world, capture_camera, &options).expect("capture full frame");
     capture_frame
         .save_png(out_dir.join("eriv_full_capture_camera.png"))
         .expect("save eriv_full_capture_camera.png");
@@ -309,7 +325,7 @@ fn eriv_full_frames_with_objects_character_snow_and_hud() {
     assert!(capture_stats.rgb565_output);
     // Determinism of the composed frame.
     let (repeat_frame, _) =
-        render_full_frame(&root, &world, capture_camera(), &options).expect("repeat full frame");
+        render_full_frame(&root, &world, capture_camera, &options).expect("repeat full frame");
     assert_eq!(capture_frame.pixels(), repeat_frame.pixels());
 
     let (save_frame, save_stats) =

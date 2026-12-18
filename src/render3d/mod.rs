@@ -44,10 +44,12 @@ pub use pages::{
     quantize_rgb565_buffer,
 };
 pub use sprites::{
-    CharacterAnimationPose, CharacterPages, CharacterProfile, PartParameter, SelectedPart,
-    SpriteCache, SpriteQuad, Ty7Part, Ty7Record, compose_character_sprites,
-    compose_character_sprites_animated, parse_parameter_text, select_profile_frames,
-    sprite_quad_for_part,
+    CHARACTER_SPRITE_DRAW_STATE, CHARACTER_SPRITE_TINT, CharacterAnimationPose, CharacterPages,
+    CharacterProfile, CharacterSkeleton, PartParameter, PartViewGeometry, SelectedPart,
+    SpriteCache, SpriteQuad, Ty7Part, Ty7Record, compose_character_quads,
+    compose_character_sprites, compose_character_sprites_animated, compute_local_corners,
+    compute_part_view, parse_parameter_text, part_anchor_point, part_world_corners,
+    project_part_quad, select_profile_frames, sort_sprite_quads, sprite_quad_for_part,
 };
 pub use terrain::{
     ShadeOptions, TerrainCoverage, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,

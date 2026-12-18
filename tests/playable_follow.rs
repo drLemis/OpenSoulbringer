@@ -491,6 +491,57 @@ fn missing_or_invalid_profile_uses_marker_with_warning() {
 }
 
 #[test]
+fn missing_pages_uses_fallback_and_geometry_cull_does_not() {
+    let fixture = terrain_fixture();
+    let ty7 = "renders=1\r\nflags=0000\r\nrotation=0.000000\r\nelevation=1.963495\r\ntpage=36\r\nu,v=10,10,60,10,60,70,10,70\r\noriginalu,originalv=0,0,50,0,50,60,0,60\r\nratio=1.000000\r\n";
+    // Valid profile files in a code directory with no b16s/tpage pages.
+    fixture.write_text("levels/demo/DP2/NoPages/HEAD.ty7", ty7);
+    // Valid profile plus synthetic DP1 pages for an off-screen character.
+    fixture.write_text("levels/demo/DP1/Brigand1/HEAD.ty7", ty7);
+    let mut session = session_with_demo(&fixture.root);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+    let before = render_scene(&mut renderer, &mut view, &session);
+
+    let mut no_pages = CharacterSpawn::new("NOPAGES", "NoPages");
+    no_pages.position = WorldPosition::new(220, 282, 0);
+    no_pages.hp = 100;
+    no_pages.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(no_pages)
+        .expect("spawn no-pages character");
+    let mut offscreen = CharacterSpawn::new("OFFSCREEN", "Brigand1");
+    offscreen.position = WorldPosition::new(5000, 5000, 0);
+    offscreen.hp = 100;
+    offscreen.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(offscreen)
+        .expect("spawn offscreen character");
+
+    let after = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(before, after, "missing-pages fallback marker is visible");
+    let warnings = view.warnings().join("\n");
+    assert!(
+        warnings.contains("character pages for 'NoPages' unavailable")
+            && warnings.contains("fallback marker"),
+        "warnings: {warnings}"
+    );
+    assert!(
+        !warnings.contains("OFFSCREEN") && !warnings.contains("Brigand1"),
+        "geometry-culled valid profile must not draw a fallback marker: {warnings}"
+    );
+    view.release(&mut renderer);
+}
+
+#[test]
 fn player_attack_is_deterministic_and_reports_reasons() {
     let fixture = terrain_fixture();
     let mut a = session_with_demo(&fixture.root);

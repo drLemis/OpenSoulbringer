@@ -7,8 +7,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::Fixture;
+use opensoulbringer::render3d::camera::{Camera, Projection};
 use opensoulbringer::render3d::sprites::{CharacterPages, SpriteCache, SpriteQuad};
-use opensoulbringer::render3d::{draw_hud, HudAssets, HudMessageState, HudState};
+use opensoulbringer::render3d::{HudAssets, HudMessageState, HudState, draw_hud};
 use opensoulbringer::renderer::{
     Color, Rect, RenderConfig, Renderer, RgbaFrame, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH,
 };
@@ -238,15 +239,37 @@ fn sprite_quads_scale_proportionally_with_output_size() {
     let mut pages = BTreeMap::new();
     pages.insert(0u8, vec![255u8; 256 * 256 * 4]);
     let mut cache = SpriteCache::from_pages(CharacterPages { pages });
-    let quad = SpriteQuad {
-        part: "test".to_owned(),
-        page_slot: 0,
-        uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-        dest: Rect::new(100.0, 80.0, 40.0, 30.0),
-    };
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let world_corners = [
+        [-40.0, 0.0, 360.0],
+        [40.0, 0.0, 360.0],
+        [40.0, 0.0, 160.0],
+        [-40.0, 0.0, 160.0],
+    ];
+    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
     for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
         renderer.resize(width, height).expect("resize renderer");
+        let projection = Projection::for_output(camera, width, height);
+        let mut screen = [[0.0f32; 2]; 4];
+        let mut z = [0.0f32; 4];
+        for (index, corner) in world_corners.iter().enumerate() {
+            let projected = projection
+                .project(corner[0], corner[1], corner[2])
+                .expect("projected sprite corner");
+            screen[index] = [projected.sx, projected.sy];
+            z[index] = projected.z;
+        }
+        let quad = SpriteQuad {
+            part: "test".to_owned(),
+            page_slot: 0,
+            uv,
+            corners: world_corners,
+            screen,
+            z,
+            depth: 1000.0,
+        };
+        let expected = quad.screen_bounds();
         renderer.begin_frame().expect("begin frame");
         renderer.clear(Color::BLACK).expect("clear frame");
         assert!(cache.draw_quad(&mut renderer, &quad).expect("draw sprite"));
@@ -256,12 +279,11 @@ fn sprite_quads_scale_proportionally_with_output_size() {
         })
         .expect("sprite pixels")
         .to_rect();
-        let expected = renderer.ui_to_output_rect(quad.dest);
         assert_rect_close(
             bounds,
             expected,
             2.5,
-            &format!("sprite quad at {width}x{height}"),
+            &format!("world sprite quad at {width}x{height}"),
         );
     }
     cache.release(&mut renderer);

@@ -16,22 +16,20 @@ use super::terrain::{
     ShadeOptions, TerrainRenderOptions, TerrainRenderStats, build_terrain, draw_terrain_mesh,
 };
 
-/// Character billboard placement configuration.
+/// Character world-space placement configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CharacterPose {
     /// Directory containing the profile's `.ty7` parts and parameter files.
     pub profile_dir: PathBuf,
     /// Level code subdirectory holding `b16s.b16` (for `eriv`: `"ER1"`).
     pub pages_code: String,
-    /// Actor rotation in radians (see `.ty7` `rotation=`).
+    /// Actor facing rotation in radians.
     pub rotation: f32,
-    /// View elevation in radians (see `.ty7` `elevation=`).
+    /// Legacy view elevation input retained for compatibility; world-space
+    /// frame selection derives elevation from each part bone and the camera.
     pub elevation: f32,
-    /// Screen position of the character's feet (center bottom) in 640x480
-    /// virtual canvas units.
-    pub anchor: [f32; 2],
-    /// Character height in 640x480 virtual canvas units.
-    pub height_px: f32,
+    /// World-space character feet position `(X, Y, Zheight)`.
+    pub position: [f32; 3],
 }
 
 /// Deterministic snow overlay options.
@@ -199,15 +197,17 @@ pub fn render_full_frame(
         ..FullFrameStats::default()
     };
 
-    // Character billboard parts (drawn over the world with alpha-test).
+    // World-space character parts (depth-tested and depth-writing in the world
+    // pass before snow and HUD).
     if let Some(pose) = &options.character {
         if let Ok(profile) = super::sprites::CharacterProfile::load(&pose.profile_dir) {
             let quads = compose_character_sprites(
                 &profile,
                 pose.rotation,
                 pose.elevation,
-                pose.anchor,
-                pose.height_px,
+                pose.position,
+                camera,
+                (options.width, options.height),
             );
             if !quads.is_empty() {
                 if let Ok(pages) = super::sprites::CharacterPages::load_from_level(
