@@ -275,7 +275,9 @@ fn award_ep_thresholds_level_byte_and_skill_points() {
         (2, 149, 1, 150, 3, 1),
         (3, 249, 1, 250, 4, 1),
         (40, 249_999, 1, 250_000, 41, 1),
-        (41, 1_249_999, 1, 1_250_000, 42, 1),
+        // Manual page 16: level 41 is the highest attainable level.
+        (41, 1_249_999, 1, 1_250_000, 41, 0),
+        (41, 1_249_999, 300, 1_250_299, 41, 0),
         (1, 0, 300, 300, 4, 3),
     ];
     for (start_level, start_ep, value, end_ep, end_level, gained) in cases {

@@ -71,6 +71,64 @@ pub enum InputAction {
     ToggleDialogueLog,
     /// Select dialogue choice row `0..=8` (keys 1..=9).
     ChoiceRow(u8),
+    /// Hold to run while moving (left or right Shift).
+    Run,
+    /// Toggle always-run (CapsLock).
+    ToggleAlwaysRun,
+    /// Zoom the camera on the player while held.
+    ZoomCamera,
+    /// Skip the entire active cutscene (`.`).
+    SkipCutscene,
+    /// Select the potions/scrolls sidebar category.
+    SelectPotionsScrolls,
+    /// Select the magic-books sidebar category.
+    SelectMagicBooks,
+    /// Select the ranged-weapons sidebar category.
+    SelectRangedWeapons,
+    /// Select the melee-weapons sidebar category.
+    SelectMeleeWeapons,
+    /// Select the food sidebar category.
+    SelectFood,
+    /// Select the miscellaneous sidebar category.
+    SelectMiscellaneous,
+    /// Cycle objects forward within the active sidebar category.
+    CycleActionForward,
+    /// Cycle objects backward within the active sidebar category.
+    CycleActionBackward,
+    /// Activate one of the five action slots (`0..=4`, top to bottom).
+    ActivateActionSlot(u8),
+    /// Activate one of the ten combo buttons (`0..=9`, keys 1..9 then 0).
+    ActivateCombo(u8),
+    /// Spin the camera left around the player.
+    CameraSpinLeft,
+    /// Spin the camera right around the player.
+    CameraSpinRight,
+    /// Place the camera in front of the character.
+    CameraFront,
+    /// Place the camera behind the character.
+    CameraBehind,
+    /// Adjust gamma correction (F2/F3; direction unspecified by the manual).
+    AdjustGamma,
+    /// Cancel the current combat target.
+    TargetCancel,
+    /// Target the nearest combat enemy.
+    TargetNearest,
+    /// Cycle the combat target to an enemy on the left.
+    TargetLeft,
+    /// Cycle the combat target to an enemy on the right.
+    TargetRight,
+    /// Open or toggle the character panel.
+    ToggleCharacter,
+    /// Open or toggle the combo panel.
+    ToggleCombo,
+    /// Open the save-game screen (not a direct quicksave).
+    OpenSaveScreen,
+    /// Open the load-game screen.
+    OpenLoadScreen,
+    /// Open the options screen (Escape).
+    OpenOptions,
+    /// Return from an open panel to gameplay (Space while a panel is open).
+    PanelBack,
 }
 
 impl InputAction {
@@ -103,6 +161,39 @@ impl InputAction {
             Self::ToggleDialogueLog,
         ];
         actions.extend((0..9u8).map(Self::ChoiceRow));
+        actions.extend([
+            Self::Run,
+            Self::ToggleAlwaysRun,
+            Self::ZoomCamera,
+            Self::SkipCutscene,
+            Self::SelectPotionsScrolls,
+            Self::SelectMagicBooks,
+            Self::SelectRangedWeapons,
+            Self::SelectMeleeWeapons,
+            Self::SelectFood,
+            Self::SelectMiscellaneous,
+            Self::CycleActionForward,
+            Self::CycleActionBackward,
+        ]);
+        actions.extend((0..5u8).map(Self::ActivateActionSlot));
+        actions.extend((0..10u8).map(Self::ActivateCombo));
+        actions.extend([
+            Self::CameraSpinLeft,
+            Self::CameraSpinRight,
+            Self::CameraFront,
+            Self::CameraBehind,
+            Self::AdjustGamma,
+            Self::TargetCancel,
+            Self::TargetNearest,
+            Self::TargetLeft,
+            Self::TargetRight,
+            Self::ToggleCharacter,
+            Self::ToggleCombo,
+            Self::OpenSaveScreen,
+            Self::OpenLoadScreen,
+            Self::OpenOptions,
+            Self::PanelBack,
+        ]);
         actions
     }
 
@@ -134,6 +225,35 @@ impl InputAction {
             Self::Quickload => "quickload".to_owned(),
             Self::ToggleDialogueLog => "toggle_dialogue_log".to_owned(),
             Self::ChoiceRow(row) => format!("choice_{}", row + 1),
+            Self::Run => "run".to_owned(),
+            Self::ToggleAlwaysRun => "toggle_always_run".to_owned(),
+            Self::ZoomCamera => "zoom_camera".to_owned(),
+            Self::SkipCutscene => "skip_cutscene".to_owned(),
+            Self::SelectPotionsScrolls => "select_potions_scrolls".to_owned(),
+            Self::SelectMagicBooks => "select_magic_books".to_owned(),
+            Self::SelectRangedWeapons => "select_ranged_weapons".to_owned(),
+            Self::SelectMeleeWeapons => "select_melee_weapons".to_owned(),
+            Self::SelectFood => "select_food".to_owned(),
+            Self::SelectMiscellaneous => "select_miscellaneous".to_owned(),
+            Self::CycleActionForward => "cycle_action_forward".to_owned(),
+            Self::CycleActionBackward => "cycle_action_backward".to_owned(),
+            Self::ActivateActionSlot(slot) => format!("action_slot_{}", slot + 1),
+            Self::ActivateCombo(button) => format!("combo_{}", button + 1),
+            Self::CameraSpinLeft => "camera_spin_left".to_owned(),
+            Self::CameraSpinRight => "camera_spin_right".to_owned(),
+            Self::CameraFront => "camera_front".to_owned(),
+            Self::CameraBehind => "camera_behind".to_owned(),
+            Self::AdjustGamma => "adjust_gamma".to_owned(),
+            Self::TargetCancel => "target_cancel".to_owned(),
+            Self::TargetNearest => "target_nearest".to_owned(),
+            Self::TargetLeft => "target_left".to_owned(),
+            Self::TargetRight => "target_right".to_owned(),
+            Self::ToggleCharacter => "toggle_character".to_owned(),
+            Self::ToggleCombo => "toggle_combo".to_owned(),
+            Self::OpenSaveScreen => "open_save_screen".to_owned(),
+            Self::OpenLoadScreen => "open_load_screen".to_owned(),
+            Self::OpenOptions => "open_options".to_owned(),
+            Self::PanelBack => "panel_back".to_owned(),
         }
     }
 
@@ -165,7 +285,59 @@ impl InputAction {
             "quicksave" | "quick_save" => Self::Quicksave,
             "quickload" | "quick_load" => Self::Quickload,
             "toggle_dialogue_log" | "dialogue_log" => Self::ToggleDialogueLog,
+            "run" | "hold_run" | "sprint" => Self::Run,
+            "toggle_always_run" | "always_run" => Self::ToggleAlwaysRun,
+            "zoom_camera" | "zoom" => Self::ZoomCamera,
+            "skip_cutscene" | "skip_entire_cutscene" => Self::SkipCutscene,
+            "select_potions_scrolls" | "potions_scrolls" | "select_potions" => {
+                Self::SelectPotionsScrolls
+            }
+            "select_magic_books" | "magic_books" | "select_spells" => Self::SelectMagicBooks,
+            "select_ranged_weapons" | "ranged_weapons" => Self::SelectRangedWeapons,
+            "select_melee_weapons" | "melee_weapons" => Self::SelectMeleeWeapons,
+            "select_food" | "food" => Self::SelectFood,
+            "select_miscellaneous" | "miscellaneous" | "select_misc" => Self::SelectMiscellaneous,
+            "cycle_action_forward" | "cycle_forward" | "cycle_items_forward" => {
+                Self::CycleActionForward
+            }
+            "cycle_action_backward" | "cycle_backward" | "cycle_items_backward" => {
+                Self::CycleActionBackward
+            }
+            "camera_spin_left" | "camera_left" => Self::CameraSpinLeft,
+            "camera_spin_right" | "camera_right" => Self::CameraSpinRight,
+            "camera_front" | "camera_front_of_character" => Self::CameraFront,
+            "camera_behind" | "camera_behind_character" => Self::CameraBehind,
+            "adjust_gamma" | "gamma" | "gamma_correction" => Self::AdjustGamma,
+            "target_cancel" | "cancel_target" => Self::TargetCancel,
+            "target_nearest" | "nearest_enemy" | "target_closest" => Self::TargetNearest,
+            "target_left" | "target_enemy_left" => Self::TargetLeft,
+            "target_right" | "target_enemy_right" => Self::TargetRight,
+            "toggle_character" | "character" | "character_screen" => Self::ToggleCharacter,
+            "toggle_combo" | "combo" | "combo_screen" | "combo_editor" => Self::ToggleCombo,
+            "open_save_screen" | "save_screen" | "save_game_screen" => Self::OpenSaveScreen,
+            "open_load_screen" | "load_screen" | "load_game_screen" => Self::OpenLoadScreen,
+            "open_options" | "options" | "options_screen" => Self::OpenOptions,
+            "panel_back" | "back_to_game" | "close_panel" => Self::PanelBack,
             other => {
+                if let Some(slot) = other
+                    .strip_prefix("action_slot_")
+                    .or_else(|| other.strip_prefix("slot_"))
+                    .and_then(|suffix| suffix.parse::<u8>().ok())
+                    .filter(|slot| (1..=5).contains(slot))
+                {
+                    return Some(Self::ActivateActionSlot(slot - 1));
+                }
+                if let Some(button) = other
+                    .strip_prefix("combo_")
+                    .and_then(|suffix| suffix.parse::<u8>().ok())
+                {
+                    if (1..=10).contains(&button) {
+                        return Some(Self::ActivateCombo(button - 1));
+                    }
+                    if button == 0 {
+                        return Some(Self::ActivateCombo(9));
+                    }
+                }
                 let row = other
                     .strip_prefix("choice_")
                     .or_else(|| other.strip_prefix("choice_row_"))
@@ -254,6 +426,73 @@ impl BindingMap {
             map.bind(InputAction::ChoiceRow(row), digit);
             map.add_binding(InputAction::ChoiceRow(row), numpad);
         }
+
+        // Manual general, action, camera, and panel shortcuts. Existing
+        // original actions stay bound where keys overlap (for example F5 is
+        // both quicksave and the manual save screen, Space is both speech skip
+        // and panel back, and W/E double as action slots). Context-specific
+        // consumers choose the action they handle.
+        map.bind(InputAction::Run, KeyCode::ShiftLeft);
+        map.add_binding(InputAction::Run, KeyCode::ShiftRight);
+        map.bind(InputAction::ToggleAlwaysRun, KeyCode::CapsLock);
+        map.bind(InputAction::ZoomCamera, KeyCode::KeyZ);
+        map.bind(InputAction::SkipCutscene, KeyCode::Period);
+
+        map.bind(InputAction::SelectPotionsScrolls, KeyCode::Insert);
+        map.bind(InputAction::SelectMagicBooks, KeyCode::Home);
+        map.bind(InputAction::SelectRangedWeapons, KeyCode::PageUp);
+        map.bind(InputAction::SelectMeleeWeapons, KeyCode::Delete);
+        map.bind(InputAction::SelectFood, KeyCode::End);
+        map.bind(InputAction::SelectMiscellaneous, KeyCode::PageDown);
+        map.bind(InputAction::CycleActionForward, KeyCode::Equal);
+        map.bind(InputAction::CycleActionBackward, KeyCode::Minus);
+        for (slot, key) in [
+            KeyCode::KeyQ,
+            KeyCode::KeyW,
+            KeyCode::KeyE,
+            KeyCode::KeyR,
+            KeyCode::KeyT,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            map.bind(InputAction::ActivateActionSlot(slot as u8), key);
+        }
+        for (button, key) in [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+            KeyCode::Digit0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            map.bind(InputAction::ActivateCombo(button as u8), key);
+        }
+
+        map.bind(InputAction::CameraSpinLeft, KeyCode::Numpad4);
+        map.bind(InputAction::CameraSpinRight, KeyCode::Numpad6);
+        map.bind(InputAction::CameraFront, KeyCode::Numpad8);
+        map.bind(InputAction::CameraBehind, KeyCode::Numpad2);
+        map.bind(InputAction::AdjustGamma, KeyCode::F2);
+        map.add_binding(InputAction::AdjustGamma, KeyCode::F3);
+
+        map.bind(InputAction::ToggleCharacter, KeyCode::KeyC);
+        map.bind(InputAction::ToggleCombo, KeyCode::KeyM);
+        map.bind(InputAction::OpenSaveScreen, KeyCode::F5);
+        map.bind(InputAction::OpenLoadScreen, KeyCode::F6);
+        map.bind(InputAction::OpenOptions, KeyCode::Escape);
+        map.bind(InputAction::PanelBack, KeyCode::Space);
+
+        // Combat target arrows are intentionally unbound here: pages 12 and
+        // 18 of the manual contradict each other for Up/Down. Callers choose a
+        // documented mapping with `apply_target_arrow_policy`.
         map
     }
 
@@ -292,6 +531,23 @@ impl BindingMap {
     /// Reset every action to the original hard-coded binding.
     pub fn reset_defaults(&mut self) {
         *self = Self::original();
+    }
+
+    /// Add the combat target-arrow bindings for an explicitly selected manual
+    /// mapping. The manual contradicts itself on Up/Down, so [`Self::original`]
+    /// does not guess; movement/menu bindings on the arrow keys are preserved
+    /// and the target actions are added alongside them.
+    pub fn apply_target_arrow_policy(&mut self, policy: TargetArrowPolicy) {
+        for key in [
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowLeft,
+            KeyCode::ArrowRight,
+        ] {
+            if let Some(action) = policy.action_for(key) {
+                self.add_binding(action, key);
+            }
+        }
     }
 
     /// Other actions currently bound to `key`.
@@ -368,12 +624,90 @@ impl BindingMap {
     }
 }
 
+/// Which printed source to follow for the contradictory combat target arrows.
+///
+/// - [`TargetArrowPolicy::ShortcutTable`] follows the printed shortcut table
+///   on page 12: Up cancels the target, Down selects the nearest enemy.
+/// - [`TargetArrowPolicy::CombatProse`] follows the combat chapter prose on
+///   page 18: Up selects the nearest enemy, Down cancels the target.
+///
+/// Left/Right always cycle the target to the left/right enemy. The original
+/// executable behavior is not yet captured, so no policy is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetArrowPolicy {
+    /// Printed shortcut table (page 12).
+    ShortcutTable,
+    /// Printed combat chapter prose (page 18).
+    CombatProse,
+}
+
+/// Semantic target-arrow command from the manual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetArrowCommand {
+    CancelTarget,
+    NearestEnemy,
+    EnemyLeft,
+    EnemyRight,
+}
+
+impl TargetArrowCommand {
+    /// Logical input action for this command.
+    pub const fn action(self) -> InputAction {
+        match self {
+            Self::CancelTarget => InputAction::TargetCancel,
+            Self::NearestEnemy => InputAction::TargetNearest,
+            Self::EnemyLeft => InputAction::TargetLeft,
+            Self::EnemyRight => InputAction::TargetRight,
+        }
+    }
+}
+
+impl TargetArrowPolicy {
+    /// Physical key mapped to the command under this policy.
+    pub fn keys_for(self, command: TargetArrowCommand) -> &'static [KeyCode] {
+        match (self, command) {
+            (_, TargetArrowCommand::EnemyLeft) => &[KeyCode::ArrowLeft],
+            (_, TargetArrowCommand::EnemyRight) => &[KeyCode::ArrowRight],
+            (Self::ShortcutTable, TargetArrowCommand::CancelTarget) => &[KeyCode::ArrowUp],
+            (Self::ShortcutTable, TargetArrowCommand::NearestEnemy) => &[KeyCode::ArrowDown],
+            (Self::CombatProse, TargetArrowCommand::NearestEnemy) => &[KeyCode::ArrowUp],
+            (Self::CombatProse, TargetArrowCommand::CancelTarget) => &[KeyCode::ArrowDown],
+        }
+    }
+
+    /// Command for one physical arrow key under this policy.
+    pub fn command_for(self, key: KeyCode) -> Option<TargetArrowCommand> {
+        match key {
+            KeyCode::ArrowLeft => Some(TargetArrowCommand::EnemyLeft),
+            KeyCode::ArrowRight => Some(TargetArrowCommand::EnemyRight),
+            KeyCode::ArrowUp => Some(match self {
+                Self::ShortcutTable => TargetArrowCommand::CancelTarget,
+                Self::CombatProse => TargetArrowCommand::NearestEnemy,
+            }),
+            KeyCode::ArrowDown => Some(match self {
+                Self::ShortcutTable => TargetArrowCommand::NearestEnemy,
+                Self::CombatProse => TargetArrowCommand::CancelTarget,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Logical input action for one physical arrow key under this policy.
+    pub fn action_for(self, key: KeyCode) -> Option<InputAction> {
+        self.command_for(key).map(TargetArrowCommand::action)
+    }
+}
+
 /// Parse a human-readable key name (`Space`, `ArrowUp`, `W`, `Digit1`, `F5`,
-/// `NumpadEnter`, ...) into a winit physical key code.
+/// `NumpadEnter`, `CapsLock`, `ShiftLeft`, `PageUp`, `Equal`, `Minus`, ...)
+/// into a winit physical key code.
 pub fn parse_key_name(name: &str) -> Option<KeyCode> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if trimmed == "-" {
+        return Some(KeyCode::Minus);
     }
     let compact: String = trimmed
         .chars()
@@ -391,6 +725,18 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
         "backspace" | "back" => KeyCode::Backspace,
         "space" | "spacebar" => KeyCode::Space,
         "tab" => KeyCode::Tab,
+        "capslock" | "caps" => KeyCode::CapsLock,
+        "shift" | "shiftleft" | "lshift" => KeyCode::ShiftLeft,
+        "shiftright" | "rshift" => KeyCode::ShiftRight,
+        "period" | "." | "dot" => KeyCode::Period,
+        "equal" | "=" | "equals" => KeyCode::Equal,
+        "minus" | "-" | "hyphen" => KeyCode::Minus,
+        "insert" | "ins" => KeyCode::Insert,
+        "home" => KeyCode::Home,
+        "pageup" | "pgup" => KeyCode::PageUp,
+        "delete" | "del" => KeyCode::Delete,
+        "end" => KeyCode::End,
+        "pagedown" | "pgdn" => KeyCode::PageDown,
         "f1" => KeyCode::F1,
         "f2" => KeyCode::F2,
         "f3" => KeyCode::F3,
@@ -618,7 +964,7 @@ mod tests {
         assert!(escape.contains(&InputAction::Pause));
         assert_eq!(
             map.conflicts(InputAction::Pause, KeyCode::Escape),
-            vec![InputAction::Back]
+            vec![InputAction::Back, InputAction::OpenOptions]
         );
     }
 

@@ -30,11 +30,15 @@ pub const EP_HIGH_LEVEL_THRESHOLD_STEP: u64 = 1_000_000;
 /// Global skill/stat point increment at `DAT_006b84b4` per level gained.
 pub const EP_LEVEL_UP_POINTS: u32 = 6;
 
+/// Highest attainable character level (manual printed page 16).
+pub const MAX_CHARACTER_LEVEL: u8 = 41;
+
 /// Threshold needed to advance from `level` to `level + 1`.
 ///
-/// Levels `0..=40` read [`EP_LEVEL_THRESHOLDS`]; levels above 40 add
-/// `1,000,000` per level above 40 to the level-40 threshold (`level 41` needs
-/// `1,250,000`).
+/// Levels `0..=40` read [`EP_LEVEL_THRESHOLDS`]; the helper retains the
+/// extrapolated formula above 40 for raw table callers (`level 41` needs
+/// `1,250,000`), but [`Character::award_ep`] never advances past
+/// [`MAX_CHARACTER_LEVEL`].
 pub fn ep_level_threshold(level: u8) -> u64 {
     let level = u32::from(level);
     if level <= 40 {
@@ -569,17 +573,18 @@ impl Character {
     /// Apply `AwardEP` progression to this character.
     ///
     /// Adds the signed flag value to the EP field at `+0x34` (wrapping add as
-    /// in the original `i32` mutation), then while `EP >= threshold(level)`
-    /// increments the level byte at `+0x38`. Returns the number of levels
-    /// gained; the caller credits `EP_LEVEL_UP_POINTS` per level to the global
-    /// `DAT_006b84b4` counter.
+    /// in the original `i32` mutation), then while the character is below
+    /// [`MAX_CHARACTER_LEVEL`] and `EP >= threshold(level)` increments the
+    /// level byte at `+0x38`. Returns the number of levels gained; the caller
+    /// credits `EP_LEVEL_UP_POINTS` per level to the global `DAT_006b84b4`
+    /// counter. Level 41 is the manual's highest attainable level.
     pub fn award_ep(&mut self, value: i16) -> u32 {
         self.ep = self.ep.wrapping_add(i32::from(value) as i32 as u32);
         let mut level = self.level();
         let mut gained = 0u32;
-        while u64::from(self.ep) >= ep_level_threshold(level) {
+        while level < MAX_CHARACTER_LEVEL && u64::from(self.ep) >= ep_level_threshold(level) {
             let next = level.wrapping_add(1);
-            if next == 0 {
+            if next == 0 || next > MAX_CHARACTER_LEVEL {
                 break;
             }
             level = next;
