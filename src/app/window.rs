@@ -755,12 +755,21 @@ impl GameWindowApp {
         }
     }
 
+    fn set_feedback(&mut self, message: String) {
+        if self.in_game {
+            self.session.push_hud_message(message, 30);
+            self.status = None;
+        } else {
+            self.status = Some(message);
+        }
+    }
+
     fn adjust_gamma(&mut self, delta_steps: i32) {
         let value = self.gamma.adjust(delta_steps);
         if let Some(presenter) = self.presenter.as_mut() {
             presenter.set_gamma(value);
         }
-        self.status = Some(self.gamma.label());
+        self.set_feedback(self.gamma.label());
     }
 
     /// Windowed play only: start `eriv` on the pier at `pP_TALK` instead of the
@@ -1033,7 +1042,7 @@ impl GameWindowApp {
             return;
         }
         let outcome = self.session.player_attack_nearest();
-        self.status = Some(player_attack_status(&outcome));
+        self.set_feedback(player_attack_status(&outcome));
     }
 
     fn perform_player_interact(&mut self) {
@@ -1041,7 +1050,7 @@ impl GameWindowApp {
             return;
         }
         let outcome = self.session.interact_nearest();
-        self.status = Some(player_interact_status(&outcome));
+        self.set_feedback(player_interact_status(&outcome));
     }
 
     fn perform_save_action(&mut self) {
@@ -1054,32 +1063,32 @@ impl GameWindowApp {
             .unwrap_or(-1);
         match self.ctx.save_session_slot(&mut self.session, slot, None) {
             Ok(dir) => {
-                self.status = Some(format!("Saved slot {slot} to {}", dir.display()));
+                self.set_feedback(format!("Saved slot {slot} to {}", dir.display()));
             }
             Err(error) => {
-                self.status = Some(format!("Save failed: {error}"));
+                self.set_feedback(format!("Save failed: {error}"));
             }
         }
     }
 
     fn perform_quicksave(&mut self) {
         if !self.quicksave_enabled {
-            self.status = Some("Quicksave is disabled ([save] quicksave = false)".to_owned());
+            self.set_feedback("Quicksave is disabled ([save] quicksave = false)".to_owned());
             return;
         }
         match self.ctx.save_quick_session(&mut self.session) {
             Ok(dir) => {
-                self.status = Some(format!("Quicksave saved to {}", dir.display()));
+                self.set_feedback(format!("Quicksave saved to {}", dir.display()));
             }
             Err(error) => {
-                self.status = Some(format!("Quicksave failed: {error}"));
+                self.set_feedback(format!("Quicksave failed: {error}"));
             }
         }
     }
 
     fn perform_quickload(&mut self) {
         if !self.quicksave_enabled {
-            self.status = Some("Quickload is disabled ([save] quicksave = false)".to_owned());
+            self.set_feedback("Quickload is disabled ([save] quicksave = false)".to_owned());
             return;
         }
         match self.ctx.load_quick_session(&mut self.session) {
@@ -1090,11 +1099,11 @@ impl GameWindowApp {
                 self.dialogue_log_open = false;
                 self.camera_pan = (0.0, 0.0);
                 self.hovered_dialogue_row = None;
-                self.status = Some(format!("Quickload loaded {description}"));
+                self.set_feedback(format!("Quickload loaded {description}"));
                 self.refresh_pointer_capture();
             }
             Err(error) => {
-                self.status = Some(format!("Quickload failed: {error}"));
+                self.set_feedback(format!("Quickload failed: {error}"));
             }
         }
     }
@@ -1315,7 +1324,7 @@ impl GameWindowApp {
                     if self.number_choices && self.session.dialogue().menu_active() {
                         let row = usize::from(row);
                         if let Err(error) = self.session.choose_row(row) {
-                            self.status = Some(format!("choice row {} failed: {error}", row + 1));
+                            self.set_feedback(format!("choice row {} failed: {error}", row + 1));
                         } else {
                             self.hovered_dialogue_row = None;
                         }
@@ -1347,7 +1356,7 @@ impl GameWindowApp {
                 (0..count).find(|&index| UI_LAYOUT.dialogue.choice_row(index).contains(cx, cy));
             if let Some(row) = hit {
                 if let Err(error) = self.session.choose_row(row) {
-                    self.status = Some(format!("choice row {} failed: {error}", row + 1));
+                    self.set_feedback(format!("choice row {} failed: {error}", row + 1));
                 } else {
                     self.hovered_dialogue_row = None;
                 }

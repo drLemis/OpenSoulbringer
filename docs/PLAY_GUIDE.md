@@ -77,11 +77,19 @@ the row under the pointer. During a spoken line, it advances the line. In the
 world, it attacks the nearest living target.
 
 The attack uses a 1200 ms attack window and a 2500 ms cooldown. A target must
-be within 1200 world units. The status line shows damage, cooldown, and other
-results. The talk control posts the interaction topic `i<CHARACTER_ID>` for
-the nearest living character within 1200 world units. For example, `E` near
-Allis posts `iALLIS`. The dialogue starts on the next simulation tick when
-the level script has a matching interaction.
+be within 1200 world units. A timed HUD message above the bottom bar shows
+damage, cooldown, interaction, save, and gamma results. The talk control posts
+the interaction topic `i<CHARACTER_ID>` for the nearest living character
+within 1200 world units. For example, `E` near Allis posts `iALLIS`. The
+dialogue starts on the next simulation tick when the level script has a
+matching interaction.
+
+Script `Message` and `MessageId` text uses the same HUD message area. Each
+message lasts for its script duration. A message with no duration stays until
+another message replaces it or the map resets. The enemy bar shows the current
+combat target or the nearest engaged enemy. The compass shows the player
+heading. The top-right weapon box shows the held item or the equipped weapon.
+The diagnostic status line remains for menu errors and warnings.
 
 ## 4. Menus and screens
 
@@ -175,6 +183,17 @@ and captured frames do not apply gamma.
   windowed inventory screen yet.
 - Attack uses the nearest living target in range. It does not use mouse hover
   or a target cursor yet. Talk uses the nearest living character.
+- The HUD enemy bar uses the explicit combat target, the recent player damage
+  target, or the nearest engaged enemy. The exact original enemy-bar selection
+  rule remains open research.
+- The compass needle follows the player facing. The original stuck-compass
+  flag and needle rule remain open research.
+- The weapon box uses procedural silhouettes for the equipped or held item
+  family. It does not draw the original bucket-4 UI 3D model yet.
+- The HUD draws up to four active script messages with the newest at the
+  bottom. `MessageId` text resolves through the English UI localization files.
+- A diagnostic status line remains for menu errors, warnings, and rare
+  windowed errors. Gameplay feedback uses the HUD message path.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
   the original fixed placeholder composition for replay parity.
 - Audio uses the configured device when available. Without a device, the

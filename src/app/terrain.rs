@@ -36,7 +36,10 @@ use crate::save::CameraSection;
 use crate::session::GameSession;
 use crate::world::{PlayerStart, WorldMap};
 
-use super::common::hud_view_from_session;
+use super::common::{
+    compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
+    hud_weapon_from_session,
+};
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
 /// camera target must move before terrain/object meshes are rebuilt.
@@ -319,22 +322,27 @@ pub fn select_camera(
 
 /// Build the render3d HUD state from the live session.
 ///
-/// Health and mana come from the player character. The enemy bar is suppressed
-/// because the arrival reference frame has no enemy bar and the exact
-/// original enemy-bar selection rule is still open. Other HUD overlays match
-/// `HudState::reference_arrival()`; `cursor` selects the software cursor
-/// position (replay parity uses `CURSOR_DEST`).
+/// Health and mana come from the player character. The enemy bar follows the
+/// player's combat target or nearest engaged enemy, messages mirror active
+/// `presentation.hud_messages`, the weapon box follows the held/equipped
+/// inventory item, and the compass needle follows the player heading. All
+/// lookups are read-only; `cursor` selects the software cursor position
+/// (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
     let view = hud_view_from_session(session);
+    let weapon = hud_weapon_from_session(session);
     HudState {
         health: view.health,
         mana: view.mana,
-        enemy_health: None,
+        enemy_health: view.enemy_health,
         labels: true,
         slot_dots: true,
-        weapon_sword: true,
+        weapon_sword: weapon.is_some(),
+        weapon,
+        messages: hud_messages_from_session(session),
         cursor,
         compass: true,
+        compass_needle: compass_needle_from_session(session),
     }
 }
 

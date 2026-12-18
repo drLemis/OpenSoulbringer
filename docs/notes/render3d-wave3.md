@@ -5,6 +5,10 @@ within `src/render3d/**`, `tests/render3d*.rs`, `examples/render3d_*.rs`,
 captures under `captures/parity_render3d/`, and this note. No parity gate is
 claimed (full-frame diff is still far above 2% at tolerance 2).
 
+Dynamic HUD state added later in P8.1.4 is recorded in
+`docs/notes/hud-feedback.md` (script messages, enemy bar, compass needle, and
+equipped weapon display).
+
 ## Diagnostics: `eriv_full_capture_camera.png` vs `captures/original/map-eriv.png`
 
 Diff heatmap saved as `captures/parity_render3d/eriv_full_capture_camera_diff.png`.
@@ -110,7 +114,9 @@ Samples updated: `captures/parity_render3d/eriv_full_capture_camera.png`,
    and fills contain ±1 RGB565-step variants not produced by direct nearest or
    bilinear sampling of the decoded pages. Likely a D3D7 filtering/modulation
    or dithering state not yet identified; this dominates the right column and
-   bottom bar residuals. Compass/weapon sword remain approximate.
+   bottom bar residuals. Compass/weapon sword remain approximate. P8.1.4 added
+   dynamic compass needle and equipped-item shapes; the original HUD colour
+   and filter path remains open.
 2. **Camera sub-pixel pose**: within 0-1 px of reference landmarks, but
    high-frequency cobble/snow textures flip texels under tolerance 2.
 3. **Player character**: `.ty7` profile/part assembly and the exact arrival

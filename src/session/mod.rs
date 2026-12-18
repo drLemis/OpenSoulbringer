@@ -677,6 +677,22 @@ impl GameSession {
         &self.presentation
     }
 
+    /// Queue a transient HUD message from a non-script feedback path (for
+    /// example a windowed attack or save result). The message expires after
+    /// `duration_ticks` session ticks and does not emit `SessionEvent::Message`
+    /// or touch the script message history.
+    pub fn push_hud_message(&mut self, text: impl Into<String>, duration_ticks: u32) {
+        self.presentation.hud_messages.push(HudMessage {
+            text: text.into(),
+            duration: None,
+            remaining_ticks: Some(duration_ticks.max(1)),
+        });
+        if self.presentation.hud_messages.len() > 64 {
+            let drain = self.presentation.hud_messages.len() - 64;
+            self.presentation.hud_messages.drain(0..drain);
+        }
+    }
+
     /// Typed quest log entries (`QLAdd` / `QLRemove` / `QLDelete`).
     pub fn quest_log(&self) -> &QuestLog {
         &self.quest_log
