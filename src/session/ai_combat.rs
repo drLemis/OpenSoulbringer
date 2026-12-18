@@ -1735,6 +1735,11 @@ impl GameSession {
         match outcome {
             Ok(CommandOutcome::Applied) => {
                 self.mirror_ai_to_entities();
+                if is_finite_tracked_control_command(command) {
+                    if let Some(character) = args.first() {
+                        let _ = self.dialogue.begin_control_action(character);
+                    }
+                }
                 Ok(())
             }
             Ok(CommandOutcome::Rejected(reason)) => Err(SessionError::Ai(format!(
@@ -1791,6 +1796,14 @@ impl GameSession {
         match outcome {
             Ok(CommandOutcome::Applied) => {
                 self.mirror_ai_to_entities();
+                if args
+                    .get(1)
+                    .is_some_and(|subcommand| is_finite_tracked_control_command(subcommand))
+                {
+                    if let Some(character) = args.first() {
+                        let _ = self.dialogue.begin_control_action(character);
+                    }
+                }
                 Ok(true)
             }
             Ok(CommandOutcome::Rejected(reason)) => Err(SessionError::Ai(format!(
@@ -2110,6 +2123,17 @@ impl GameSession {
             )
             .collect()
     }
+}
+
+/// Commands whose controller finishes on its own and must hold `UUComplete`
+/// until then. Persistent follow/wander/engage/attack controllers and instant
+/// commands (`face`, `stopc`) are intentionally excluded so `UUComplete`
+/// cannot hang forever on them.
+fn is_finite_tracked_control_command(command: &str) -> bool {
+    matches!(
+        command.to_ascii_lowercase().as_str(),
+        "movec" | "movecdir" | "lookat" | "lookatturn"
+    )
 }
 
 fn should_route_ai_script_command(lower: &str) -> bool {

@@ -1079,6 +1079,7 @@ fn dialogue_uucomplete_waits_for_character_control_action() {
 
     dialogue.begin_control_action("P").expect("begin");
     assert!(dialogue.has_pending_control("p"));
+    assert_eq!(dialogue.pending_control_names(), vec!["p".to_owned()]);
     assert_eq!(
         dialogue.handle_command("UUComplete", &["P"]),
         Ok(CommandOutcome::WaitCharacter {
@@ -1126,6 +1127,15 @@ fn dialogue_uucomplete_waits_for_character_control_action() {
         Ok(CommandOutcome::Completed)
     );
     dialogue.complete_control_action("P");
+    dialogue.begin_control_action("B").expect("begin B");
+    dialogue.begin_control_action("A").expect("begin A");
+    assert_eq!(
+        dialogue.pending_control_names(),
+        vec!["a".to_owned(), "b".to_owned()]
+    );
+    dialogue.clear_pending_controls();
+    assert!(dialogue.pending_control_names().is_empty());
+    assert!(!dialogue.has_pending_control("A"));
     assert_eq!(dialogue.tick_count(), 3);
 }
 

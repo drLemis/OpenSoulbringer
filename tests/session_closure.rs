@@ -2,6 +2,7 @@
 mod common;
 
 use common::Fixture;
+use opensoulbringer::animation::AnimationClipKind;
 use opensoulbringer::audio::{AudioEventKind, SfxTarget};
 use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
 use opensoulbringer::session::{
@@ -829,6 +830,252 @@ fn capture_notifications_sword_quest_controls_and_sequences() {
             .map(String::as_str),
         Some("cM_C")
     );
+}
+
+#[test]
+fn scripted_cutscene_moves_and_animates_during_waits_and_captures() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "118,118,0.0,64,64\r\npSTART\r\nNULL\r\n",
+            "618,118,0.0,64,64\r\npFAR\r\nNULL\r\n",
+        ),
+    );
+    let mut session = make_session(&fixture, 31);
+    session.load_map("demo").expect("load demo");
+    spawn_character(&mut session, "ALLIS", 150, 150);
+    session
+        .load_script_source(
+            "cutscene.s",
+            concat!(
+                "VIG CutsceneProbe FALSE\n",
+                " Add gg_step_move\n",
+                " MoveC ALLIS pFAR\n",
+                " UUComplete ALLIS\n",
+                " Add gg_step_capture\n",
+                " Capture ALLIS cM_TALK_AGREE1\n",
+                " UUComplete ALLIS\n",
+                " Add gg_cutscene_done\n",
+                "END\n",
+                "VIG CutsceneSayProbe FALSE\n",
+                " MoveC P pFAR\n",
+                " Say Hx0001\n",
+                " Add gg_say_done\n",
+                "END\n",
+                "VIG CutsceneWaitProbe FALSE\n",
+                " MoveC P pFAR\n",
+                " Wait 200\n",
+                " Add gg_wait_done\n",
+                "END\n",
+            ),
+        )
+        .expect("load cutscene probe script");
+
+    let character_position = |session: &GameSession, name: &str| {
+        let character = session
+            .entities()
+            .find_character_by_name(name)
+            .expect("character exists");
+        (character.position.x, character.position.y)
+    };
+
+    // MoveC + UUComplete keeps the actor moving while the script job waits and
+    // its walk clip advances frames.
+    session
+        .run_vig_now("CutsceneProbe")
+        .expect("run cutscene probe");
+    assert!(session.flag("gg_step_move").is_some());
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Character {
+            char_id: "ALLIS".to_owned(),
+            timeout_ticks: None,
+        })
+    );
+    assert!(session.game_snapshot().scripts.pending_job.is_some());
+    let start_position = character_position(&session, "ALLIS");
+
+    session.tick();
+    let tick_one_position = character_position(&session, "ALLIS");
+    assert_ne!(
+        tick_one_position, start_position,
+        "MoveC advances while UUComplete is pending"
+    );
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    assert!(session.flag("gg_step_capture").is_none());
+    let walk_one = session
+        .character_animation("ALLIS")
+        .expect("walk animation");
+    assert!(matches!(
+        walk_one.kind,
+        AnimationClipKind::Walk | AnimationClipKind::Run
+    ));
+    assert!(walk_one.moving);
+
+    session.tick();
+    let tick_two_position = character_position(&session, "ALLIS");
+    assert_ne!(
+        tick_two_position, tick_one_position,
+        "MoveC keeps advancing during the pending script wait"
+    );
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    assert!(session.flag("gg_step_capture").is_none());
+    let walk_two = session
+        .character_animation("ALLIS")
+        .expect("walk animation");
+    assert!(matches!(
+        walk_two.kind,
+        AnimationClipKind::Walk | AnimationClipKind::Run
+    ));
+    assert_ne!(
+        walk_two.frame_index, walk_one.frame_index,
+        "walk animation frames advance across ticks"
+    );
+
+    // Arrival completes the controller and releases UUComplete, but the script
+    // still resumes on the next tick.
+    session.tick();
+    assert!(!session.dialogue().has_pending_control("ALLIS"));
+    assert!(session.flag("gg_step_capture").is_none());
+    assert!(session.game_snapshot().scripts.pending_job.is_some());
+    let arrived = character_position(&session, "ALLIS");
+    let arrived_dx = i32::from(arrived.0) - 650;
+    let arrived_dy = i32::from(arrived.1) - 150;
+    assert!(
+        arrived_dx * arrived_dx + arrived_dy * arrived_dy <= 70 * 70,
+        "MoveC stops within arrival radius of pFAR"
+    );
+
+    // Capture starts after UUComplete and holds a multi-frame pose across its
+    // default 10-tick duration while UUComplete remains pending.
+    session.tick();
+    assert!(session.flag("gg_step_capture").is_some());
+    assert!(session.flag("gg_cutscene_done").is_none());
+    assert!(session.dialogue().has_pending_control("ALLIS"));
+    let capture_start = session
+        .character_animation("ALLIS")
+        .expect("capture animation");
+    assert_eq!(capture_start.kind, AnimationClipKind::Capture);
+    assert_eq!(capture_start.pose.as_deref(), Some("cM_TALK_AGREE1"));
+    assert_eq!(capture_start.frame_index, 0);
+    assert_eq!(capture_start.capture_remaining_ms, Some(1000));
+    for expected_frame in 1..=9u32 {
+        session.tick();
+        assert!(session.flag("gg_cutscene_done").is_none());
+        assert!(session.dialogue().has_pending_control("ALLIS"));
+        let frame = session.character_animation("ALLIS").expect("capture frame");
+        assert_eq!(frame.kind, AnimationClipKind::Capture);
+        assert_eq!(frame.frame_index, expected_frame);
+        assert_eq!(frame.pose.as_deref(), Some("cM_TALK_AGREE1"));
+        assert_eq!(
+            session
+                .entities()
+                .find_character_by_name("ALLIS")
+                .and_then(|character| character.ai.animation.as_deref()),
+            Some("cM_TALK_AGREE1")
+        );
+    }
+
+    // Capture expiry clears entity.ai.animation, completes UUComplete, and
+    // leaves the last-capture map intact; the script finishes on the next tick.
+    session.tick();
+    assert!(session.flag("gg_cutscene_done").is_none());
+    assert!(!session.dialogue().has_pending_control("ALLIS"));
+    assert!(!session.presentation().active_captures.contains_key("allis"));
+    assert_eq!(
+        session
+            .presentation()
+            .captures
+            .get("allis")
+            .map(String::as_str),
+        Some("cM_TALK_AGREE1")
+    );
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("ALLIS")
+            .and_then(|character| character.ai.animation.as_deref()),
+        None
+    );
+    let expired = session
+        .character_animation("ALLIS")
+        .expect("expired animation");
+    assert_eq!(expired.kind, AnimationClipKind::Idle);
+    assert_eq!(expired.pose, None);
+    assert_eq!(expired.capture_remaining_ms, None);
+    session.tick();
+    assert!(session.flag("gg_cutscene_done").is_some());
+    assert!(session.game_snapshot().scripts.pending_job.is_none());
+
+    // MoveC keeps moving through a blocking Say wait.
+    session
+        .execute_action("MoveC_1tel", &["P", "DM_hut_in", "pSTART", "run"])
+        .expect("place P at pSTART");
+    assert_eq!(character_position(&session, "P"), (150, 150));
+    session
+        .run_vig_now("CutsceneSayProbe")
+        .expect("run say probe");
+    assert!(session.dialogue().is_speaking());
+    let mut moved_during_speech = 0usize;
+    let mut last_position = character_position(&session, "P");
+    for _ in 0..30 {
+        if session.flag("gg_say_done").is_some() {
+            break;
+        }
+        let speaking = session.dialogue().is_speaking();
+        session.tick();
+        let current = character_position(&session, "P");
+        if speaking && current != last_position {
+            moved_during_speech += 1;
+        }
+        last_position = current;
+    }
+    assert!(
+        moved_during_speech >= 2,
+        "MoveC must move during Say, moved {moved_during_speech} ticks"
+    );
+    assert!(session.flag("gg_say_done").is_some());
+    assert!(session.game_snapshot().scripts.pending_job.is_none());
+
+    // MoveC keeps moving during a clock Wait.
+    session
+        .execute_action("MoveC_1tel", &["P", "DM_hut_in", "pSTART", "run"])
+        .expect("place P at pSTART again");
+    session
+        .run_vig_now("CutsceneWaitProbe")
+        .expect("run wait probe");
+    assert!(matches!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Clock { .. })
+    ));
+    let mut moved_during_wait = 0usize;
+    let mut last_position = character_position(&session, "P");
+    for _ in 0..30 {
+        if session.flag("gg_wait_done").is_some() {
+            break;
+        }
+        let waiting_on_clock = matches!(
+            session.game_snapshot().scripts.pending_wait,
+            Some(PendingWaitSnapshot::Clock { .. })
+        );
+        session.tick();
+        let current = character_position(&session, "P");
+        if waiting_on_clock && current != last_position {
+            moved_during_wait += 1;
+        }
+        last_position = current;
+    }
+    assert!(
+        moved_during_wait >= 2,
+        "MoveC must move during Wait, moved {moved_during_wait} ticks"
+    );
+    assert!(session.flag("gg_wait_done").is_some());
+    assert!(session.game_snapshot().scripts.pending_job.is_none());
+    assert_eq!(session.script_errors(), &[]);
 }
 
 #[test]

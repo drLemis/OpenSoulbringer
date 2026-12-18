@@ -3,7 +3,9 @@ mod common;
 
 use common::Fixture;
 use opensoulbringer::entity::{Alignment, CharacterSpawn, WorldPosition};
-use opensoulbringer::session::{GameSession, SessionConfig, SessionError, SessionEvent};
+use opensoulbringer::session::{
+    GameSession, PendingWaitSnapshot, SessionConfig, SessionError, SessionEvent,
+};
 
 fn make_session(fixture: &Fixture, seed: u64) -> GameSession {
     GameSession::new(SessionConfig::new(&fixture.root).with_seed(seed)).expect("session")
@@ -860,13 +862,58 @@ fn p1_g8_g9_filters_sight_controls_cart_and_special_predicates() {
         .execute_action("Capture", &["TARGET", "cM_POINT"])
         .expect("Capture");
     assert!(!eval_condition(&mut session, "CC-TARGET"));
+    assert!(session.dialogue().has_pending_control("TARGET"));
+    session
+        .execute_action("UUComplete", &["TARGET"])
+        .expect("UUComplete capture");
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Character {
+            char_id: "TARGET".to_owned(),
+            timeout_ticks: None,
+        })
+    );
+    for _ in 0..9 {
+        session.tick();
+        assert!(session.dialogue().has_pending_control("TARGET"));
+        assert!(
+            session
+                .presentation()
+                .active_captures
+                .contains_key("target")
+        );
+    }
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Character {
+            char_id: "TARGET".to_owned(),
+            timeout_ticks: None,
+        })
+    );
     session.tick();
+    assert!(!session.dialogue().has_pending_control("TARGET"));
+    assert_eq!(session.game_snapshot().scripts.pending_wait, None);
     assert!(eval_condition(&mut session, "CC-TARGET"));
+
     session
         .execute_action("MoveC", &["TARGET", "DM_start"])
         .expect("MoveC");
     assert!(!eval_condition(&mut session, "CC-TARGET"));
+    assert!(session.dialogue().has_pending_control("TARGET"));
+    session
+        .execute_action("UUComplete", &["TARGET"])
+        .expect("UUComplete MoveC");
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Character {
+            char_id: "TARGET".to_owned(),
+            timeout_ticks: None,
+        })
+    );
     session.execute_action("StopC", &["TARGET"]).expect("StopC");
+    session.tick();
+    assert!(!session.dialogue().has_pending_control("TARGET"));
+    assert_eq!(session.game_snapshot().scripts.pending_wait, None);
     assert!(eval_condition(&mut session, "CC-TARGET"));
 
     // GOTORE- counts diingot in the player backpack.

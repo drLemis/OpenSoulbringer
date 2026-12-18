@@ -1062,6 +1062,17 @@ impl Dialogue {
             .contains(&char_id.to_ascii_lowercase())
     }
 
+    /// Return pending control character keys in deterministic order.
+    pub fn pending_control_names(&self) -> Vec<String> {
+        self.pending_controls.iter().cloned().collect()
+    }
+
+    /// Clear all pending control actions and any active character wait.
+    pub fn clear_pending_controls(&mut self) {
+        self.pending_controls.clear();
+        self.active_char_wait = None;
+    }
+
     /// Mark a character's control action as in progress for `UUComplete`.
     pub fn begin_control_action(&mut self, char_id: &str) -> Result<(), DialogueError> {
         validate_character_id("begin_control_action", char_id)?;

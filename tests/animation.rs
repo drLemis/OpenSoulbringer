@@ -115,7 +115,8 @@ fn capture_commands_complete_and_return_to_idle() {
     session.load_map("demo").expect("load demo");
     spawn_character(&mut session, "SEQ", 240, 282);
 
-    // Direct Capture with no duration lasts one session tick.
+    // Direct Capture with no duration uses the 10-tick (1 second) default,
+    // advances a frame every tick, and clears animation state on expiry.
     session
         .execute_action("Capture", &["SEQ", "cM_DIRECT"])
         .expect("Capture");
@@ -125,11 +126,59 @@ fn capture_commands_complete_and_return_to_idle() {
     assert_eq!(direct.kind, AnimationClipKind::Capture);
     assert_eq!(direct.clip, "cM_DIRECT");
     assert_eq!(direct.pose.as_deref(), Some("cM_DIRECT"));
-    assert_eq!(direct.capture_remaining_ms, Some(100));
-    session.tick();
+    assert_eq!(direct.capture_remaining_ms, Some(1000));
+    assert_eq!(direct.frame_count, 10);
+    assert_eq!(direct.frame_index, 0);
     assert_eq!(
-        session.character_animation("SEQ").unwrap().kind,
-        AnimationClipKind::Idle
+        session
+            .entities()
+            .find_character_by_name("SEQ")
+            .and_then(|character| character.ai.animation.as_deref()),
+        Some("cM_DIRECT")
+    );
+    let mut last_frame = direct.frame_index;
+    for expected_frame in 1..10u32 {
+        session.tick();
+        let frame = session.character_animation("SEQ").expect("capture tick");
+        assert_eq!(frame.kind, AnimationClipKind::Capture);
+        assert_eq!(frame.pose.as_deref(), Some("cM_DIRECT"));
+        assert_eq!(frame.frame_index, expected_frame);
+        assert_ne!(frame.frame_index, last_frame);
+        last_frame = frame.frame_index;
+    }
+    assert_eq!(last_frame, 9);
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("SEQ")
+            .and_then(|character| character.ai.animation.as_deref()),
+        Some("cM_DIRECT"),
+        "capture animation remains active through its duration"
+    );
+    session.tick();
+    let expired = session
+        .character_animation("SEQ")
+        .expect("expired capture animation");
+    assert_eq!(expired.kind, AnimationClipKind::Idle);
+    assert_eq!(expired.pose, None);
+    assert_eq!(expired.capture_remaining_ms, None);
+    assert!(session.presentation().active_captures.is_empty());
+    assert_eq!(
+        session
+            .presentation()
+            .captures
+            .get("seq")
+            .map(String::as_str),
+        Some("cM_DIRECT"),
+        "last capture map stays intact after expiry"
+    );
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("SEQ")
+            .and_then(|character| character.ai.animation.as_deref()),
+        None,
+        "expired capture clears entity AI animation"
     );
 
     // TDCapture with a duration advances capture frames and then completes.
@@ -159,6 +208,13 @@ fn capture_commands_complete_and_return_to_idle() {
     assert_eq!(completed.pose, None);
     assert_eq!(completed.capture_remaining_ms, None);
     assert!(session.presentation().active_captures.is_empty());
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("SEQ")
+            .and_then(|character| character.ai.animation.as_deref()),
+        None
+    );
 
     // TDCapture and TCapture also select distinct capture clips.
     session
