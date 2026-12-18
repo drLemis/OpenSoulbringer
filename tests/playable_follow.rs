@@ -10,13 +10,15 @@ use opensoulbringer::app::cli::PlayArgs;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
 use opensoulbringer::app::terrain::{
-    CameraPreference, CameraSource, TerrainView, follow_camera, follow_camera_for_position,
-    follow_position_for_session, project_world_position, select_camera,
+    CameraPreference, CameraSource, CharacterProfileIndex, TerrainView, follow_camera,
+    follow_camera_for_position, follow_position_for_session, project_world_position,
+    resolve_profile_for_character, select_camera,
 };
 use opensoulbringer::combat::{AttackPhase, CombatEvent};
 use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::{
-    Projection, ScreenMapping, default_camera, quantize_rgb565_buffer,
+    CharacterPages, CharacterProfile, Projection, ScreenMapping, default_camera,
+    quantize_rgb565_buffer,
 };
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::session::{
@@ -384,6 +386,109 @@ fn follow_scene_uses_character_profile_sprite_when_present() {
 }
 
 #[test]
+fn set_pcmodel_changes_player_profile_resolution() {
+    let fixture = terrain_fixture();
+    let minimal_ty7 = "renders=0\r\nflags=0000\r\n";
+    fixture.write_text("data/PCStage1/PCStage1/HEAD.ty7", minimal_ty7);
+    fixture.write_text("data/PCStage2/PCStage2/HEAD.ty7", minimal_ty7);
+    let mut session = session_with_demo(&fixture.root);
+    let world = session.map().expect("world");
+    let index = CharacterProfileIndex::scan(&fixture.root, world.level_dir(), &world.entry().code);
+    let player = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("player")
+        .clone();
+    assert!(resolve_profile_for_character(&index, &session, &player).is_none());
+
+    session
+        .execute_action("SetPCModel", &["PCstage1"])
+        .expect("SetPCModel PCstage1");
+    let first = resolve_profile_for_character(&index, &session, &player).expect("PCStage1");
+    assert_eq!(first.folder.to_ascii_lowercase(), "pcstage1");
+
+    session
+        .execute_action("SetPCModel", &["PCstage2"])
+        .expect("SetPCModel PCstage2");
+    let second = resolve_profile_for_character(&index, &session, &player).expect("PCStage2");
+    assert_eq!(second.folder.to_ascii_lowercase(), "pcstage2");
+    assert_ne!(first.folder, second.folder);
+}
+
+#[test]
+fn missing_or_invalid_profile_uses_marker_with_warning() {
+    let fixture = terrain_fixture();
+    fixture.write_text(
+        "levels/demo/DP1/BadModel/HEAD.ty7",
+        "renders=1\r\nflags=0000\r\n",
+    );
+    let mut session = session_with_demo(&fixture.root);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+    let before = render_scene(&mut renderer, &mut view, &session);
+
+    let mut missing = CharacterSpawn::new("MYSTERY", "no_such_profile");
+    missing.position = WorldPosition::new(220, 282, 0);
+    missing.hp = 100;
+    missing.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(missing)
+        .expect("spawn missing-profile character");
+    let mut invalid = CharacterSpawn::new("BAD", "BadModel");
+    invalid.position = WorldPosition::new(240, 300, 0);
+    invalid.hp = 100;
+    invalid.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(invalid)
+        .expect("spawn invalid-profile character");
+    let with_fallback = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(before, with_fallback);
+    let warnings = view.warnings().join("\n");
+    assert!(
+        warnings.contains("character profile missing for 'MYSTERY'")
+            && warnings.contains("fallback marker"),
+        "warnings: {warnings}"
+    );
+    assert!(
+        warnings.contains("character profile 'BadModel' failed to load")
+            && warnings.contains("fallback marker"),
+        "warnings: {warnings}"
+    );
+
+    if let Some(id) = session
+        .entities_mut()
+        .find_character_by_name("MYSTERY")
+        .map(|character| character.id)
+    {
+        let _ = session
+            .entities_mut()
+            .character_mut(id)
+            .map(|character| character.set_hp(0));
+    }
+    if let Some(id) = session
+        .entities_mut()
+        .find_character_by_name("BAD")
+        .map(|character| character.id)
+    {
+        let _ = session
+            .entities_mut()
+            .character_mut(id)
+            .map(|character| character.set_hp(0));
+    }
+    let after_dead = render_scene(&mut renderer, &mut view, &session);
+    assert_eq!(before, after_dead, "dead characters are not drawn");
+    view.release(&mut renderer);
+}
+
+#[test]
 fn player_attack_is_deterministic_and_reports_reasons() {
     let fixture = terrain_fixture();
     let mut a = session_with_demo(&fixture.root);
@@ -701,6 +806,126 @@ fn real_data_follow_rebuild_cost_and_visible_characters() {
         view.stats().triangles_emitted
     );
     assert!(frame.iter().any(|&byte| byte != 0));
+    view.release(&mut renderer);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn real_data_eriv_character_profiles_resolve_and_render() {
+    let root = std::env::var_os("SOULBRINGER_GAME_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("set SOULBRINGER_GAME_DIR to the original game root");
+    let mut session =
+        GameSession::new(SessionConfig::new(&root).with_seed(0)).expect("real session");
+    session.load_map("eriv").expect("load eriv");
+    let world = session.map().expect("world");
+    let index = CharacterProfileIndex::scan(&root, world.level_dir(), &world.entry().code);
+    assert!(!index.is_empty());
+    let expected = [
+        ("P", "pcstage1"),
+        ("ALLIS", "allisham"),
+        ("ER_BRIG_2", "brigand1"),
+        ("ER_SPIDER_2", "spider"),
+    ];
+    let mut resolved = Vec::new();
+    for (name, expected_folder) in expected {
+        let character = session
+            .entities()
+            .find_character_by_name(name)
+            .unwrap_or_else(|| panic!("missing character {name}"))
+            .clone();
+        let location = resolve_profile_for_character(&index, &session, &character)
+            .unwrap_or_else(|| panic!("no profile for {name} ({})", character.profile));
+        eprintln!(
+            "eriv {name}: script_profile={} resolved_folder={} dir={}",
+            character.profile,
+            location.folder,
+            location.dir.display()
+        );
+        assert_eq!(
+            location.folder.to_ascii_lowercase(),
+            expected_folder,
+            "unexpected profile for {name}"
+        );
+        CharacterProfile::load(&location.dir)
+            .unwrap_or_else(|error| panic!("profile load failed for {name}: {error}"));
+        CharacterPages::load_for_profile(&location.dir)
+            .unwrap_or_else(|error| panic!("pages load failed for {name}: {error}"));
+        resolved.push(location.folder.to_ascii_lowercase());
+    }
+    resolved.sort();
+    resolved.dedup();
+    assert_eq!(resolved.len(), 4, "all four profiles must differ");
+
+    // Bring all four living characters on screen around the follow target.
+    let start = follow_position_for_session(world, &session).expect("start");
+    let placements = [
+        ("ALLIS", -180.0, -120.0),
+        ("ER_BRIG_2", 180.0, -120.0),
+        ("ER_SPIDER_2", 0.0, 160.0),
+    ];
+    let mut updates = Vec::new();
+    for (name, dx, dy) in placements {
+        let x = (start[0] + dx).round() as i32;
+        let y = (start[1] + dy).round() as i32;
+        let z = world.height_at(x, y).unwrap_or(0);
+        updates.push((name, WorldPosition::new(x as u16, y as u16, z)));
+    }
+    for (name, position) in updates {
+        session
+            .entities_mut()
+            .character_by_name_mut(name)
+            .expect("character")
+            .position = position;
+    }
+
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+    let frame = render_scene(&mut renderer, &mut view, &session);
+    assert!(frame.iter().any(|&byte| byte != 0));
+    let warnings = view.warnings().join("\n");
+    assert!(
+        !warnings.contains("character profile")
+            && !warnings.contains("character pages")
+            && !warnings.contains("fallback marker"),
+        "real profiles must render without fallback warnings: {warnings}"
+    );
+
+    // Killing each positioned character changes the frame, proving its sprite
+    // is drawn (and dead characters are omitted).
+    let mut previous = frame;
+    for name in ["ALLIS", "ER_BRIG_2", "ER_SPIDER_2"] {
+        if let Some(id) = session
+            .entities_mut()
+            .find_character_by_name(name)
+            .map(|character| character.id)
+        {
+            let _ = session
+                .entities_mut()
+                .character_mut(id)
+                .map(|character| character.set_hp(0));
+        }
+        let frame = render_scene(&mut renderer, &mut view, &session);
+        assert_ne!(previous, frame, "killing {name} must change the frame");
+        previous = frame;
+    }
+
+    session
+        .execute_action("SetPCModel", &["PCstage2"])
+        .expect("SetPCModel PCstage2");
+    let player = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("player")
+        .clone();
+    let changed = resolve_profile_for_character(&index, &session, &player).expect("PCStage2");
+    assert_eq!(changed.folder.to_ascii_lowercase(), "pcstage2");
     view.release(&mut renderer);
 }
 

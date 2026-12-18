@@ -78,8 +78,11 @@ the player can walk between the boat, pier, and shore. Movement slides along
 blocked walls when only one axis is open. Living characters, map objects,
 closed doors, and carts also block movement. Living characters near the
 player appear in the world.
-The player uses the existing character sprite path when the level supplies
-the profile. Other characters use colored markers when no profile is wired.
+In follow mode, every living character uses its resolved `.ty7` profile.
+The player profile honors `SetPCModel` (for example `PCstage1`). Other
+characters use their character profile and `cinfo.dat` model mappings. Dead
+characters are not drawn. A warning and a colored fallback marker appear only
+when a profile is missing or fails to load.
 
 The left mouse button acts on dialogue first. During a choice menu, it selects
 the row under the pointer. During a spoken line, it advances the line. In the
@@ -223,13 +226,16 @@ and captured frames do not apply gamma.
 - This preview is playable, but it is not complete parity with the original
   game. The parity campaign continues.
 - The follow camera updates the terrain and object meshes in steps of at
-  least 128 world units. The player marker can shift slightly between rebuild
+  least 128 world units. Character sprites can shift slightly between rebuild
   steps. Script camera cuts and pans rebuild on each changed camera pose.
 - Script camera interpolation is a deterministic linear move over the session
   move ticks. Exact original camera easing curves and `FreeCam` collision
   behavior remain open research.
-- Character art for other characters uses colored markers. The player uses
-  the existing `Brigand1` placeholder sprite when the level provides it.
+- Follow mode draws each living character from its resolved `.ty7` profile
+  with facing, elevation, and animation clip/frame pose. A profile or part
+  that is missing or fails to load uses a colored fallback marker and logs a
+  warning. Exact original part transforms and animation frames remain
+  approximations.
 - The windowed inventory supports use, equip, unequip, drop, examine, filter,
   and mouse action buttons. It does not show item icon sprites (it shows the
   icon key), drag-and-drop, Hex/sack boxes, nested container browsing, or shop
@@ -250,7 +256,7 @@ and captured frames do not apply gamma.
   decoded. Target arrow keys use the page-12 table by default. Original
   executable behavior for the contradictory page-18 mapping is still open.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
-  the original fixed placeholder composition for replay parity.
+  the fixed placeholder character composition for replay and capture parity.
 - Audio uses the configured device when available. Without a device, the
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke

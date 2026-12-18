@@ -41,8 +41,9 @@ pub use pages::{
     quantize_rgb565_buffer,
 };
 pub use sprites::{
-    CharacterPages, CharacterProfile, PartParameter, SelectedPart, SpriteCache, SpriteQuad,
-    Ty7Part, Ty7Record, compose_character_sprites, parse_parameter_text, select_profile_frames,
+    CharacterAnimationPose, CharacterPages, CharacterProfile, PartParameter, SelectedPart,
+    SpriteCache, SpriteQuad, Ty7Part, Ty7Record, compose_character_sprites,
+    compose_character_sprites_animated, parse_parameter_text, select_profile_frames,
     sprite_quad_for_part,
 };
 pub use terrain::{
