@@ -328,9 +328,11 @@ Commands:
 
 - `s_ai.sav` polymorphic body is still opaque; typed AI/combat state is not
   written back. Save/load rebuilds actors from entities and resets combat.
-- Attack hit collision is simplified to the AI `AttackRequest` target/range
-  check; there is no sweep, line-of-sight, faction/relation table, or `can_be_hit`
-  query in the combat module beyond the bridge filter.
+- Player and AI melee attacks now share `combat::spatial` range, arc, and
+  line-of-sight checks and collision blockers (see `docs/notes/combat-targeting.md`).
+  Collision shapes are fallback circles/AABBs because `.col` extents, character
+  extents, and door/cart extents are not decoded. Faction/relation tables and a
+  full combat-module `can_be_hit` query remain open.
 - `AddControl` wrapper subcommands (`Filter`, `Capture`, `DelayControl`,
   `PushControl`, `PopControl`, ...) remain recorded session control hooks rather
   than full AI sequences; standalone unsupported AI commands still record

@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::entity::{Character, WorldPosition};
+use crate::entity::{Character, CharacterId, WorldPosition};
 use crate::render3d::{
     Camera, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel, ObjectMesh,
     ObjectRenderOptions, Projection, SnowOptions, SpriteCache, SpriteQuad, TerrainMesh,
@@ -231,6 +231,65 @@ pub fn follow_camera_for_session(base: Camera, world: &WorldMap, session: &GameS
         Some(position) => follow_camera_for_position(base, world, position),
         None => follow_camera_for_position(base, world, default_follow_position(world)),
     }
+}
+
+/// Screen-space hit radius for pointer target hover/click.
+pub const TARGET_SCREEN_RADIUS: f32 = 30.0;
+/// Vertical offset from the projected feet anchor to the body center.
+pub const TARGET_SCREEN_Y_OFFSET: f32 = 28.0;
+
+/// Resolve the living non-player character nearest to `pointer` in screen
+/// pixels. Characters are projected from their world positions through
+/// `camera`; tie-break is pixel distance then character id.
+///
+/// This is an app-level approximation: the original uses cursor state and
+/// world click tests (`docs/reference/manual-parity.md`), and exact screen
+/// hit shapes are not decoded.
+pub fn target_character_at_screen_position(
+    session: &GameSession,
+    world: Option<&WorldMap>,
+    camera: Camera,
+    size: (u32, u32),
+    pointer: (f32, f32),
+    radius: f32,
+) -> Option<CharacterId> {
+    if !pointer.0.is_finite() || !pointer.1.is_finite() || !radius.is_finite() || radius < 0.0 {
+        return None;
+    }
+    let mut best: Option<(f32, CharacterId)> = None;
+    for character in session.entities().characters() {
+        if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+            continue;
+        }
+        let position = match world {
+            Some(world) => character_world_position(world, character.position),
+            None => [
+                f32::from(character.position.x),
+                f32::from(character.position.y),
+                character.position.z as f32,
+            ],
+        };
+        let Some(anchor) = project_world_position(camera, size, position) else {
+            continue;
+        };
+        let dx = anchor[0] - pointer.0;
+        let dy = anchor[1] - TARGET_SCREEN_Y_OFFSET - pointer.1;
+        let distance_sq = dx * dx + dy * dy;
+        if distance_sq > radius * radius {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_distance, best_id)) => {
+                distance_sq < best_distance
+                    || (distance_sq == best_distance && character.id < best_id)
+            }
+        };
+        if better {
+            best = Some((distance_sq, character.id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 /// Project one character ground position through `camera` for output `size`.
@@ -819,6 +878,60 @@ impl TerrainView {
         Ok(())
     }
 
+    /// Draw hover/selection brackets around living characters in follow mode.
+    /// The selected target uses a warm red reticle; the pointer hover target
+    /// uses a parchment highlight. Static/replay cameras draw nothing so
+    /// replay frames stay unchanged.
+    pub fn draw_target_indicators(
+        &self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        hovered: Option<CharacterId>,
+        selected: Option<CharacterId>,
+    ) -> Result<(), String> {
+        if self.camera_source != CameraSource::Follow {
+            return Ok(());
+        }
+        let world = session.map();
+        let mut targets: Vec<(CharacterId, [f32; 2], Color)> = Vec::new();
+        let mut push = |id: CharacterId, color: Color| -> Result<(), String> {
+            let Some(character) = session.entities().find_character(id) else {
+                return Ok(());
+            };
+            if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                return Ok(());
+            }
+            let position = match world {
+                Some(world) => character_world_position(world, character.position),
+                None => [
+                    f32::from(character.position.x),
+                    f32::from(character.position.y),
+                    character.position.z as f32,
+                ],
+            };
+            let Some(anchor) = project_world_position(self.camera, self.size, position) else {
+                return Ok(());
+            };
+            if !projected_anchor_visible(self.size, anchor) {
+                return Ok(());
+            }
+            targets.push((id, [anchor[0], anchor[1] - TARGET_SCREEN_Y_OFFSET], color));
+            Ok(())
+        };
+        if let Some(id) = hovered {
+            if Some(id) != selected {
+                push(id, Color::rgb(255, 238, 176))?;
+            }
+        }
+        if let Some(id) = selected {
+            push(id, Color::rgb(236, 96, 72))?;
+        }
+        for (_, center, color) in targets {
+            draw_target_bracket(renderer, center, color)?;
+        }
+        Ok(())
+    }
+
     fn draw_follow_characters(
         &mut self,
         renderer: &mut Renderer,
@@ -956,6 +1069,37 @@ fn draw_character_marker(
             ),
         )
         .map_err(|error| format!("character marker draw failed: {error}"))?;
+    Ok(())
+}
+
+fn draw_target_bracket(
+    renderer: &mut Renderer,
+    center: [f32; 2],
+    color: Color,
+) -> Result<(), String> {
+    let [cx, cy] = center;
+    let half_w = 20.0;
+    let half_h = 28.0;
+    let arm = 8.0;
+    let thickness = 2.0;
+    let corners = [
+        (cx - half_w, cy - half_h, 1.0, 1.0),
+        (cx + half_w, cy - half_h, -1.0, 1.0),
+        (cx - half_w, cy + half_h, 1.0, -1.0),
+        (cx + half_w, cy + half_h, -1.0, -1.0),
+    ];
+    for (x, y, sx, sy) in corners {
+        let hx = if sx > 0.0 { x } else { x - arm };
+        let vy = if sy > 0.0 { y } else { y - thickness };
+        renderer
+            .draw_screen_rect(Rect::new(hx, vy, arm, thickness), color)
+            .map_err(|error| format!("target indicator draw failed: {error}"))?;
+        let vx = if sx > 0.0 { x } else { x - thickness };
+        let hy = if sy > 0.0 { y } else { y - arm };
+        renderer
+            .draw_screen_rect(Rect::new(vx, hy, thickness, arm), color)
+            .map_err(|error| format!("target indicator draw failed: {error}"))?;
+    }
     Ok(())
 }
 

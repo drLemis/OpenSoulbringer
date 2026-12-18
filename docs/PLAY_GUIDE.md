@@ -52,7 +52,11 @@ start directly on another map.
 | Action | Control |
 |---|---|
 | Walk | `W`, `A`, `S`, `D`, or the arrow keys |
-| Attack nearest target | `F` or the left mouse button |
+| Target nearest enemy | `Down arrow` (page-12 default policy) |
+| Cancel target | `Up arrow` |
+| Cycle target left or right | `Left arrow` or `Right arrow` |
+| Select target under pointer | Left click a living character |
+| Attack current target, or nearest target in range | `F` or the left mouse button |
 | Talk to nearest character | `E` |
 | Advance or skip dialogue speech | `Space` or the left mouse button |
 | Select a dialogue choice | Left mouse button, or number keys when numbered choices are enabled |
@@ -67,21 +71,37 @@ start directly on another map.
 The player follows the screen center. The terrain and objects scroll when
 the player moves. Pier ramps and platforms (special shape 9) are walkable, so
 the player can walk between the boat, pier, and shore. Movement slides along
-blocked walls when only one axis is open. Living characters near the player
-appear in the world.
+blocked walls when only one axis is open. Living characters, map objects,
+closed doors, and carts also block movement. Living characters near the
+player appear in the world.
 The player uses the existing character sprite path when the level supplies
 the profile. Other characters use colored markers when no profile is wired.
 
 The left mouse button acts on dialogue first. During a choice menu, it selects
 the row under the pointer. During a spoken line, it advances the line. In the
-world, it attacks the nearest living target.
+world, the pointer highlights a living character under the cursor. A left
+click selects that character as the current target and starts an attack. An
+empty click attacks with the current target rule. The selected target has a
+red corner bracket, and the pointer hover target has a gold bracket. The
+status line shows the selected target name, health, and range state.
 
-The attack uses a 1200 ms attack window and a 2500 ms cooldown. A target must
-be within 1200 world units. The status line shows damage, cooldown, and other
-results. The talk control posts the interaction topic `i<CHARACTER_ID>` for
-the nearest living character within 1200 world units. For example, `E` near
-Allis posts `iALLIS`. The dialogue starts on the next simulation tick when
-the level script has a matching interaction.
+The manual prints two different target-arrow tables. Upstream binds the
+page-12 table by default: `Down` selects the nearest enemy and `Up` cancels
+the target. `Left` and `Right` cycle targets. Arrow keys still move the player
+when no target is selected and no enemy is within the combat context range
+(1200 world units). A selected target stays active until it dies, cancels, or
+the map changes. Set `TargetArrowPolicy::CombatProse` in code to use the
+page-18 mapping instead.
+
+The attack uses a 1200 ms attack window and a 2500 ms cooldown. Player and AI
+melee attacks use the same 70-unit hit reach, 120-degree swing cone, and
+line-of-sight check. A target outside reach, outside the cone, or behind a
+blocker takes no damage, and the miss starts no attack cooldown. The status
+line shows hit, damage, cooldown, and miss reasons. The talk control posts the
+interaction topic `i<CHARACTER_ID>` for the nearest living character within
+1200 world units. For example, `E` near Allis posts `iALLIS`. The dialogue
+starts on the next simulation tick when the level script has a matching
+interaction.
 
 ## 4. Menus and screens
 
@@ -141,8 +161,11 @@ else the default camera.
 - Inventory, journal, options, and credits screens are read-only summaries.
   Item use and equip are available through session APIs but not from the
   windowed inventory screen yet.
-- Attack uses the nearest living target in range. It does not use mouse hover
-  or a target cursor yet. Talk uses the nearest living character.
+- Targeting uses a fallback melee cone and circle collision proxies because
+  the original collision shapes, door extents, and cart extents are not
+  decoded. Target arrow keys use the page-12 table by default. Original
+  executable behavior for the contradictory page-18 mapping is still open.
+  Talk uses the nearest living character.
 - Static camera modes (`save`, `default`, `capture`) keep the original fixed
   placeholder composition for replay parity.
 - Audio uses the configured device when available. Without a device, the

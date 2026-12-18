@@ -26,7 +26,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest};
+use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest, WorldPoint};
 use crate::audio::{AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, WavTable, WsfxTable};
 use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
@@ -48,12 +48,14 @@ use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptio
 use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 
 pub use ai_combat::{
-    PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
-    PlayerInteractOutcome,
+    CombatTargetInfo, CombatTargetState, PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE,
+    PLAYER_INTERACT_RANGE, PlayerAttackOutcome, PlayerInteractOutcome, TargetSelectionOutcome,
 };
+use audio_state::SessionAudio;
 pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
+use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub use presentation::{
     AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
     ControlSpec, ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState,
@@ -75,11 +77,9 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
-use audio_state::SessionAudio;
-use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
+pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
 
 /// Small deterministic splitmix64 generator owned by the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +162,8 @@ pub struct GameSession {
     item_effects: ItemEffectRuntime,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
+    /// Manual/app combat target selection (transient; not saved).
+    combat_target_state: CombatTargetState,
     pending_rewards: Vec<RewardHook>,
     combat_event_log: Vec<CombatEvent>,
     baseline_save: Option<SaveData>,
@@ -275,6 +277,7 @@ impl GameSession {
             item_effects: ItemEffectRuntime::new(),
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
+            combat_target_state: CombatTargetState::default(),
             pending_rewards: Vec::new(),
             combat_event_log: Vec::new(),
             baseline_save: None,
@@ -1067,10 +1070,12 @@ impl GameSession {
     // ------------------------------------------------------------------
 
     /// Move the player character `P` by a world-space delta in 24.8 fixed
-    /// units. The target must stay inside the active map and pass the actor
+    /// units. The target must stay inside the active map, pass the actor
     /// walkability query (`WorldMap::walkable_for_actor_at`, which allows
-    /// `hcoll == 0` and shape-9 special surfaces). The height is refreshed
-    /// from `WorldMap::height_at` and the AI actor bridge is synced.
+    /// `hcoll == 0` and shape-9 special surfaces), and pass the shared
+    /// collision sweep against living characters, map objects, closed doors,
+    /// and carts. The height is refreshed from `WorldMap::height_at` and the
+    /// AI actor bridge is synced.
     ///
     /// When a diagonal destination is blocked, X-only then Y-only movement is
     /// tried so the player slides along walls. Returns `true` when the player
@@ -1091,14 +1096,28 @@ impl GameSession {
         };
         let cx = i32::from(current.x);
         let cy = i32::from(current.y);
+        let from = WorldPoint::new(f32::from(current.x), f32::from(current.y));
+        let self_proxy = crate::ai::CollisionProxy::circle(
+            0,
+            0,
+            0,
+            from,
+            crate::combat::CHARACTER_COLLISION_RADIUS,
+            0,
+        );
         let try_target = |target_x: i32, target_y: i32| -> Option<(i32, i32)> {
             if !(0..=i32::from(u16::MAX)).contains(&target_x)
                 || !(0..=i32::from(u16::MAX)).contains(&target_y)
             {
                 return None;
             }
-            world
-                .walkable_for_actor_at(target_x, target_y)
+            if !world.walkable_for_actor_at(target_x, target_y) {
+                return None;
+            }
+            let to = WorldPoint::new(target_x as f32, target_y as f32);
+            let blockers =
+                self.combat_blockers(from, to, &[id], crate::combat::CHARACTER_COLLISION_RADIUS);
+            crate::combat::line_of_sight_clear(from, to, &self_proxy, &blockers)
                 .then_some((target_x, target_y))
         };
         let destination = if dx != 0 && dy != 0 {
@@ -2287,8 +2306,3 @@ fn _keep_imports(
     _: &VoicePartMap,
 ) {
 }
-
-
-
-
-
