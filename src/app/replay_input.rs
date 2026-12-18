@@ -28,6 +28,8 @@
 //! - `screen_move <dx> <dy>`, `screen_next`, `screen_prev`: navigate the top
 //!   screen; `screen_activate`/`screen_confirm`, `screen_back`/`screen_cancel`,
 //!   `screen_yes`, `screen_no`, `screen_toggle` deliver logical screen input.
+//!   `screen_type <text>` types into an editable name field and
+//!   `screen_backspace` deletes the last character.
 //! - `menu_move <dx> <dy>`, `menu_activate`/`menu_confirm`, `menu_back`/
 //!   `menu_cancel`: navigate/activate the main menu.
 //! - `save_slot <slot-or-name>`, `load_slot <slot-or-name>` / `load <target>`:
@@ -52,7 +54,7 @@ pub enum ScreenName {
     LoadGame,
     /// Save Game slot list (`save`).
     SaveGame,
-    /// Options settings summary (`options`).
+    /// Editable options controls (`options`).
     Options,
     /// View-only inventory (`inventory`).
     Inventory,
@@ -151,6 +153,10 @@ pub enum ReplayEvent {
     ScreenNo,
     /// Toggle the top screen prompt.
     ScreenToggle,
+    /// Type text into an editable top-screen name field (save naming).
+    ScreenType(String),
+    /// Delete the last character in an editable top-screen name field.
+    ScreenBackspace,
     /// Navigate the main menu by signed row/column deltas.
     MenuMove { dx: i32, dy: i32 },
     /// Activate the selected main-menu item.
@@ -479,6 +485,18 @@ fn parse_event(tokens: &[&str], line: usize) -> Result<ReplayEvent, String> {
             no_args(command, args, line)?;
             Ok(ReplayEvent::ScreenToggle)
         }
+        "screen_type" | "screen_text" | "type_text" => {
+            if args.is_empty() {
+                return Err(format!(
+                    "line {line}: '{command} <text>' expects text to type"
+                ));
+            }
+            Ok(ReplayEvent::ScreenType(unquote(&args.join(" "))))
+        }
+        "screen_backspace" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::ScreenBackspace)
+        }
         "menu_move" => {
             let (dx, dy) = parse_delta_pair(command, args, line)?;
             Ok(ReplayEvent::MenuMove { dx, dy })
@@ -575,7 +593,7 @@ fn parse_event(tokens: &[&str], line: usize) -> Result<ReplayEvent, String> {
             Ok(ReplayEvent::PalFade(value))
         }
         other => Err(format!(
-            "line {line}: unknown or unsupported replay event '{other}' (expected choose, choose_declared, post_message, move, move_fixed, skip_speech, skip_dialogue, cancel_choice, open_screen, close_screen, screen_move, screen_next, screen_prev, screen_activate, screen_confirm, screen_back, screen_cancel, screen_yes, screen_no, screen_toggle, menu_move, menu_activate, menu_confirm, menu_back, menu_cancel, save_slot, load_slot, load, use_item, equip, fade, palfade, or quit)"
+            "line {line}: unknown or unsupported replay event '{other}' (expected choose, choose_declared, post_message, move, move_fixed, skip_speech, skip_dialogue, cancel_choice, open_screen, close_screen, screen_move, screen_next, screen_prev, screen_activate, screen_confirm, screen_back, screen_cancel, screen_yes, screen_no, screen_toggle, screen_type, screen_backspace, menu_move, menu_activate, menu_confirm, menu_back, menu_cancel, save_slot, load_slot, load, use_item, equip, fade, palfade, or quit)"
         )),
     }
 }

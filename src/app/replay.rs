@@ -617,7 +617,8 @@ impl ReplayUi {
     }
 
     fn save_screen_slot(&mut self, ctx: &AppContext, session: &mut GameSession, slot: i32) {
-        match replay_save_slot(ctx, session, slot) {
+        let name = self.screens.take_pending_save_name();
+        match replay_save_slot_named(ctx, session, slot, name.as_deref()) {
             Ok(dir) => {
                 let slots = list_save_slots(ctx, SlotListPurpose::SaveGame);
                 if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
@@ -685,7 +686,7 @@ impl ReplayUi {
     fn screen_summary(&self) -> ScreenSummary {
         let top_selection = match self.screens.top() {
             Some(Screen::LoadGame(state)) | Some(Screen::SaveGame(state)) => Some(state.selected),
-            Some(Screen::Options(state)) => Some(state.selected_line),
+            Some(Screen::Options(state)) => Some(state.selected),
             Some(Screen::Inventory(state)) => Some(state.selected),
             Some(Screen::Journal(state)) => Some(state.selected),
             Some(Screen::Pause(state)) => Some(state.selected),
@@ -730,13 +731,22 @@ fn replay_save_slot(
     session: &mut GameSession,
     slot: i32,
 ) -> Result<PathBuf, String> {
+    replay_save_slot_named(ctx, session, slot, None)
+}
+
+fn replay_save_slot_named(
+    ctx: &AppContext,
+    session: &mut GameSession,
+    slot: i32,
+    name: Option<&str>,
+) -> Result<PathBuf, String> {
     if ctx.save_dir_override().is_none() {
         return Err(
             "replay save requires --save-dir <scratch> to avoid writing the game root".to_owned(),
         );
     }
     if (0..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
-        save_menu_slot(ctx, session, slot, None, Some(0))
+        save_menu_slot(ctx, session, slot, name, Some(0))
     } else if (-2..crate::save::SAVE_DAT_SLOT_COUNT as i32).contains(&slot) {
         ctx.save_session_slot(session, slot, None)
             .map_err(|error| error.message)
@@ -929,6 +939,24 @@ fn apply_event(
         ReplayEvent::ScreenToggle => {
             screen_step(ui, ScreenInput::Toggle, env, session, renderer, view)
                 .map_err(|error| format!("screen_toggle: {error}"))
+        }
+        ReplayEvent::ScreenType(text) => {
+            if ui.screens.is_empty() {
+                return Err("screen_type: no screen is open".to_owned());
+            }
+            if !ui.screens.type_name_text(text) {
+                return Err("screen_type: top screen has no active name entry".to_owned());
+            }
+            Ok(())
+        }
+        ReplayEvent::ScreenBackspace => {
+            if ui.screens.is_empty() {
+                return Err("screen_backspace: no screen is open".to_owned());
+            }
+            if !ui.screens.backspace_name() {
+                return Err("screen_backspace: top screen has no active name entry".to_owned());
+            }
+            Ok(())
         }
         ReplayEvent::MenuMove { dx, dy } => {
             if ui.in_game || !ui.screens.is_empty() {

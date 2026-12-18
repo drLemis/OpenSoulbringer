@@ -975,6 +975,22 @@ fn text_ui_assets_load_synthetic_dir_and_render_frames_with_fallbacks() {
         .count();
     assert!(non_dark > 100, "fallback labels and borders drew pixels");
 
+    // Asset-backed selection and hover feedback are visibly distinct.
+    let selected_frame =
+        render_main_menu_frame(&mut renderer, &assets, &MainMenuState::with_selected(2))
+            .expect("selected menu frame");
+    assert_ne!(menu, selected_frame, "keyboard selection changes the frame");
+    let mut hovered = MainMenuState::new();
+    let hover_rect = UI_LAYOUT.main_menu.buttons[1];
+    assert_eq!(
+        hovered.pointer_move(hover_rect.x + 4.0, hover_rect.y + 4.0),
+        Some(1)
+    );
+    let hovered_frame = render_main_menu_frame(&mut renderer, &assets, &hovered)
+        .expect("hovered menu frame");
+    assert_ne!(menu, hovered_frame, "pointer hover changes the frame");
+    assert_ne!(selected_frame, hovered_frame);
+
     let mut quit = MainMenuState::with_selected(4);
     assert_eq!(quit.key_enter(), None);
     let quit_frame = render_main_menu_frame(&mut renderer, &assets, &quit).expect("quit frame");

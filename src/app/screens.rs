@@ -1,7 +1,7 @@
 //! Phase 6 P6.1 game UI screen state machine.
 //!
 //! This module owns deterministic, renderer-independent screen state for the
-//! load/save slot lists, options summary, view-only inventory, journal,
+//! load/save slot lists, editable options controls, view-only inventory, journal,
 //! pause menu, credits/about, and message/error popups. It also contains the
 //! save-slot listing and load/save integration helpers used by the windowed
 //! loop. Headless replay and `play --headless` never call this module.
@@ -25,10 +25,11 @@ use crate::text::{
     BACK_BUTTON_RECT, CreditsScreenView, INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
     INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
     JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
-    MessagePopupView, OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT,
+    MessagePopupView, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT,
     OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
     PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
-    SlotListRowView, SlotListScreenView, SlotStatusKind, inventory_action_button_rect,
+    SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
+    inventory_action_button_rect,
     inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 
@@ -39,6 +40,7 @@ use super::inventory_view::{
     character_has_equipped, equipped_item_lines, inventory_filter_label, inventory_row_label,
     item_tooltip_for_character,
 };
+use super::parity::{OptionsControlId, OptionsValues};
 
 /// Which save-slot list is being shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,7 +480,7 @@ pub fn save_menu_slot(
 }
 
 // -------------------------------------------------------------------------
-// Options summary
+// Options values and screen state
 // -------------------------------------------------------------------------
 
 /// One options screen line.
@@ -496,7 +498,7 @@ fn percent(value: f32) -> String {
     format!("{:.0}%", value * 100.0)
 }
 
-/// Build the read-only options summary lines from the resolved settings.
+/// Build static summary lines from the resolved settings (diagnostics/credits).
 pub fn options_lines_from_settings(effective: &EffectiveSettings) -> Vec<OptionsLine> {
     let item = |label: &str, value: String| OptionsLine::Item {
         label: label.to_owned(),
@@ -627,146 +629,124 @@ pub fn options_lines_from_settings(effective: &EffectiveSettings) -> Vec<Options
     lines
 }
 
-/// Read-only options screen state with selection/scroll.
+/// Editable options screen state for the eight original controls.
+///
+/// The values mirror `[options]` (Blood, Effects, Tooltips, Text Display,
+/// Always Run) and `[audio]` (Music, Sfx, Speech). Editing is screen-local;
+/// callers apply changes through [`OptionsState::apply_to_effective`] and the
+/// existing atomic config commit/save path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsState {
-    pub lines: Vec<OptionsLine>,
-    pub selected_line: usize,
-    pub scroll_top: usize,
-    pub hovered_line: Option<usize>,
+    pub values: OptionsValues,
+    pub selected: usize,
+    pub hovered: Option<usize>,
 }
 
 impl OptionsState {
     pub fn from_settings(effective: &EffectiveSettings) -> Self {
-        let lines = options_lines_from_settings(effective);
-        let selected_line = lines
-            .iter()
-            .position(|line| matches!(line, OptionsLine::Item { .. }))
-            .unwrap_or(0);
-        let mut state = Self {
-            lines,
-            selected_line,
-            scroll_top: 0,
-            hovered_line: None,
-        };
-        state.adjust_scroll();
-        state
-    }
-
-    pub fn selected_label(&self) -> Option<&str> {
-        match self.lines.get(self.selected_line) {
-            Some(OptionsLine::Item { label, .. }) => Some(label.as_str()),
-            _ => None,
+        Self {
+            values: OptionsValues::from_settings(effective),
+            selected: 0,
+            hovered: None,
         }
     }
 
-    fn item_line_step(&self, mut line: usize, forward: bool) -> Option<usize> {
-        let len = self.lines.len();
-        if len == 0 {
-            return None;
-        }
-        for _ in 0..len {
-            line = if forward {
-                (line + 1) % len
-            } else {
-                (line + len - 1) % len
-            };
-            if matches!(self.lines.get(line), Some(OptionsLine::Item { .. })) {
-                return Some(line);
-            }
-        }
-        None
+    pub fn selected_index(&self) -> usize {
+        self.selected.min(OptionsControlId::ALL.len() - 1)
+    }
+
+    pub fn selected_control(&self) -> OptionsControlId {
+        OptionsControlId::ALL[self.selected_index()]
+    }
+
+    pub fn selected_label(&self) -> Option<&'static str> {
+        Some(self.selected_control().label())
+    }
+
+    pub fn selected_value(&self) -> String {
+        self.values.value_text(self.selected_control())
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        if self.lines.is_empty() {
+        let len = OptionsControlId::ALL.len() as isize;
+        if len == 0 {
             return;
         }
-        let forward = delta >= 0;
-        for _ in 0..delta.unsigned_abs().max(1) {
-            if let Some(next) = self.item_line_step(self.selected_line, forward) {
-                self.selected_line = next;
-            }
-        }
-        self.adjust_scroll();
+        self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
     }
 
-    pub fn adjust_scroll(&mut self) {
-        if self.lines.is_empty() {
-            self.scroll_top = 0;
-            return;
-        }
-        if self.selected_line < self.scroll_top {
-            self.scroll_top = self.selected_line;
-        }
-        if self.selected_line >= self.scroll_top + OPTIONS_VISIBLE_LINES {
-            self.scroll_top = self.selected_line + 1 - OPTIONS_VISIBLE_LINES;
-        }
-        let max_scroll = self.lines.len().saturating_sub(OPTIONS_VISIBLE_LINES);
-        self.scroll_top = self.scroll_top.min(max_scroll);
+    pub fn adjust(&mut self, delta: i8) -> bool {
+        self.values.adjust(self.selected_control(), delta)
     }
 
-    pub fn visible_line_at(&self, visible_index: usize) -> Option<usize> {
-        let index = self.scroll_top + visible_index;
-        (index < self.lines.len()).then_some(index)
+    pub fn adjust_left(&mut self) -> bool {
+        self.adjust(-1)
     }
 
-    fn line_index_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        for visible in 0..OPTIONS_VISIBLE_LINES {
-            if options_line_rect(visible).contains(x, y) {
-                let line = self.visible_line_at(visible)?;
-                return matches!(self.lines.get(line), Some(OptionsLine::Item { .. }))
-                    .then_some(line);
-            }
-        }
-        None
+    pub fn adjust_right(&mut self) -> bool {
+        self.adjust(1)
+    }
+
+    /// Activate the selected control (cycle/toggle/step right).
+    pub fn activate(&mut self) -> bool {
+        self.adjust_right()
+    }
+
+    fn control_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..OptionsControlId::ALL.len())
+            .find(|&index| options_line_rect(index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered_line = self.line_index_at_point(x, y);
+        self.hovered = self.control_at_point(x, y);
     }
 
-    pub fn pointer_click(&mut self, x: f32, y: f32) {
-        if let Some(line) = self.line_index_at_point(x, y) {
-            self.selected_line = line;
-            self.hovered_line = Some(line);
-            self.adjust_scroll();
-        }
+    /// Click a visible control row: select it and step it right once.
+    /// Returns `true` when the value changed.
+    pub fn pointer_click(&mut self, x: f32, y: f32) -> bool {
+        let Some(index) = self.control_at_point(x, y) else {
+            return false;
+        };
+        self.selected = index;
+        self.hovered = Some(index);
+        self.adjust_right()
+    }
+
+    /// Copy these control values into a cloned effective settings document.
+    pub fn apply_to(&self, effective: &EffectiveSettings) -> EffectiveSettings {
+        let mut edited = effective.clone();
+        self.apply_to_effective(&mut edited);
+        edited
+    }
+
+    /// Apply these control values to effective settings in place.
+    /// Returns `true` when any value changed.
+    pub fn apply_to_effective(&self, effective: &mut EffectiveSettings) -> bool {
+        self.values.apply_to_effective(effective)
     }
 }
 
-/// Build the rendered options view from the current state/scroll window.
+/// Build the editable options screen view from the current control values.
 pub fn options_screen_view(state: &OptionsState) -> OptionsScreenView {
-    let lines = state
-        .lines
+    let selected = state.selected_index();
+    let lines = OptionsControlId::ALL
         .iter()
         .enumerate()
-        .skip(state.scroll_top)
-        .take(OPTIONS_VISIBLE_LINES)
-        .map(|(index, line)| match line {
-            OptionsLine::Heading(label) => OptionsLineView {
-                heading: true,
-                label: label.clone(),
-                value: String::new(),
-                selected: false,
-                hovered: false,
-            },
-            OptionsLine::Item { label, value } => OptionsLineView {
+        .map(|(index, control)| {
+            OptionsLineView {
                 heading: false,
-                label: label.clone(),
-                value: value.clone(),
-                selected: index == state.selected_line,
-                hovered: state.hovered_line == Some(index),
-            },
+                label: control.label().to_owned(),
+                value: state.values.value_text(*control),
+                selected: index == selected,
+                hovered: state.hovered == Some(index),
+            }
         })
         .collect();
     OptionsScreenView {
         title: "Options".to_owned(),
-        subtitle: "Resolved settings summary (read-only)".to_owned(),
+        subtitle: "Original controls: changes apply immediately and save to config.toml".to_owned(),
         lines,
-        footer:
-            "Up/Down: scroll  Esc: back  Edit settings in config.toml or opensoulbringer-launcher"
-                .to_owned(),
+        footer: "Up/Down: select  Left/Right or Enter: change  Esc/Back: return".to_owned(),
     }
 }
 
@@ -832,11 +812,51 @@ pub fn credits_screen_view(state: &CreditsState) -> CreditsScreenView {
 // Slot list state
 // -------------------------------------------------------------------------
 
-/// Overwrite confirmation state on the save screen.
+/// Overwrite/load/save confirmation state on the slot list screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverwriteState {
     pub slot: i32,
     pub yes_selected: bool,
+}
+
+/// Editable save-name entry state on the save screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotNameEntryState {
+    pub slot: i32,
+    pub name: String,
+}
+
+impl SlotNameEntryState {
+    pub fn new(slot: i32) -> Self {
+        Self {
+            slot,
+            name: String::new(),
+        }
+    }
+
+    pub fn trimmed_name(&self) -> &str {
+        self.name.trim()
+    }
+
+    pub fn type_char(&mut self, ch: char) -> bool {
+        if ch.is_control() || self.name.chars().count() >= super::parity::MAX_SAVE_NAME_LEN {
+            return false;
+        }
+        self.name.push(ch);
+        true
+    }
+
+    pub fn type_text(&mut self, text: &str) -> bool {
+        let mut changed = false;
+        for ch in text.chars() {
+            changed |= self.type_char(ch);
+        }
+        changed
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        self.name.pop().is_some()
+    }
 }
 
 /// Load/save slot list screen state.
@@ -846,7 +866,12 @@ pub struct SlotListState {
     pub selected: usize,
     pub hovered: Option<usize>,
     pub status_line: Option<String>,
+    /// Active Yes/No confirmation prompt (load, save, or occupied overwrite).
     pub overwrite: Option<OverwriteState>,
+    /// Active typed save-name entry for the Save screen.
+    pub name_entry: Option<SlotNameEntryState>,
+    /// Trimmed name submitted for the pending save confirmation.
+    pub pending_name: Option<String>,
 }
 
 impl SlotListState {
@@ -862,6 +887,8 @@ impl SlotListState {
             hovered: None,
             status_line: None,
             overwrite: None,
+            name_entry: None,
+            pending_name: None,
         }
     }
 
@@ -889,6 +916,11 @@ impl SlotListState {
                 self.overwrite = None;
             }
         }
+        if let Some(entry) = &self.name_entry {
+            if !self.slots.iter().any(|slot| slot.slot == entry.slot) {
+                self.name_entry = None;
+            }
+        }
         self.hovered = None;
     }
 
@@ -897,7 +929,7 @@ impl SlotListState {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        if self.slots.is_empty() || self.overwrite.is_some() {
+        if self.slots.is_empty() || self.overwrite.is_some() || self.name_entry.is_some() {
             return;
         }
         let len = self.slots.len();
@@ -916,7 +948,7 @@ impl SlotListState {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        if self.overwrite.is_some() {
+        if self.overwrite.is_some() || self.name_entry.is_some() {
             self.hovered = None;
             return;
         }
@@ -930,6 +962,61 @@ impl SlotListState {
     pub fn set_status(&mut self, status: Option<String>) {
         self.status_line = status;
     }
+
+    pub fn name_entry_active(&self) -> bool {
+        self.name_entry.is_some()
+    }
+
+    pub fn type_text(&mut self, text: &str) -> bool {
+        self.name_entry
+            .as_mut()
+            .is_some_and(|entry| entry.type_text(text))
+    }
+
+    pub fn type_char(&mut self, ch: char) -> bool {
+        self.name_entry
+            .as_mut()
+            .is_some_and(|entry| entry.type_char(ch))
+    }
+
+    pub fn backspace_name(&mut self) -> bool {
+        self.name_entry
+            .as_mut()
+            .is_some_and(SlotNameEntryState::backspace)
+    }
+
+    /// Submit the typed save name; blank names stay in name entry.
+    /// Returns `true` when the Yes/No save confirmation opened.
+    pub fn submit_name(&mut self) -> bool {
+        let Some(entry) = self.name_entry.as_ref() else {
+            return false;
+        };
+        let trimmed = entry.trimmed_name();
+        if trimmed.is_empty() {
+            self.status_line = Some("Enter a save name".to_owned());
+            return false;
+        }
+        let slot = entry.slot;
+        let name = trimmed.to_owned();
+        self.pending_name = Some(name);
+        self.overwrite = Some(OverwriteState {
+            slot,
+            yes_selected: true,
+        });
+        self.name_entry = None;
+        self.status_line = None;
+        true
+    }
+
+    /// Cancel name entry and return to row browsing.
+    pub fn cancel_name_entry(&mut self) {
+        self.name_entry = None;
+        self.hovered = None;
+    }
+
+    pub fn take_pending_name(&mut self) -> Option<String> {
+        self.pending_name.take()
+    }
 }
 
 /// Build the rendered slot list view.
@@ -940,13 +1027,13 @@ pub fn slot_list_screen_view(
     let (title, subtitle, hint) = match purpose {
         SlotListPurpose::LoadGame => (
             "Load Game",
-            "Select a save slot to load (validated before loading)",
-            "Up/Down: select  Enter: load  Esc/Back: return",
+            "Select a save slot to load (Yes/No confirmation)",
+            "Up/Down: select  Enter: confirm  Esc/Back: return",
         ),
         SlotListPurpose::SaveGame => (
             "Save Game",
-            "Select a slot to save into (hardened write + metadata update)",
-            "Up/Down: select  Enter: save  Esc/Back: return",
+            "Select a slot, type a save name, then confirm Yes/No",
+            "Up/Down: select  Enter: choose slot  Esc/Back: return",
         ),
     };
     let rows = state
@@ -979,10 +1066,49 @@ pub fn slot_list_screen_view(
         ("No save slots available".to_owned(), true)
     };
     let overwrite = state.overwrite.as_ref().map(|overwrite| {
-        let _ = overwrite;
+        let slot = state
+            .slots
+            .iter()
+            .find(|slot| slot.slot == overwrite.slot)
+            .cloned();
+        let slot_label = slot
+            .as_ref()
+            .map(SaveSlotInfo::slot_label)
+            .unwrap_or_else(|| format!("Slot {}", overwrite.slot + 1));
+        let prompt = match purpose {
+            SlotListPurpose::LoadGame => format!("Load game from {slot_label}?"),
+            SlotListPurpose::SaveGame => {
+                let name = state
+                    .pending_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty());
+                let occupied = slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.occupied || !matches!(slot.status, SlotStatus::Empty));
+                match (occupied, name) {
+                    (true, Some(name)) => format!("Overwrite {slot_label} with '{name}'?"),
+                    (true, None) => format!("Overwrite save in {slot_label}?"),
+                    (false, Some(name)) => format!("Save game '{name}'?"),
+                    (false, None) => format!("Save game to {slot_label}?"),
+                }
+            }
+        };
         crate::text::OverwriteConfirmView {
-            prompt: "Replace save game?".to_owned(),
+            prompt,
             yes_selected: overwrite.yes_selected,
+        }
+    });
+    let name_entry = state.name_entry.as_ref().map(|entry| {
+        let slot_label = state
+            .slots
+            .iter()
+            .find(|slot| slot.slot == entry.slot)
+            .map(SaveSlotInfo::slot_label)
+            .unwrap_or_else(|| format!("Slot {}", entry.slot + 1));
+        SlotNameEntryView {
+            slot_label,
+            name: entry.name.clone(),
+            max_len: super::parity::MAX_SAVE_NAME_LEN,
         }
     });
     SlotListScreenView {
@@ -992,6 +1118,7 @@ pub fn slot_list_screen_view(
         footer,
         footer_warning,
         overwrite,
+        name_entry,
     }
 }
 
@@ -2275,28 +2402,57 @@ impl ScreenStack {
                 Screen::LoadGame(state) | Screen::SaveGame(state) => state,
                 _ => return ScreenOutcome::None,
             };
-            if let Some(overwrite) = state.overwrite.as_mut() {
+            if state.name_entry.is_some() {
+                match input {
+                    ScreenInput::Back => {
+                        state.cancel_name_entry();
+                        SlotActionLocal::None
+                    }
+                    ScreenInput::Confirm | ScreenInput::Yes => {
+                        state.submit_name();
+                        SlotActionLocal::None
+                    }
+                    _ => SlotActionLocal::None,
+                }
+            } else if state.overwrite.is_some() {
                 match input {
                     ScreenInput::Left
                     | ScreenInput::Right
                     | ScreenInput::Up
                     | ScreenInput::Down
                     | ScreenInput::Toggle => {
-                        overwrite.yes_selected = !overwrite.yes_selected;
+                        if let Some(overwrite) = state.overwrite.as_mut() {
+                            overwrite.yes_selected = !overwrite.yes_selected;
+                        }
                         SlotActionLocal::None
                     }
                     ScreenInput::Confirm => {
-                        let slot = overwrite.slot;
-                        let yes = overwrite.yes_selected;
-                        state.overwrite = None;
-                        if yes {
-                            SlotActionLocal::Save(slot)
+                        if state
+                            .overwrite
+                            .as_ref()
+                            .is_some_and(|overwrite| overwrite.yes_selected)
+                        {
+                            confirm_slot_prompt(state, is_load)
                         } else {
+                            state.overwrite = None;
+                            state.pending_name = None;
                             SlotActionLocal::None
                         }
                     }
+                    ScreenInput::Yes => {
+                        if let Some(overwrite) = state.overwrite.as_mut() {
+                            overwrite.yes_selected = true;
+                        }
+                        confirm_slot_prompt(state, is_load)
+                    }
+                    ScreenInput::No => {
+                        state.overwrite = None;
+                        state.pending_name = None;
+                        SlotActionLocal::None
+                    }
                     ScreenInput::Back => {
                         state.overwrite = None;
+                        state.pending_name = None;
                         SlotActionLocal::None
                     }
                     _ => SlotActionLocal::None,
@@ -2362,7 +2518,73 @@ impl ScreenStack {
                 }
                 ScreenOutcome::None
             }
+            ScreenInput::Left => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.adjust_left();
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Right | ScreenInput::Confirm => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.adjust_right();
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Toggle => {
+                if let Some(Screen::Options(state)) = self.stack.last_mut() {
+                    state.activate();
+                }
+                ScreenOutcome::None
+            }
             _ => ScreenOutcome::None,
+        }
+    }
+
+    /// Current editable options values when the Options screen is on top.
+    pub fn options_values(&self) -> Option<OptionsValues> {
+        match self.top() {
+            Some(Screen::Options(state)) => Some(state.values.clone()),
+            _ => None,
+        }
+    }
+
+    /// True while the Save screen is accepting a typed save name.
+    pub fn name_entry_active(&self) -> bool {
+        matches!(self.top(), Some(Screen::SaveGame(state)) if state.name_entry_active())
+    }
+
+    /// Type characters into the active save-name buffer.
+    pub fn type_name_text(&mut self, text: &str) -> bool {
+        match self.top_mut() {
+            Some(Screen::SaveGame(state)) => state.type_text(text),
+            _ => false,
+        }
+    }
+
+    /// Delete the last character in the active save-name buffer.
+    pub fn backspace_name(&mut self) -> bool {
+        match self.top_mut() {
+            Some(Screen::SaveGame(state)) => state.backspace_name(),
+            _ => false,
+        }
+    }
+
+    /// Cancel the active save-name entry back to the slot list.
+    pub fn cancel_name_entry(&mut self) -> bool {
+        match self.top_mut() {
+            Some(Screen::SaveGame(state)) if state.name_entry_active() => {
+                state.cancel_name_entry();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Take the trimmed save name submitted for the pending save outcome.
+    pub fn take_pending_save_name(&mut self) -> Option<String> {
+        match self.top_mut() {
+            Some(Screen::SaveGame(state)) => state.take_pending_name(),
+            _ => None,
         }
     }
 
@@ -2603,13 +2825,24 @@ impl ScreenStack {
                 Screen::LoadGame(state) | Screen::SaveGame(state) => state,
                 _ => return ScreenOutcome::None,
             };
-            if let Some(overwrite) = state.overwrite.as_mut() {
+            if state.name_entry.is_some() {
+                if BACK_BUTTON_RECT.contains(x, y) {
+                    state.cancel_name_entry();
+                }
+                SlotActionLocal::None
+            } else if state.overwrite.is_some() {
                 if OVERWRITE_YES_RECT.contains(x, y) {
-                    let slot = overwrite.slot;
-                    state.overwrite = None;
-                    SlotActionLocal::Save(slot)
+                    if let Some(overwrite) = state.overwrite.as_mut() {
+                        overwrite.yes_selected = true;
+                    }
+                    confirm_slot_prompt(state, is_load)
                 } else if OVERWRITE_NO_RECT.contains(x, y) {
                     state.overwrite = None;
+                    state.pending_name = None;
+                    SlotActionLocal::None
+                } else if BACK_BUTTON_RECT.contains(x, y) {
+                    state.overwrite = None;
+                    state.pending_name = None;
                     SlotActionLocal::None
                 } else {
                     SlotActionLocal::None
@@ -2648,26 +2881,66 @@ enum SlotActionLocal {
     Message(String, String),
 }
 
+/// Confirm the open Yes/No prompt. Load validates again before emitting;
+/// save keeps the submitted pending name for the caller to take.
+fn confirm_slot_prompt(state: &mut SlotListState, is_load: bool) -> SlotActionLocal {
+    let Some(confirm) = state.overwrite.take() else {
+        return SlotActionLocal::None;
+    };
+    if !confirm.yes_selected {
+        state.pending_name = None;
+        return SlotActionLocal::None;
+    }
+    if is_load {
+        let Some(info) = state
+            .slots
+            .iter()
+            .find(|info| info.slot == confirm.slot)
+            .cloned()
+        else {
+            state.pending_name = None;
+            return SlotActionLocal::Message(
+                "Error loading game!".to_owned(),
+                format!("slot {}: missing save slot", confirm.slot),
+            );
+        };
+        if info.is_valid() {
+            SlotActionLocal::Load(info.slot)
+        } else {
+            state.pending_name = None;
+            SlotActionLocal::Message(
+                "Error loading game!".to_owned(),
+                format!("{}: {}", info.slot_label(), info.error_text()),
+            )
+        }
+    } else {
+        SlotActionLocal::Save(confirm.slot)
+    }
+}
+
 fn activate_slot_state(state: &mut SlotListState, is_load: bool) -> SlotActionLocal {
     let Some(slot_info) = state.selected_slot().cloned() else {
         return SlotActionLocal::None;
     };
     if is_load {
-        if slot_info.is_valid() {
-            SlotActionLocal::Load(slot_info.slot)
-        } else {
-            SlotActionLocal::Message(
+        if !slot_info.is_valid() {
+            state.pending_name = None;
+            return SlotActionLocal::Message(
                 "Error loading game!".to_owned(),
                 format!("{}: {}", slot_info.slot_label(), slot_info.error_text()),
-            )
+            );
         }
-    } else if slot_info.occupied || !matches!(slot_info.status, SlotStatus::Empty) {
+        state.pending_name = None;
         state.overwrite = Some(OverwriteState {
             slot: slot_info.slot,
             yes_selected: true,
         });
         SlotActionLocal::None
     } else {
-        SlotActionLocal::Save(slot_info.slot)
+        state.overwrite = None;
+        state.pending_name = None;
+        state.status_line = None;
+        state.name_entry = Some(SlotNameEntryState::new(slot_info.slot));
+        SlotActionLocal::None
     }
 }

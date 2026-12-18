@@ -40,7 +40,8 @@ also pass `--skip-intro`.
 
 The main menu contains New Game, Load Game, Options, Credits, and Quit. Use
 the arrow keys, `W`, `A`, `S`, `D`, `Enter`, `Esc`, or the mouse to move and
-select.
+select. The selected entry has a gold highlight and pointer hover shows a
+dimmer highlight. Quit asks for Yes/No confirmation before exit.
 
 New Game starts on the map `eriv`. In the windowed game, `eriv` play starts
 on the pier at `pP_TALK` (cell 74,17), not on the ferry boat. Use `--load
@@ -181,10 +182,20 @@ Quit Game asks for confirmation and saves before exit.
   strength change attack damage.
 - **Journal (`J`)**: Shows the current quest log. `J` or `Esc` closes it.
 - **Save Game / Load Game**: Shows save slots with validation status. Use the
-  arrow keys and `Enter`, or the mouse. `Esc` returns. An overwrite prompt
-  protects a populated slot.
-- **Options**: Shows the resolved settings summary. Edit `config.toml` or use
-  the launcher to change settings.
+  arrow keys and `Enter`, or the mouse. `Esc` returns. An invalid load slot
+  shows an error popup. Load a row and answer the Yes/No prompt: Yes loads and
+  No returns to the list. Save from a slot, type a save name (Backspace
+  deletes, Enter/Return confirms, Esc cancels), then answer the Yes/No prompt:
+  Yes writes the named save and No cancels. Occupied slots show an overwrite
+  confirmation before writing.
+- **Options**: Edit the eight original controls with `Up`/`Down` to select,
+  `Left`/`Right` or `Enter` to cycle choices/toggles and step volume sliders
+  by 5%, or the mouse hover/click. `Esc` returns. Changes apply immediately
+  and are saved to `config.toml` through the normal atomic config path.
+  - Blood (`gore`, `normal`, `off`), Effects (`high`, `normal`, `low`), Tooltips
+    (`on`, `off`), Text Display (`fast`, `medium`, `slow`, `click`), and Always
+    Run (`on`, `off`) are stored in `[options]`.
+  - Music, Sfx, and Speech adjust `[audio] music`, `sfx`, and `voice`.
 - **Credits**: Shows version and path information. `Enter` or `Esc` returns.
 - **Message popup**: Shows load and save errors. `Enter` or `Esc` closes it.
 
@@ -301,7 +312,17 @@ Script commands change the game presentation:
   container list screen yet. Hidden NWOBJ placements are spawned as session
   world objects so ferryman-house items and containers remain interactable;
   script `Reveal` calls remain accepted.
-- Journal, options, and credits screens are read-only summaries.
+- The windowed save and load screens use the manual confirmation flow and typed
+  save names. The original save/load screen art is approximated with the shared
+  panel style.
+- The Options screen edits all eight original controls and saves them. Audio
+  gains, the inventory tooltip gate (combined with `[qol] item_tooltips`), and
+  dialogue text timing apply live; Text Display uses deterministic timing
+  approximations for Fast/Slow/Click. Blood and Effects fields persist in
+  `[options]` but no combat gore or effect density renderer consumes them yet.
+  Always Run persists in `[options]` and is exposed for the run-state movement
+  hook; the exact original movement speed remains approximate.
+- The journal and credits screens are read-only summaries.
 - Targeting uses a fallback melee cone and circle collision proxies because
   the original collision shapes, door extents, and cart extents are not
   decoded. Target arrow keys use the page-12 table by default. Original

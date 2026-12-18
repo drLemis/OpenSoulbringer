@@ -1580,6 +1580,17 @@ impl AudioRuntime {
         self.focus_mute_enabled
     }
 
+    /// Apply configured audio gains live and keep them for focus-loss restore.
+    pub fn apply_base_volumes(&mut self, volumes: AudioVolumes) {
+        let wanted = volumes.sanitized();
+        self.base_volumes = wanted;
+        let mut applied = wanted;
+        if self.focus_muted {
+            applied.master = 0.0;
+        }
+        self.engine.set_volumes(applied);
+    }
+
     /// Apply window focus changes for `[audio] mute_on_focus_loss`.
     ///
     /// With the option off this is a no-op. With it on, focus loss sets master
