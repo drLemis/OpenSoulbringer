@@ -1099,14 +1099,16 @@ impl GameSession {
         };
         let cx = i32::from(current.x);
         let cy = i32::from(current.y);
+        let door_blocked = |target_x: i32, target_y: i32| -> bool {
+            self.door_blocks_segment((cx, cy), (target_x, target_y))
+        };
         let try_target = |target_x: i32, target_y: i32| -> Option<(i32, i32)> {
             if !(0..=i32::from(u16::MAX)).contains(&target_x)
                 || !(0..=i32::from(u16::MAX)).contains(&target_y)
             {
                 return None;
             }
-            world
-                .walkable_for_actor_at(target_x, target_y)
+            (world.walkable_for_actor_at(target_x, target_y) && !door_blocked(target_x, target_y))
                 .then_some((target_x, target_y))
         };
         let destination = if dx != 0 && dy != 0 {

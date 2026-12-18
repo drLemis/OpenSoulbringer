@@ -23,20 +23,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::entity::{Character, WorldPosition};
+use crate::entity::{Character, DoorState, WorldPosition};
 use crate::render3d::{
     Camera, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel, ObjectMesh,
-    ObjectRenderOptions, Projection, SnowOptions, SpriteCache, SpriteQuad, TerrainMesh,
-    TerrainRenderOptions, TerrainRenderStats, TextureCache, build_objects_with_models,
+    ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh, TerrainRenderOptions,
+    TerrainRenderStats, TextureCache, build_objects_with_models, build_objects_with_placements,
     build_terrain, capture_camera, default_camera, draw_hud, draw_object_mesh, load_models,
     snow_particles,
 };
 use crate::renderer::{Color, Rect, Renderer, TriangleBatch};
 use crate::save::CameraSection;
 use crate::session::GameSession;
-use crate::world::{PlayerStart, WorldMap};
+use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
 
 use super::common::hud_view_from_session;
+use super::presentation::{
+    draw_liquid_overlay, draw_rain_overlay, draw_world_presentation_markers,
+    effective_character_model_name, effective_object_placements, snow_options_for_session,
+    unmatched_door_markers,
+};
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
 /// camera target must move before terrain/object meshes are rebuilt.
@@ -394,7 +399,12 @@ pub struct TerrainView {
     size: (u32, u32),
     terrain_mesh: TerrainMesh,
     object_mesh: ObjectMesh,
+    object_options: ObjectRenderOptions,
     object_models: Option<BTreeMap<String, ObModel>>,
+    dynamic_object_mesh: Option<ObjectMesh>,
+    dynamic_object_key: Option<u64>,
+    cart_origins: BTreeMap<i32, (i32, i32)>,
+    unmatched_door_baseline: BTreeMap<String, (DoorState, f32)>,
     cache: TextureCache,
     character_cache: Option<SpriteCache>,
     character_quads: Vec<SpriteQuad>,
@@ -564,7 +574,12 @@ impl TerrainView {
             size: (width, height),
             terrain_mesh,
             object_mesh,
+            object_options: object_options.clone(),
             object_models,
+            dynamic_object_mesh: None,
+            dynamic_object_key: None,
+            cart_origins: BTreeMap::new(),
+            unmatched_door_baseline: BTreeMap::new(),
             cache,
             character_cache,
             character_quads,
@@ -695,6 +710,8 @@ impl TerrainView {
         self.camera = target_camera;
         self.terrain_mesh = terrain_mesh;
         self.object_mesh = object_mesh;
+        self.dynamic_object_mesh = None;
+        self.dynamic_object_key = None;
         self.follow_rebuilds = self.follow_rebuilds.saturating_add(1);
         self.last_rebuild_micros = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         true
@@ -806,8 +823,60 @@ impl TerrainView {
                 .map_err(|error| format!("terrain draw failed: {error}"))?;
         }
 
+        // Presentation transforms for doors, carts, and swaps.
+        let effective = {
+            let (object_models, cart_origins) = (&self.object_models, &mut self.cart_origins);
+            if let Some(world) = session.map() {
+                if let Some(models) = object_models.as_ref() {
+                    Some(effective_object_placements(
+                        world,
+                        session,
+                        models,
+                        cart_origins,
+                    ))
+                } else {
+                    let empty = BTreeMap::new();
+                    Some(effective_object_placements(
+                        world,
+                        session,
+                        &empty,
+                        cart_origins,
+                    ))
+                }
+            } else {
+                None
+            }
+        };
+        let mut use_dynamic_object_mesh = false;
+        if let Some(effective) = effective.as_ref() {
+            if effective.changed {
+                let key = presentation_placement_key(&effective.placements);
+                if self.dynamic_object_key != Some(key) {
+                    if let (Some(world), Some(models)) =
+                        (session.map(), self.object_models.as_ref())
+                    {
+                        let mesh = build_objects_with_placements(
+                            world,
+                            self.camera,
+                            models,
+                            &effective.placements,
+                            &self.object_options,
+                        );
+                        self.dynamic_object_mesh = Some(mesh);
+                    }
+                    self.dynamic_object_key = Some(key);
+                }
+                use_dynamic_object_mesh = self.dynamic_object_mesh.is_some();
+            }
+        }
+
         // `.ob` object pass.
-        if !self.object_mesh.batches.is_empty() {
+        if use_dynamic_object_mesh {
+            if let Some(mesh) = self.dynamic_object_mesh.as_ref() {
+                draw_object_mesh(renderer, &self.data_root, mesh, &mut self.cache)
+                    .map_err(|error| format!("object draw failed: {error}"))?;
+            }
+        } else if !self.object_mesh.batches.is_empty() {
             draw_object_mesh(
                 renderer,
                 &self.data_root,
@@ -815,6 +884,43 @@ impl TerrainView {
                 &mut self.cache,
             )
             .map_err(|error| format!("object draw failed: {error}"))?;
+        }
+
+        let mut door_markers = effective
+            .as_ref()
+            .map(|effective| effective.door_markers.clone())
+            .unwrap_or_default();
+        let cart_markers: &[_] = effective
+            .as_ref()
+            .map(|effective| effective.cart_markers.as_slice())
+            .unwrap_or(&[]);
+        if let Some(world) = session.map() {
+            for (key, marker) in unmatched_door_markers(session, world) {
+                match self.unmatched_door_baseline.get(&key).copied() {
+                    None => {
+                        self.unmatched_door_baseline
+                            .insert(key, (marker.state, marker.closed_ratio));
+                    }
+                    Some((state, ratio)) => {
+                        if state != marker.state
+                            || (ratio - marker.closed_ratio).abs() > 1e-6
+                        {
+                            door_markers.push(marker);
+                        }
+                    }
+                }
+            }
+            draw_liquid_overlay(renderer, session, self.size)?;
+            draw_world_presentation_markers(
+                renderer,
+                session,
+                world,
+                self.camera,
+                self.size,
+                session.tick_count(),
+                &door_markers,
+                cart_markers,
+            )?;
         }
 
         // Character sprite billboards. Static/replay mode keeps the original
@@ -831,11 +937,8 @@ impl TerrainView {
                 .map_err(|error| format!("character sprite draw failed: {error}"))?;
         }
 
-        // Deterministic snow overlay.
-        let snow = SnowOptions {
-            tick: session.tick_count(),
-            ..SnowOptions::default()
-        };
+        // Deterministic snow overlay gated by session weather cues.
+        let snow = snow_options_for_session(session);
         if snow.enabled && snow.count > 0 {
             let particles = snow_particles(
                 self.size.0.min(536).max(1),
@@ -866,6 +969,7 @@ impl TerrainView {
                     .map_err(|error| format!("snow draw failed: {error}"))?;
             }
         }
+        draw_rain_overlay(renderer, session, self.size, session.tick_count())?;
 
         // HUD and cursor.
         if let Some(assets) = self.hud_assets.as_ref() {
@@ -912,7 +1016,8 @@ impl TerrainView {
             }
         }
         for (name, anchor) in markers {
-            draw_character_marker(renderer, anchor, character_marker_color(&name))?;
+            let display_name = effective_character_model_name(&name, &session.presentation().swaps);
+            draw_character_marker(renderer, anchor, character_marker_color(&display_name))?;
         }
         if let Some((character, anchor)) = player {
             let mut drew_sprite = false;
@@ -958,6 +1063,25 @@ impl TerrainView {
             assets.release(renderer);
         }
     }
+}
+
+fn presentation_placement_key(placements: &[ObjectPlacement]) -> u64 {
+    let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+    let mix = |hash: &mut u64, value: u64| {
+        *hash ^= value;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    };
+    mix(&mut hash, placements.len() as u64);
+    for placement in placements {
+        mix(&mut hash, placement.x as u32 as u64);
+        mix(&mut hash, placement.y as u32 as u64);
+        mix(&mut hash, placement.height as u32 as u64);
+        mix(&mut hash, u64::from(placement.rotation.to_bits()));
+        for byte in placement.model.bytes() {
+            mix(&mut hash, u64::from(byte));
+        }
+    }
+    hash
 }
 
 const CHARACTER_MARKER_PALETTE: [Color; 8] = [

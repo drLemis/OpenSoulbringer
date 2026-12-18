@@ -309,10 +309,10 @@ Commands and results:
   state are closed.
 - G6: `ShopPanel`/`SpellPanel` state is recorded but no P6.1 UI consumer;
   `MessagePump*`, epilogue/credits, `GameOver` and `Epi*` remain P2 errors.
-- G7: weather/water/fire/FX state is typed and deterministic but has no P6.3
-  renderer consumer; `SetWeather` field meanings and real weather curves need
-  further RE. Many P1 FX commands are accepted generically even though visual
-  semantics are not modeled.
+- G7: weather/water/fire/FX state now drives the renderer in
+  `src/app/presentation.rs` (P8.1.3, `docs/notes/world-presentation.md`).
+  `SetWeather` field meanings and real weather curves need further RE, and
+  liquid surfaces and generic FX use basic deterministic approximations.
 - G8: full controller stack push/pop/delay/filter/sight AI behavior,
   `Filter` inline wrappers, `SwitchOnSightOfPlayer` execution, `SetGoodBad`
   faction state, and `WaitUntilDamaged` original exact semantics remain P1/P4;

@@ -121,6 +121,30 @@ impl DoorComponent {
             self.open_position[2] as f32 / 256.0,
         ]
     }
+
+    /// Interpolated world position in `.dat` placement units.
+    ///
+    /// `closed_ratio` `1.0` selects the closed position and `0.0` selects the
+    /// open position. Door component positions use the same world-unit scale
+    /// as `<code>.dat` object placements.
+    pub fn interpolated_position(&self, closed_ratio: f32) -> [f32; 3] {
+        let open_weight = 1.0 - closed_ratio.clamp(0.0, 1.0);
+        [
+            self.closed_position[0] as f32
+                + (self.open_position[0] as f32 - self.closed_position[0] as f32) * open_weight,
+            self.closed_position[1] as f32
+                + (self.open_position[1] as f32 - self.closed_position[1] as f32) * open_weight,
+            self.closed_position[2] as f32
+                + (self.open_position[2] as f32 - self.closed_position[2] as f32) * open_weight,
+        ]
+    }
+
+    /// Interpolated rotation in radians. `closed_ratio` `1.0` selects
+    /// `angle_1` and `0.0` selects `angle_2`.
+    pub fn interpolated_angle(&self, closed_ratio: f32) -> f32 {
+        let open_weight = 1.0 - closed_ratio.clamp(0.0, 1.0);
+        self.angle_1 + (self.angle_2 - self.angle_1) * open_weight
+    }
 }
 
 /// Parameters for adding a door to the entity store.
