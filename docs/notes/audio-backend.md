@@ -359,3 +359,110 @@ Default tests (`cargo test --test app_audio_cutscene --test app_settings --test 
   volume fades beyond existing SFX/music fades.
 - Focus-loss pause is applied only when `mute_on_focus_loss` is enabled; with the
   option off focus loss intentionally stays a no-op.
+
+## 7. Wave 2: Cutscene Audio Sync and World SFX Scheduling (Issues #67, #84)
+
+Status: implemented on branch `wave2-audio`. Default/headless/replay paths stay
+on `NullSoundBackend` and record deterministic events only. No audio device is
+opened unless real backend selection is active.
+
+### 7.1 Cutscene audio (#67)
+
+- `CutsceneAudioSource` in `src/audio/cutscene.rs` exposes `sample_rate`,
+  `channels`, `read_samples`, and `skip_frames`. `FfmpegAudioSource` implements
+  it; tests inject deterministic stub sources.
+- `SoundBackend` gained `supports_cutscene_audio`, `cutscene_audio_start`,
+  `cutscene_audio_stop`, and `cutscene_audio_position_ms`. `NullSoundBackend`
+  records `CutsceneAudioStart`/`CutsceneAudioStop` events and never spawns a
+  decoder. `WinmmSoundBackend` returns `true` for support and maps the lifecycle
+  onto a background decoder thread and the mixer.
+- `src/audio/stream.rs` provides a streaming linear resampler (any PCM16 rate /
+  channels to 32 kHz stereo) and a bounded queue with absolute output frame
+  indexing. A decoder worker reads FFmpeg chunks, resamples, and blocks on a
+  bounded queue; the mixer consumes frames by absolute index and drops late
+  frames after an underrun instead of letting audio drift.
+- `Mixer` owns one optional cutscene stream (master gain only). `Winmm` stops
+  and joins the worker and drops the FFmpeg source (killing/waiting the child)
+  on skip, finish, error, focus loss, replacement, reset, close, and shutdown.
+- `AudioEngine::open_cutscene` opens video metadata and starts cutscene audio
+  only on backends that support live mixing. Silent backends log start/stop with
+  the movie track metadata. Missing FFmpeg audio or a missing audio track leaves
+  video playback available and records a clean `cutscene_audio_error`.
+- A/V sync uses `sync_cutscene_tick_dt`: wall-clock ticks are used within the
+  80 ms tolerance; outside tolerance the mixed cutscene audio position drives
+  the video timeline (stalling if audio is behind, catching up gradually if
+  audio is ahead). Backends that do not report a position keep wall-clock
+  timing.
+- `AudioRuntime::set_window_focus` stops cutscene audio on focus loss
+  (`FocusLost`) even when the regular mute option is off, and resumes at the
+  current cutscene timeline offset on focus gain (FFmpeg source reopened with
+  offset skipping).
+- Tests: `tests/audio_cutscene.rs` covers sync drift, stub source cleanup on
+  skip, Null focus/skip event sequence, and an ignored real-device intro check.
+  `tests/audio_real_data.rs` still decodes all 4,343,040 intro audio frames and
+  now also checks the Null engine open/skip lifecycle.
+
+### 7.2 World SFX scheduling (#84)
+
+- `src/audio/wsfx.rs` defines the pure deterministic `WsfxScheduler`:
+  - emitter (`mode 0`) plays on area/cell entry (cell entry for `all` records);
+  - ambient (`mode 2`) starts a looping SFX on area entry, restarts on cell
+    changes and while active after the 5 s cooldown, and stops on leave;
+  - random (`mode 1`) schedules deterministic random intervals in
+    `0..=freq*1000` ms from the session seed and plays one-shots.
+  - All plays target `SfxTarget::Area(record.area)` so
+    `NextAreaSFXRandom` forces random positioning on the consuming play.
+- `SessionAudio` owns the scheduler and `WsfxScheduler::evaluate` runs from
+  `GameSession::load_map_impl`, `travel_to_map`, `place_player_at_named_point`,
+  and each `tick` (after teleport checks) using the current level, player cell,
+  and `WorldMap::areas_at`. Entered areas call `activate_area`, cell/map changes
+  call `activate_current_cell`, and record actions call `play_sfx`/`stop_sfx`.
+- `AudioRuntime::sync_session_events` now forwards `AttachedAdded`,
+  `AttachedRemoved`, `AttachedTriggered` (deduplicated when the session emitted
+  the matching `SfxStarted`), `SamplesChanged`, `NextAreaSfxRandomSet`,
+  `VolumesChanged`, `MusicFadeStarted`, and `MusicStarted`. Music fades update
+  the runtime stream/backend and `MusicStarted` finishes or corrects pending
+  transitions so the runtime track matches the session track.
+- Dialogue voice stops on skip/end: `GameSession::skip_speech`/`skip_dialogue`
+  stop the session voice with `StopCommand`; `tick` stops the session voice when
+  a speaking line ends; `AudioRuntime::route_dialogue` stops the runtime voice
+  when dialogue is no longer speaking or skipped.
+- Tests: `tests/audio_wsfx.rs` covers map/area entry emitter and ambient loop,
+  ambient stop on leave, attached area/cell triggers and `StopSFX` detach,
+  missing WAV fallback, deterministic random scheduling, session music fade
+  transitions, and dialogue skip voice stop. `tests/app_audio_cutscene.rs`
+  extends runtime forwarding coverage for attached events, samples, random
+  flag, volume changes, music fade/transition, and voice skip stop.
+
+### 7.3 Manual check notes
+
+Automated real-device smoke commands (not the original game executable):
+
+```text
+$env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
+cargo test --test audio_winmm_real_device_manual_smoke -- --ignored --nocapture
+cargo test --test audio_cutscene audio_cutscene_intro_real_device_manual_check -- --ignored --nocapture
+cargo test --test audio_real_data -- --ignored --nocapture
+```
+
+Results on this machine: winmm smoke queued 10 buffers; real intro cutscene
+audio queued 31 buffers and reported position 540 ms after a 500 ms playback
+window, then skipped and stopped the decoder; real-data decode report showed
+4,343,040 decoded intro audio frames. Subjective speaker audibility was not
+confirmed by a human in this automated run, and the original game was not
+launched.
+
+Manual audible windowed check:
+
+1. Set `SOULBRINGER_GAME_DIR` or run from the data root with FFmpeg available
+   (`OPENSOULBRINGER_FFMPEG` or `ffmpeg` beside the executable).
+2. Ensure `flags.dat` has `SFX=1`, `MUSIC=1`, `FRONTEND=1`, and run without
+   `OPENSOULBRINGER_AUDIO=null` (or set `OPENSOULBRINGER_AUDIO=real`).
+3. Confirm intro audio is audible and in sync with video, mute/pause behavior
+   follows focus loss/gain, skipping with any key/click stops sound immediately,
+   and no `ffmpeg.exe` audio child remains after skip/exit.
+4. Set `OPENSOULBRINGER_AUDIO=null` and confirm intro video remains silent.
+5. Enter maps/areas and confirm ambient loops start/stop, emitters trigger on
+   entry, random world effects repeat with interval gaps, and attached SFX
+   start/stop with area/cell changes; confirm dialogue skip cuts voice immediately
+   and music transitions fade without leftover tracks.

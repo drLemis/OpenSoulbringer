@@ -246,6 +246,7 @@ impl GameSession {
             placed,
             true,
         );
+        self.sync_world_wsfx();
 
         Ok(TraversalOutcome {
             from_map,

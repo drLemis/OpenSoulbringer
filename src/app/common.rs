@@ -8,7 +8,8 @@ use std::time::Duration;
 use crate::audio::{
     AudioAssets, AudioEngine, AudioEngineConfig, AudioError, AudioEvent, AudioEventKind,
     AudioVolumes, CutsceneEndReason, CutsceneEvent, CutsceneFrameSource, FlagsFile,
-    SelectedSoundBackend, SfxPlayOptions, SoundBackend, WavTable, load_flags, should_play_intro,
+    SelectedSoundBackend, SfxPlayOptions, SoundBackend, VoiceStopReason, WavTable, load_flags,
+    should_play_intro,
 };
 use crate::combat::CombatEvent;
 use crate::config::root::find_child_ci;
@@ -1588,6 +1589,11 @@ impl AudioRuntime {
     /// resumes mixing. Repeated identical focus states do not emit duplicate
     /// volume events.
     pub fn set_window_focus(&mut self, focused: bool) {
+        if focused {
+            self.engine.resume_cutscene_audio();
+        } else {
+            self.engine.suspend_cutscene_audio();
+        }
         if !self.focus_mute_enabled {
             return;
         }
@@ -1724,12 +1730,21 @@ impl AudioRuntime {
         if let Some(last) = pending.last() {
             self.last_forwarded_event = Some(last.clone());
         }
-        for event in pending {
-            self.forward_session_event(&event.kind);
+        for (offset, event) in pending.iter().enumerate() {
+            let previous = if offset == 0 {
+                start.checked_sub(1).and_then(|index| events.get(index))
+            } else {
+                pending.get(offset - 1)
+            };
+            self.forward_session_event(&event.kind, previous.map(|event| &event.kind));
         }
     }
 
-    fn forward_session_event(&mut self, kind: &AudioEventKind) {
+    fn forward_session_event(
+        &mut self,
+        kind: &AudioEventKind,
+        previous: Option<&AudioEventKind>,
+    ) {
         match kind {
             AudioEventKind::SfxStarted {
                 name,
@@ -1750,8 +1765,43 @@ impl AudioRuntime {
             AudioEventKind::SfxFadeStarted { name, .. } => {
                 let _ = self.engine.fade_sfx(name);
             }
+            AudioEventKind::AttachedAdded {
+                name,
+                target,
+                percent,
+                looped,
+            } => {
+                let _ = self
+                    .engine
+                    .attach_sfx(name, target.clone(), *percent, *looped);
+            }
+            AudioEventKind::AttachedRemoved { name } => {
+                self.engine.remove_attached(name);
+            }
+            AudioEventKind::AttachedTriggered { name, target, .. } => {
+                let started_by_sfx_event = matches!(
+                    previous,
+                    Some(AudioEventKind::SfxStarted { name: previous_name, .. })
+                        if previous_name.eq_ignore_ascii_case(name)
+                );
+                if !started_by_sfx_event {
+                    let _ = self.engine.trigger_attached_entry(name, target);
+                }
+            }
             AudioEventKind::MusicQueued { name, looped } => {
                 let _ = self.engine.play_music_with_loop(name, *looped);
+            }
+            AudioEventKind::MusicFadeStarted {
+                name,
+                from_volume,
+                to_volume,
+                duration_ms,
+            } => {
+                self.engine
+                    .forward_music_fade(name, *from_volume, *to_volume, *duration_ms);
+            }
+            AudioEventKind::MusicStarted { name, looped, .. } => {
+                self.engine.sync_music_started(name, *looped);
             }
             AudioEventKind::MusicStopped { reason, .. } => {
                 if *reason != crate::audio::MusicStopReason::Transition {
@@ -1774,28 +1824,30 @@ impl AudioRuntime {
             AudioEventKind::VoiceStopped { reason, .. } => {
                 self.engine.stop_voice(*reason);
             }
-            AudioEventKind::AttachedAdded { .. }
-            | AudioEventKind::AttachedRemoved { .. }
-            | AudioEventKind::AttachedTriggered { .. }
-            | AudioEventKind::MusicStarted { .. }
-            | AudioEventKind::MusicFadeStarted { .. }
-            | AudioEventKind::VoiceMissing { .. }
-            | AudioEventKind::SamplesChanged { .. }
-            | AudioEventKind::NextAreaSfxRandomSet
-            | AudioEventKind::VolumesChanged(_)
-            | AudioEventKind::Cutscene(_) => {}
+            AudioEventKind::SamplesChanged { off } => {
+                self.engine.set_samples_off(*off);
+            }
+            AudioEventKind::NextAreaSfxRandomSet => {
+                self.engine.arm_next_area_sfx_random();
+            }
+            AudioEventKind::VolumesChanged(volumes) => {
+                self.engine.set_volumes(*volumes);
+            }
+            AudioEventKind::VoiceMissing { .. } | AudioEventKind::Cutscene(_) => {}
         }
     }
 
     fn route_dialogue(&mut self, session: &mut GameSession) {
         let view = session.dialogue_view();
-        let Some(line) = view.current_line else {
-            self.last_voice = None;
-            return;
-        };
-        if !view.speaking {
+        if !view.speaking || view.current_line.is_none() {
+            if self.last_voice.take().is_some() {
+                self.engine.stop_voice(VoiceStopReason::StopCommand);
+            }
             return;
         }
+        let Some(line) = view.current_line else {
+            return;
+        };
         let key = (line.id.clone(), line.part_index);
         if self.last_voice.as_ref() == Some(&key) {
             return;

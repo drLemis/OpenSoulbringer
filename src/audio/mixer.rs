@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use super::events::AudioVolumes;
+use super::stream::{PcmStreamQueue, StreamRead};
 use super::wav::WavFile;
 
 /// Output sample rate of the real backend in Hz (original engine: 32000).
@@ -298,7 +299,8 @@ impl MixVoice {
     }
 }
 
-/// Pure software mixer for 64 SFX slots, one music stream, and one voice.
+/// Pure software mixer for 64 SFX slots, one music stream, one voice, and an
+/// optional streamed cutscene audio track.
 #[derive(Debug, Clone)]
 pub struct Mixer {
     volumes: AudioVolumes,
@@ -306,6 +308,13 @@ pub struct Mixer {
     sfx_slots: Vec<Option<MixVoice>>,
     music: Option<MixVoice>,
     voice: Option<MixVoice>,
+    cutscene: Option<CutsceneMixVoice>,
+}
+
+#[derive(Debug, Clone)]
+struct CutsceneMixVoice {
+    queue: Arc<PcmStreamQueue>,
+    next_frame: u64,
 }
 
 impl Default for Mixer {
@@ -323,6 +332,7 @@ impl Mixer {
             sfx_slots: (0..MIXER_SFX_SLOTS).map(|_| None).collect(),
             music: None,
             voice: None,
+            cutscene: None,
         }
     }
 
@@ -422,6 +432,36 @@ impl Mixer {
         self.voice = None;
     }
 
+    /// Start or replace the streamed cutscene audio track.
+    pub fn start_cutscene_audio(&mut self, queue: Arc<PcmStreamQueue>) {
+        self.cutscene = Some(CutsceneMixVoice {
+            queue,
+            next_frame: 0,
+        });
+    }
+
+    /// Stop the cutscene audio track immediately.
+    pub fn stop_cutscene_audio(&mut self) {
+        self.cutscene = None;
+    }
+
+    /// Return `true` while a cutscene audio stream is active in the mixer.
+    pub fn cutscene_active(&self) -> bool {
+        self.cutscene.is_some()
+    }
+
+    /// Output frames mixed from the cutscene stream since it started.
+    pub fn cutscene_played_frames(&self) -> Option<u64> {
+        self.cutscene.as_ref().map(|voice| voice.next_frame)
+    }
+
+    /// Output milliseconds of cutscene audio mixed since it started.
+    pub fn cutscene_position_ms(&self) -> Option<u64> {
+        self.cutscene.as_ref().map(|voice| {
+            (voice.next_frame as u128 * 1000 / u128::from(OUTPUT_SAMPLE_RATE)) as u64
+        })
+    }
+
     /// Stop every voice and reset positions and fades. Volumes are kept.
     pub fn reset(&mut self) {
         for slot in &mut self.sfx_slots {
@@ -429,6 +469,7 @@ impl Mixer {
         }
         self.music = None;
         self.voice = None;
+        self.cutscene = None;
     }
 
     /// Return `true` when the SFX slot has an active voice.
@@ -481,6 +522,7 @@ impl Mixer {
         let sfx_gain = volumes.master * volumes.sfx;
         let music_gain = volumes.master * volumes.music;
         let voice_gain = volumes.master * volumes.voice;
+        let cutscene_gain = volumes.master;
 
         for frame_index in 0..frames {
             let mut left = 0.0f32;
@@ -514,6 +556,21 @@ impl Mixer {
                 }
                 if !voice.active {
                     self.voice = None;
+                }
+            }
+            if let Some(cutscene) = self.cutscene.as_mut() {
+                match cutscene.queue.pop_for_frame(cutscene.next_frame) {
+                    StreamRead::Frame(l, r) => {
+                        left += (f32::from(l) / 32768.0) * cutscene_gain;
+                        right += (f32::from(r) / 32768.0) * cutscene_gain;
+                        cutscene.next_frame = cutscene.next_frame.saturating_add(1);
+                    }
+                    StreamRead::Underrun => {
+                        cutscene.next_frame = cutscene.next_frame.saturating_add(1);
+                    }
+                    StreamRead::Eof => {
+                        self.cutscene = None;
+                    }
                 }
             }
             out[frame_index * OUTPUT_CHANNELS] = normalize_to_i16(left);

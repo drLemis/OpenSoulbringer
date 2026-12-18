@@ -311,7 +311,9 @@ fn audio_runtime_forwards_session_sfx_music_and_voice_to_backend() {
     fixture.write_text("data/lang.dat", "english e\n");
     let wav = build_wav(1_000, 1, &vec![0i16; 1_000]);
     fixture.write("data/wavs/boom.wav", &wav);
+    fixture.write("data/wavs/attach.wav", &wav);
     fixture.write("data/wavs/music/theme.wav", &wav);
+    fixture.write("data/wavs/music/theme2.wav", &wav);
     fixture.write("data/wavs/vo/english/as0001a.wav", &wav);
     let ctx = resolve_ctx(&fixture);
 
@@ -407,6 +409,89 @@ fn audio_runtime_forwards_session_sfx_music_and_voice_to_backend() {
             .iter()
             .any(|event| matches!(event, BackendEvent::VoiceStop { .. }))
     );
+
+    // Attached entries, SamplesOff, NextAreaSFXRandom, and volume changes are
+    // mirrored into the runtime engine and backend.
+    session.audio_mut().attach_sfx(
+        "attach.wav",
+        opensoulbringer::audio::SfxTarget::Area("fire".to_owned()),
+        50,
+        true,
+    );
+    session.audio_mut().activate_area("fire");
+    session.audio_mut().set_samples_off(true);
+    session.audio_mut().arm_next_area_sfx_random();
+    session.audio_mut().set_volumes(AudioVolumes {
+        master: 0.5,
+        music: 0.25,
+        sfx: 0.75,
+        voice: 0.6,
+    });
+    session.tick();
+    audio.sync_session_events(&session);
+    let snapshot = audio.engine.snapshot();
+    assert!(snapshot.attached.iter().any(|entry| entry.name == "attach.wav"));
+    assert!(snapshot.sfx_slots.iter().any(|slot| slot.name == "attach.wav"));
+    assert!(snapshot.samples_off);
+    assert!(snapshot.next_area_sfx_random);
+    assert!((snapshot.volumes.master - 0.5).abs() < 1.0e-6);
+    let events = audio.engine.backend().null_events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::VolumesSet(volumes) if (volumes.master - 0.5).abs() < 1.0e-6
+    )));
+
+    // Music queue fade and completion events synchronize the runtime track.
+    session.audio_mut().play_looped_music("theme.wav");
+    session.tick();
+    audio.sync_session_events(&session);
+    session.audio_mut().play_looped_music("theme2.wav");
+    session.tick();
+    audio.sync_session_events(&session);
+    let music = audio.engine.snapshot().music.expect("fading runtime music");
+    assert!(music.fading_out);
+    assert_eq!(music.pending.as_ref().map(|pending| pending.name.as_str()), Some("theme2.wav"));
+    for _ in 0..6 {
+        audio.advance_tick(&mut session);
+        session.tick();
+        audio.sync_session_events(&session);
+    }
+    let music = audio.engine.snapshot().music.expect("transitioned runtime music");
+    assert_eq!(music.name, "theme2.wav");
+    assert!(music.looped);
+    let events = audio.engine.backend().null_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::MusicFade { .. }))
+    );
+
+    // Dialogue skip stops the forwarded voice line immediately.
+    session.dialogue_mut().say("as0001", None).expect("start dialogue");
+    audio.advance_tick(&mut session);
+    session.tick();
+    audio.sync_session_events(&session);
+    assert_eq!(
+        audio
+            .engine
+            .snapshot()
+            .voice
+            .as_ref()
+            .map(|voice| voice.line_id.as_str()),
+        Some("as0001")
+    );
+    assert!(session.skip_speech());
+    session.tick();
+    audio.sync_session_events(&session);
+    assert!(audio.engine.snapshot().voice.is_none());
+    let events = audio.engine.backend().null_events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::VoiceStop {
+            reason: VoiceStopReason::StopCommand,
+            ..
+        }
+    )));
     audio.shutdown();
 }
 
