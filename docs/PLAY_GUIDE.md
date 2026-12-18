@@ -52,11 +52,17 @@ start directly on another map.
 | Action | Control |
 |---|---|
 | Walk (camera-relative) | `W`, `A`, `S`, `D`, or the arrow keys |
+| Run while moving | Hold `Shift` |
+| Toggle Always Run | `CapsLock` (or the Options Always Run toggle when wired) |
+| Walk to a ground point | Left click the ground |
+| Hold-move toward the cursor | Hold the left mouse button |
+| Run click-to-move | Double-click the ground, or Shift-click the ground |
+| Context left click (object, item, character) | Interact, pick up, talk, or fight the target under the pointer |
 | Target nearest enemy | `Down arrow` (page-12 default policy) |
 | Cancel target | `Up arrow` |
 | Cycle target left or right | `Left arrow` or `Right arrow` |
 | Select target under pointer | Left click a living character |
-| Attack current target, or nearest target in range | `F` or the left mouse button |
+| Attack current target, or nearest target in range | `F` |
 | Interact (talk, search container, pick up item, use door, board or leave cart) | `E` |
 | Examine nearest target | `X` |
 | Take all from the searched container | `G` |
@@ -64,12 +70,14 @@ start directly on another map.
 | Drop the first backpack item | `B` |
 | Advance or skip dialogue speech | `Space` or the left mouse button |
 | Select a dialogue choice | Left mouse button, or number keys when numbered choices are enabled |
-| Pause menu | `Esc` |
+| Skip the whole active cutscene/scripted sequence | `.` |
+| Pause menu (preview convenience) | `P` |
+| Options screen | `Esc` |
 | Inventory | `I` |
 | Journal | `J` |
-| Save to the current slot | `F6` |
-| Quicksave | `F5` |
-| Quickload | `F9` |
+| Save Game screen | `F5` |
+| Load Game screen | `F6` |
+| Quickload (when `[save] quicksave = true`) | `F9` |
 | Dialogue history | `L`, when `qol.dialogue_log` is enabled |
 
 The player follows the screen center. The terrain and objects scroll when
@@ -89,12 +97,28 @@ characters are not drawn. A warning and a colored fallback marker appear only
 when a profile is missing or fails to load.
 
 The left mouse button acts on dialogue first. During a choice menu, it selects
-the row under the pointer. During a spoken line, it advances the line. In the
-world, the pointer highlights a living character under the cursor. A left
-click selects that character as the current target and starts an attack. An
-empty click attacks with the current target rule. The selected target has a
-red corner bracket, and the pointer hover target has a gold bracket. The
-status line shows the selected target name, health, and range state.
+the row under the pointer. During a spoken line, it advances the line. Outside
+dialogue, a left click on the ground walks the player toward the projected
+world point under the cursor. Holding the left button keeps moving toward the
+cursor ground point. A double-click or Shift-click walks/runs, and `Shift`,
+`CapsLock`, or the Options Always Run setting makes movement run. Clicking a
+hovered world object, item, door, cart, or character uses the context action:
+interact/search, pick up, talk, or select and attack a hostile character.
+Context hover is limited to targets in interaction range; clicking farther
+ground walks toward that point. Keyboard movement cancels a pending click path
+and still works alongside mouse movement. Living characters near the player
+show a hover bracket, and a hostile or selected target uses the fight cursor
+behavior.
+
+A click destination stops at blocked terrain, closed doors, solid objects, and
+blocking characters; it never enters an unwalkable cell. During a cutscene or
+scripted sequence the cursor is the disabled cutscene cursor and world clicks
+do nothing. Dialogue speech and choice menus still consume the left mouse
+button first. Right-button drag still orbits the camera, and movement steps
+use the active camera yaw. A hovered hostile target uses the attack action; a
+non-hostile character posts its interaction topic. The selected target still
+has a red corner bracket and the hud/status line shows its name, health, and
+range state.
 
 The manual prints two different target-arrow tables. Upstream binds the
 page-12 table by default: `Down` selects the nearest enemy and `Up` cancels
@@ -158,8 +182,24 @@ The diagnostic status line remains for menu errors and warnings.
 ## 4. Menus and screens
 
 The pause menu contains Resume, Save Game, Load Game, Options, Credits, and
-Quit Game. Use the arrow keys and `Enter`, or the mouse. `Esc` resumes play.
-Quit Game asks for confirmation and saves before exit.
+Quit Game. Use the arrow keys and `Enter`, or the mouse. Open it with `P`
+(preview convenience; the manual assigns `Esc` to Options). `Esc` or `Space`
+closes a panel and returns to gameplay. Manual panel shortcuts are resolved
+contextually:
+
+- `F5` opens the Save Game screen and `F6` opens the Load Game screen.
+- `Esc` opens the Options screen, and closes the current panel while one is
+  open.
+- `Space` closes a panel while one is open, and skips dialogue speech outside
+  panels.
+- `.` cancels the active scripted cutscene/sequence, clears captures and
+  waits, and resumes gameplay.
+- `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
+  The Character and Combo panels are not implemented in this branch; their
+  keys show an explicit "not available" message instead of doing nothing.
+  Action-sidebar category/cycle/slot and combo-button keys (`Insert`, `Home`,
+  `PageUp`, `Delete`, `End`, `PageDown`, `=`/`-`, `Q/W/E/R/T`, `1`-`0`)
+  likewise report that the sidebar/combo system is not wired yet.
 
 - **Inventory (`I`)**: Shows the player backpack, equipped items, item
   details, gold, carried capacity, and defense. Use these controls:
@@ -190,12 +230,11 @@ Quit Game asks for confirmation and saves before exit.
 
 ## 5. Save, load, and quit
 
-- Use the pause menu to save to a slot or load a slot.
-- Use `F6` to save to the current slot. A new game uses the auto slot `-1`.
-- Quicksave and quickload use a separate QoL slot. Set
-  `[save] quicksave = true` in `config.toml` to enable `F5` and `F9`.
-- Closing the window or selecting Quit Game saves the current session before
-  exit.
+- Use `F5` for the Save Game screen and `F6` for the Load Game screen.
+- `F9` quickloads the separate QoL slot when `[save] quicksave = true`.
+  Direct Save and Quicksave actions remain available by explicit
+  `[qol.bindings]` rebinding (`qol.key_rebinding = true`).
+- Closing the window or quitting saves the current session before exit.
 - Use `--save-dir <DIR>` or `[save] dir = "<DIR>"` to keep saves away from
   the game installation.
 
@@ -272,6 +311,12 @@ Script commands change the game presentation:
   change the weapon-box sword silhouette.
 - `Message` and `MessageId` show a timed HUD message above the HUD.
 
+Press `.` to skip the active scripted cutscene/sequence. The skip cancels the
+suspended script wait, clears active captures and queued capture callbacks,
+releases pending character control waits, stops scripted actor controllers,
+restores the normal camera and HUD cursor state, and resumes gameplay/VIG
+polling without script errors.
+
 ## 8. Known limitations
 
 - This preview is playable, but it is not complete parity with the original
@@ -296,9 +341,9 @@ Script commands change the game presentation:
   item armor fields and the T126..T128 weapon floats is not verified; this
   build uses deterministic approximations (T128 times 10 for weapon damage,
   positive ring strength added to damage).
-- World pickup, drop, examine, container search/take-all, and door/key use use
-  the nearest-target world interaction keys above; there is no mouse-hover
-  container list screen yet. Hidden NWOBJ placements are spawned as session
+- World pickup, drop, examine, container search/take-all, and door/key use work
+  from the context left click and the nearest-target keys above; there is no
+  mouse-hover container list screen yet. Hidden NWOBJ placements are spawned as session
   world objects so ferryman-house items and containers remain interactable;
   script `Reveal` calls remain accepted.
 - Journal, options, and credits screens are read-only summaries.

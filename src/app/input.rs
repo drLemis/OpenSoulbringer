@@ -1,11 +1,13 @@
 //! Action-based input mapping for the windowed game loop (QoL first batch).
 //!
-//! Default bindings reproduce the original hard-coded controls:
-//! arrows/WASD for menu and movement, Enter to confirm, Escape/Backspace to
-//! cancel, Space to skip speech, digit/numpad keys for choices, and Escape to
-//! pause. Optional rebinding loads from the documented `[qol.bindings]` table
-//! (stored in the preserved `[qol]` extra map) only when `qol.key_rebinding` is
-//! true. Replay and headless paths never read this module.
+//! Default bindings follow the manual where it specifies a key: arrows/WASD
+//! for menu and movement, Enter to confirm, Escape/Backspace for screen back,
+//! Space for speech skip and panel back, F5/F6 for save/load screens, Escape
+//! for options, and digits/numpad keys for choices. Shared keys are resolved
+//! by `screen_shortcut_for_actions` and `screen_input_for_actions`. Optional
+//! rebinding loads from the documented `[qol.bindings]` table (stored in the
+//! preserved `[qol]` extra map) only when `qol.key_rebinding` is true.
+//! Replay and headless paths never read this module.
 //!
 //! Mouse helpers provide pure sensitivity/invert math and pointer-capture
 //! state transitions. Pointer capture is active only while the option is on,
@@ -148,7 +150,107 @@ pub enum InputAction {
     PanelBack,
 }
 
+/// Whether a logical action has a live consumer or is intentionally
+/// unsupported in this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionSupport {
+    /// A live window, screen, dialogue, or session handler consumes the action.
+    Handled(&'static str),
+    /// The action stays bound for forward compatibility but has no backing
+    /// system yet; the window reports this instead of silently ignoring it.
+    Unsupported(&'static str),
+}
+
+impl ActionSupport {
+    /// True when the action has a live consumer.
+    pub const fn is_handled(self) -> bool {
+        matches!(self, Self::Handled(_))
+    }
+
+    /// Explanatory text for audit reports and status messages.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Handled(reason) | Self::Unsupported(reason) => reason,
+        }
+    }
+}
+
 impl InputAction {
+    /// Support status for this action in the current tree.
+    ///
+    /// Every action in [`InputAction::all`] must return explicitly classified
+    /// support so no bound key is silently ignored.
+    pub const fn support_status(self) -> ActionSupport {
+        match self {
+            Self::MenuUp
+            | Self::MenuDown
+            | Self::MenuLeft
+            | Self::MenuRight
+            | Self::Confirm
+            | Self::Back
+            | Self::Pause
+            | Self::PauseYes
+            | Self::PauseNo
+            | Self::PauseToggle
+            | Self::ChoiceRow(_) => ActionSupport::Handled("menus, dialogue, or screen stack"),
+            Self::SkipSpeech => ActionSupport::Handled("dialogue speech skip"),
+            Self::SkipCutscene => ActionSupport::Handled("scripted cutscene skip"),
+            Self::MoveLeft
+            | Self::MoveRight
+            | Self::MoveUp
+            | Self::MoveDown
+            | Self::Run
+            | Self::ToggleAlwaysRun => ActionSupport::Handled("windowed movement and run state"),
+            Self::Attack
+            | Self::Interact
+            | Self::Examine
+            | Self::TakeAll
+            | Self::UseKey
+            | Self::Drop => ActionSupport::Handled("world interaction and combat"),
+            Self::ToggleInventory
+            | Self::ToggleJournal
+            | Self::InventoryFilterCycle
+            | Self::InventoryEquip
+            | Self::InventoryUnequip
+            | Self::InventoryDrop
+            | Self::InventoryExamine => ActionSupport::Handled("inventory and journal screens"),
+            Self::Save
+            | Self::Quicksave
+            | Self::Quickload
+            | Self::OpenSaveScreen
+            | Self::OpenLoadScreen => ActionSupport::Handled("save/load systems"),
+            Self::ToggleDialogueLog => ActionSupport::Handled("dialogue history overlay"),
+            Self::ZoomCamera
+            | Self::CameraSpinLeft
+            | Self::CameraSpinRight
+            | Self::CameraFront
+            | Self::CameraBehind => ActionSupport::Handled("camera arbiter controls"),
+            Self::AdjustGamma => ActionSupport::Handled("present gamma control"),
+            Self::TargetCancel | Self::TargetNearest | Self::TargetLeft | Self::TargetRight => {
+                ActionSupport::Handled("combat target selection")
+            }
+            Self::OpenOptions | Self::PanelBack => ActionSupport::Handled("screen stack routing"),
+            Self::ToggleCharacter => ActionSupport::Unsupported(
+                "character panel is not implemented in this branch (#75)",
+            ),
+            Self::ToggleCombo => ActionSupport::Unsupported(
+                "combo panel is not implemented in this branch (#70/#75)",
+            ),
+            Self::SelectPotionsScrolls
+            | Self::SelectMagicBooks
+            | Self::SelectRangedWeapons
+            | Self::SelectMeleeWeapons
+            | Self::SelectFood
+            | Self::SelectMiscellaneous
+            | Self::CycleActionForward
+            | Self::CycleActionBackward
+            | Self::ActivateActionSlot(_)
+            | Self::ActivateCombo(_) => ActionSupport::Unsupported(
+                "action sidebar and combo execution are not wired in this branch (#70)",
+            ),
+        }
+    }
+
     /// All actions in stable order, including choice rows `1..=9`.
     pub fn all() -> Vec<Self> {
         let mut actions = vec![
@@ -422,7 +524,9 @@ impl BindingMap {
         map.add_binding(InputAction::Confirm, KeyCode::NumpadEnter);
         map.bind(InputAction::Back, KeyCode::Escape);
         map.add_binding(InputAction::Back, KeyCode::Backspace);
-        map.bind(InputAction::Pause, KeyCode::Escape);
+        // Preview convenience pause key. The manual assigns Escape to the
+        // options screen, so Pause does not also claim Escape.
+        map.bind(InputAction::Pause, KeyCode::KeyP);
         map.bind(InputAction::PauseYes, KeyCode::KeyY);
         map.bind(InputAction::PauseNo, KeyCode::KeyN);
         for key in [
@@ -456,8 +560,9 @@ impl BindingMap {
         map.bind(InputAction::InventoryUnequip, KeyCode::KeyU);
         map.bind(InputAction::InventoryDrop, KeyCode::KeyG);
         map.bind(InputAction::InventoryExamine, KeyCode::KeyX);
-        map.bind(InputAction::Save, KeyCode::F6);
-        map.bind(InputAction::Quicksave, KeyCode::F5);
+        // Manual defaults: F5 opens the save screen and F6 opens the load
+        // screen. Direct Save and Quicksave remain as actions for explicit
+        // `[qol.bindings]` rebinding but do not shadow the manual keys.
         map.bind(InputAction::Quickload, KeyCode::F9);
         map.bind(InputAction::ToggleDialogueLog, KeyCode::KeyL);
         let rows = [
@@ -476,11 +581,10 @@ impl BindingMap {
             map.add_binding(InputAction::ChoiceRow(row), numpad);
         }
 
-        // Manual general, action, camera, and panel shortcuts. Existing
-        // original actions stay bound where keys overlap (for example F5 is
-        // both quicksave and the manual save screen, Space is both speech skip
-        // and panel back, and W/E double as action slots). Context-specific
-        // consumers choose the action they handle.
+        // Manual general, action, camera, and panel shortcuts. Space maps to
+        // both SkipSpeech and PanelBack and is resolved by context
+        // (`screen_shortcut_for_actions`). W/E/Q double as action slots and
+        // gameplay movement/interaction; the window selects the live context.
         map.bind(InputAction::Run, KeyCode::ShiftLeft);
         map.add_binding(InputAction::Run, KeyCode::ShiftRight);
         map.bind(InputAction::ToggleAlwaysRun, KeyCode::CapsLock);
@@ -1013,7 +1117,18 @@ mod tests {
         assert!(map.is_bound(InputAction::Confirm, KeyCode::NumpadEnter));
         assert!(map.is_bound(InputAction::Back, KeyCode::Escape));
         assert!(map.is_bound(InputAction::Back, KeyCode::Backspace));
-        assert!(map.is_bound(InputAction::Pause, KeyCode::Escape));
+        assert!(map.is_bound(InputAction::Pause, KeyCode::KeyP));
+        assert!(!map.is_bound(InputAction::Pause, KeyCode::Escape));
+        assert!(map.is_bound(InputAction::OpenOptions, KeyCode::Escape));
+        assert!(map.is_bound(InputAction::OpenSaveScreen, KeyCode::F5));
+        assert!(map.is_bound(InputAction::OpenLoadScreen, KeyCode::F6));
+        assert!(!map.is_bound(InputAction::Quicksave, KeyCode::F5));
+        assert!(!map.is_bound(InputAction::Save, KeyCode::F6));
+        assert!(map.is_bound(InputAction::PanelBack, KeyCode::Space));
+        assert!(map.is_bound(InputAction::SkipCutscene, KeyCode::Period));
+        assert!(map.is_bound(InputAction::Run, KeyCode::ShiftLeft));
+        assert!(map.is_bound(InputAction::Run, KeyCode::ShiftRight));
+        assert!(map.is_bound(InputAction::ToggleAlwaysRun, KeyCode::CapsLock));
         assert!(map.is_bound(InputAction::PauseYes, KeyCode::KeyY));
         assert!(map.is_bound(InputAction::PauseNo, KeyCode::KeyN));
         assert!(map.is_bound(InputAction::PauseToggle, KeyCode::Tab));
@@ -1057,15 +1172,52 @@ mod tests {
             map.actions_for_key(KeyCode::Digit1)
                 .contains(&InputAction::ChoiceRow(0))
         );
-        // Escape intentionally maps to both Back and Pause; each context uses
-        // only the action it handles.
+        // Escape maps to Back and the manual options shortcut. Each context
+        // consumes the action it handles through `screen_shortcut_for_actions`
+        // or `screen_input_for_actions`.
         let escape = map.actions_for_key(KeyCode::Escape);
         assert!(escape.contains(&InputAction::Back));
-        assert!(escape.contains(&InputAction::Pause));
+        assert!(escape.contains(&InputAction::OpenOptions));
+        assert!(!escape.contains(&InputAction::Pause));
         assert_eq!(
-            map.conflicts(InputAction::Pause, KeyCode::Escape),
-            vec![InputAction::Back, InputAction::OpenOptions]
+            map.conflicts(InputAction::OpenOptions, KeyCode::Escape),
+            vec![InputAction::Back]
         );
+        // Space stays bound for both speech skip and panel back.
+        let space = map.actions_for_key(KeyCode::Space);
+        assert!(space.contains(&InputAction::SkipSpeech));
+        assert!(space.contains(&InputAction::PanelBack));
+    }
+
+    #[test]
+    fn every_action_has_explicit_support_status() {
+        for action in InputAction::all() {
+            let status = action.support_status();
+            assert!(
+                !status.reason().trim().is_empty(),
+                "{action:?} support reason must be explicit"
+            );
+            if !status.is_handled() {
+                assert!(
+                    matches!(
+                        action,
+                        InputAction::ToggleCharacter
+                            | InputAction::ToggleCombo
+                            | InputAction::SelectPotionsScrolls
+                            | InputAction::SelectMagicBooks
+                            | InputAction::SelectRangedWeapons
+                            | InputAction::SelectMeleeWeapons
+                            | InputAction::SelectFood
+                            | InputAction::SelectMiscellaneous
+                            | InputAction::CycleActionForward
+                            | InputAction::CycleActionBackward
+                            | InputAction::ActivateActionSlot(_)
+                            | InputAction::ActivateCombo(_)
+                    ),
+                    "unexpected unsupported action {action:?}"
+                );
+            }
+        }
     }
 
     #[test]

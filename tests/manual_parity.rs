@@ -1,24 +1,58 @@
 //! Clean-room manual parity tests using synthetic data only.
 
 use opensoulbringer::app::input::{
-    BindingMap, InputAction, TargetArrowCommand, TargetArrowPolicy, parse_key_name,
+    ActionSupport, BindingMap, InputAction, TargetArrowCommand, TargetArrowPolicy, parse_key_name,
 };
 use opensoulbringer::app::parity::{
     ACTION_SLOT_COUNT, ActionMarker, ActionSidebarState, ActionSidebarView, BloodSetting,
     COMBO_BUTTON_COUNT, CharacterPanelState, CharacterStat, ComboAction, ComboDefinition,
     ComboEditorState, ComboError, CursorClickAction, CursorContext, CursorController, CursorKind,
     CursorState, DamageMarker, EffectsSetting, HoverTarget, JournalEntry, JournalPanelState,
-    MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS, MagicElement, OptionsControlId,
-    OptionsControlKind, OptionsPanelState, OptionsValues, PanelScreen, RunState, SaveLoadMode,
-    SaveLoadOutcome, SaveLoadPrompt, SaveLoadSlot, SaveLoadStage, SaveLoadFlowState,
-    ScreenShortcut, SidebarAction, SidebarCategory, SidebarError, SidebarObject, TextDisplaySetting,
+    MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS, MagicElement, OptionsControlId, OptionsControlKind,
+    OptionsPanelState, OptionsValues, PanelScreen, PrimaryClickIntent, RunState, SaveLoadFlowState,
+    SaveLoadMode, SaveLoadOutcome, SaveLoadPrompt, SaveLoadSlot, SaveLoadStage, ScreenShortcut,
+    SidebarAction, SidebarCategory, SidebarError, SidebarObject, TextDisplaySetting,
     action_sidebar_view, character_panel_view, combo_editor_view, journal_panel_view,
-    options_panel_view, save_load_flow_view, screen_shortcut_for_actions,
+    options_panel_view, primary_click_intent, save_load_flow_view, screen_shortcut_for_actions,
 };
 use opensoulbringer::config::AudioSection;
 use opensoulbringer::entity::MAX_CHARACTER_LEVEL;
 use opensoulbringer::inventory::ItemClass;
 use winit::keyboard::KeyCode;
+
+#[test]
+fn every_input_action_has_explicit_handler_or_unsupported_status() {
+    let unsupported = [
+        InputAction::ToggleCharacter,
+        InputAction::ToggleCombo,
+        InputAction::SelectPotionsScrolls,
+        InputAction::SelectMagicBooks,
+        InputAction::SelectRangedWeapons,
+        InputAction::SelectMeleeWeapons,
+        InputAction::SelectFood,
+        InputAction::SelectMiscellaneous,
+        InputAction::CycleActionForward,
+        InputAction::CycleActionBackward,
+    ];
+    for action in InputAction::all() {
+        let status = action.support_status();
+        assert!(!status.reason().trim().is_empty(), "{action:?}");
+        if unsupported.contains(&action)
+            || matches!(
+                action,
+                InputAction::ActivateActionSlot(_) | InputAction::ActivateCombo(_)
+            )
+        {
+            assert_eq!(
+                matches!(status, ActionSupport::Unsupported(_)),
+                true,
+                "{action:?} must be explicitly unsupported"
+            );
+        } else {
+            assert!(status.is_handled(), "{action:?} must have a live handler");
+        }
+    }
+}
 
 #[test]
 fn original_bindings_cover_manual_shortcuts_while_preserving_originals() {
@@ -83,13 +117,20 @@ fn original_bindings_cover_manual_shortcuts_while_preserving_originals() {
         assert!(map.is_bound(InputAction::ActivateCombo(button as u8), key));
     }
 
-    // Existing bindings stay present on overlapping keys.
+    // Manual defaults win the shared keys; legacy Save/Quicksave remain
+    // available as actions for explicit rebinding.
     assert!(map.is_bound(InputAction::MoveUp, KeyCode::KeyW));
     assert!(map.is_bound(InputAction::Interact, KeyCode::KeyE));
-    assert!(map.is_bound(InputAction::Quicksave, KeyCode::F5));
-    assert!(map.is_bound(InputAction::Save, KeyCode::F6));
+    assert!(map.is_bound(InputAction::OpenSaveScreen, KeyCode::F5));
+    assert!(map.is_bound(InputAction::OpenLoadScreen, KeyCode::F6));
+    assert!(!map.is_bound(InputAction::Quicksave, KeyCode::F5));
+    assert!(!map.is_bound(InputAction::Save, KeyCode::F6));
     assert!(map.is_bound(InputAction::Back, KeyCode::Escape));
+    assert!(map.is_bound(InputAction::OpenOptions, KeyCode::Escape));
+    assert!(!map.is_bound(InputAction::Pause, KeyCode::Escape));
+    assert!(map.is_bound(InputAction::Pause, KeyCode::KeyP));
     assert!(map.is_bound(InputAction::SkipSpeech, KeyCode::Space));
+    assert!(map.is_bound(InputAction::PanelBack, KeyCode::Space));
     assert!(map.is_bound(InputAction::ChoiceRow(0), KeyCode::Digit1));
 
     for key in [
@@ -196,7 +237,10 @@ fn options_panel_has_eight_controls_and_editable_values() {
         OptionsControlKind::Toggle
     );
     assert_eq!(OptionsControlId::Music.kind(), OptionsControlKind::Slider);
-    assert_eq!(OptionsValues::choice_labels(OptionsControlId::Blood), &["Gore", "Normal", "Off"]);
+    assert_eq!(
+        OptionsValues::choice_labels(OptionsControlId::Blood),
+        &["Gore", "Normal", "Off"]
+    );
     assert_eq!(
         OptionsValues::choice_labels(OptionsControlId::TextDisplay),
         &["Fast", "Medium", "Slow", "Click"]
@@ -219,7 +263,11 @@ fn options_panel_has_eight_controls_and_editable_values() {
     assert!(!state.values.tooltips_on);
 
     state.select(OptionsControlId::TextDisplay);
-    assert!(state.values.set_value_index(OptionsControlId::TextDisplay, 3));
+    assert!(
+        state
+            .values
+            .set_value_index(OptionsControlId::TextDisplay, 3)
+    );
     assert_eq!(state.values.text_display, TextDisplaySetting::Click);
     // Text display timing is suppressed while speech volume is above zero.
     assert!(!state.values.text_display_effect_active());
@@ -427,7 +475,11 @@ fn combo_editor_enforces_actions_loop_and_rename_rules() {
     assert!(!view.renaming);
     assert_eq!(view.loop_start, None);
 
-    editor.add_action(ComboAction::new("Slash").with_marker(ActionMarker::Damage(DamageMarker::Pierce))).expect("add");
+    editor
+        .add_action(
+            ComboAction::new("Slash").with_marker(ActionMarker::Damage(DamageMarker::Pierce)),
+        )
+        .expect("add");
     editor.set_loop_start(Some(1)).expect("loop");
     let view = combo_editor_view(&editor);
     assert_eq!(view.actions.len(), 2);
@@ -479,7 +531,9 @@ fn action_sidebar_categories_limits_and_combat_combos() {
     assert_eq!(
         SidebarObject::try_with_actions(
             "TooMany",
-            (0..6).map(|i| SidebarAction::new(format!("A{i}"))).collect(),
+            (0..6)
+                .map(|i| SidebarAction::new(format!("A{i}")))
+                .collect(),
         ),
         Err(SidebarError::TooManyActions {
             object: "TooMany".to_owned(),
@@ -491,8 +545,7 @@ fn action_sidebar_categories_limits_and_combat_combos() {
     let mut knife = SidebarObject::new("Knife");
     knife
         .add_action(
-            SidebarAction::new("Slash")
-                .with_markers([ActionMarker::Damage(DamageMarker::Cut)]),
+            SidebarAction::new("Slash").with_markers([ActionMarker::Damage(DamageMarker::Cut)]),
         )
         .expect("slash");
     knife
@@ -511,8 +564,14 @@ fn action_sidebar_categories_limits_and_combat_combos() {
 
     assert!(sidebar.select_category_for_action(InputAction::SelectMeleeWeapons));
     assert_eq!(sidebar.selected_category(), SidebarCategory::MeleeWeapons);
-    assert_eq!(sidebar.current_object().map(|o| o.name.as_str()), Some("Knife"));
-    assert_eq!(sidebar.current_action().map(|a| a.name.as_str()), Some("Slash"));
+    assert_eq!(
+        sidebar.current_object().map(|o| o.name.as_str()),
+        Some("Knife")
+    );
+    assert_eq!(
+        sidebar.current_action().map(|a| a.name.as_str()),
+        Some("Slash")
+    );
     assert!(sidebar.select_action(1));
     assert_eq!(sidebar.current_action_index(), Some(1));
     assert!(!sidebar.activate_action_slot(1)); // disabled action
@@ -535,11 +594,21 @@ fn action_sidebar_categories_limits_and_combat_combos() {
         .expect("stab");
     sidebar.add_object(SidebarCategory::MeleeWeapons, second_knife);
     assert!(sidebar.cycle_object(1));
-    assert_eq!(sidebar.current_object().map(|o| o.name.as_str()), Some("Dagger"));
+    assert_eq!(
+        sidebar.current_object().map(|o| o.name.as_str()),
+        Some("Dagger")
+    );
     assert!(sidebar.cycle_object(1));
-    assert_eq!(sidebar.current_object().map(|o| o.name.as_str()), Some("Knife"));
+    assert_eq!(
+        sidebar.current_object().map(|o| o.name.as_str()),
+        Some("Knife")
+    );
     assert_eq!(sidebar.object_index(), 0);
-    assert!(sidebar.add_action_to_current(SidebarAction::new("Extra")).is_ok());
+    assert!(
+        sidebar
+            .add_action_to_current(SidebarAction::new("Extra"))
+            .is_ok()
+    );
 
     // Combos are only usable in combat.
     sidebar.set_combos(vec!["Combo1".to_owned(), "Combo2".to_owned()]);
@@ -667,7 +736,11 @@ fn cursor_model_has_seven_states_and_click_semantics() {
     assert!(!CursorState::target(false).executes_target_on_click());
 
     let contexts = [
-        (HoverTarget::None, CursorState::normal(), CursorClickAction::MoveToLocation),
+        (
+            HoverTarget::None,
+            CursorState::normal(),
+            CursorClickAction::MoveToLocation,
+        ),
         (
             HoverTarget::UsableObject,
             CursorState::interact_object(),
@@ -737,6 +810,22 @@ fn cursor_model_has_seven_states_and_click_semantics() {
     let mut controller = CursorController::new();
     assert_eq!(controller.state(), CursorState::normal());
     assert_eq!(
+        primary_click_intent(true, true, CursorState::normal()),
+        PrimaryClickIntent::DialogueChoice
+    );
+    assert_eq!(
+        primary_click_intent(false, true, CursorState::normal()),
+        PrimaryClickIntent::AdvanceSpeech
+    );
+    assert_eq!(
+        primary_click_intent(false, false, CursorState::cutscene()),
+        PrimaryClickIntent::World(CursorClickAction::Disabled)
+    );
+    assert_eq!(
+        primary_click_intent(false, false, CursorState::normal()),
+        PrimaryClickIntent::World(CursorClickAction::MoveToLocation)
+    );
+    assert_eq!(
         controller.set_target_action(true, false),
         CursorState::target(false)
     );
@@ -800,12 +889,13 @@ fn panel_shortcuts_and_run_state_follow_manual_contexts() {
         screen_shortcut_for_actions(&[InputAction::OpenOptions], true, false),
         Some(ScreenShortcut::BackToGame)
     );
+    assert_eq!(screen_shortcut_for_actions(&back, false, false), None);
     assert_eq!(
-        screen_shortcut_for_actions(&back, false, false),
-        None
-    );
-    assert_eq!(
-        screen_shortcut_for_actions(&[InputAction::PanelBack, InputAction::SkipSpeech], false, false),
+        screen_shortcut_for_actions(
+            &[InputAction::PanelBack, InputAction::SkipSpeech],
+            false,
+            false
+        ),
         Some(ScreenShortcut::SkipSpeech)
     );
     assert_eq!(
@@ -814,6 +904,37 @@ fn panel_shortcuts_and_run_state_follow_manual_contexts() {
     );
     assert_eq!(
         screen_shortcut_for_actions(&[InputAction::SkipCutscene], false, false),
+        None
+    );
+
+    // Manual default keys resolve shared bindings contextually.
+    let map = BindingMap::original();
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::F5), false, false),
+        Some(ScreenShortcut::OpenPanel(PanelScreen::Save))
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::F6), false, false),
+        Some(ScreenShortcut::OpenPanel(PanelScreen::Load))
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::Escape), false, false),
+        Some(ScreenShortcut::OpenPanel(PanelScreen::Options))
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::Space), true, false),
+        Some(ScreenShortcut::BackToGame)
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::Space), false, false),
+        Some(ScreenShortcut::SkipSpeech)
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::Period), false, true),
+        Some(ScreenShortcut::SkipCutscene)
+    );
+    assert_eq!(
+        screen_shortcut_for_actions(&map.actions_for_key(KeyCode::Period), false, false),
         None
     );
 

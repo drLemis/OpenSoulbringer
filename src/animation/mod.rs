@@ -698,6 +698,18 @@ impl AnimationRuntime {
         }
     }
 
+    /// Cancel every active or queued scripted capture (cutscene skip cleanup).
+    pub fn cancel_captures(&mut self) {
+        self.pending_captures.clear();
+        for state in self.actors.values_mut() {
+            if state.scripted_capture.take().is_some() {
+                state.pose = None;
+                state.capture_remaining_ms = None;
+                state.refresh();
+            }
+        }
+    }
+
     /// Start a scripted `Capture` / `TDCapture` / `TCapture` animation
     /// (`duration_ticks` follows the session capture timer unit of 100 ms).
     pub fn start_capture(&mut self, name: &str, animation: &str, duration_ticks: u32) {

@@ -12,7 +12,12 @@ use std::fs;
 use common::Fixture;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
-use opensoulbringer::entity::{DoorState, WorldPosition};
+use opensoulbringer::app::window::{
+    LmbWorldHover, WorldClickOutcome, execute_world_context_click, world_hover_at_cursor,
+};
+use opensoulbringer::entity::{Alignment, CharacterSpawn, DoorState, WorldPosition};
+use opensoulbringer::render3d::default_camera;
+use opensoulbringer::renderer::output_to_ui_point;
 use opensoulbringer::session::{
     ContainerRef, GameSession, SessionConfig, WORLD_INTERACT_RANGE, WorldInteractionOutcome,
     WorldTarget, WorldTargetKind,
@@ -692,4 +697,128 @@ fn find_object<'a>(session: &'a GameSession, name: &str) -> &'a opensoulbringer:
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("object {name} not found"))
+}
+
+fn spawn_near(
+    session: &mut GameSession,
+    name: &str,
+    x: u16,
+    y: u16,
+) -> opensoulbringer::entity::CharacterId {
+    let z = session
+        .map()
+        .and_then(|world| world.height_at(i32::from(x), i32::from(y)))
+        .unwrap_or(0);
+    let mut spawn = CharacterSpawn::new(name, name.to_ascii_lowercase());
+    spawn.position = WorldPosition::new(x, y, z);
+    spawn.hp = 100;
+    spawn.max_hp = 100;
+    session
+        .entities_mut()
+        .spawn_character(spawn)
+        .expect("spawn character")
+}
+
+fn screen_pointer_for_world(
+    session: &GameSession,
+    world_point: [f32; 3],
+) -> ((f32, f32), opensoulbringer::render3d::Camera) {
+    let camera = default_camera(session.map().expect("world"));
+    let anchor =
+        opensoulbringer::app::terrain::project_world_position(camera, (640, 480), world_point)
+            .expect("project world point");
+    let canvas = output_to_ui_point(anchor[0], anchor[1], 640, 480);
+    (
+        (
+            canvas.0,
+            canvas.1 - opensoulbringer::app::terrain::TARGET_SCREEN_Y_OFFSET,
+        ),
+        camera,
+    )
+}
+
+#[test]
+fn lmb_context_clicks_pickup_talk_fight_and_cutscene_suppression() {
+    let fixture = Fixture::new();
+    let mut session = session_with_fixture(&fixture, 21);
+    place_player(&mut session, 300, 380);
+    let world_height = session
+        .map()
+        .and_then(|world| world.height_at(300, 400))
+        .unwrap_or(0) as f32;
+
+    // Object context: hover the fish object and pick it up.
+    let ((px, py), camera) = screen_pointer_for_world(&session, [300.0, 400.0, world_height]);
+    let hover =
+        world_hover_at_cursor(&session, camera, (640, 480), (px, py), 30.0).expect("fish hover");
+    assert!(matches!(hover, LmbWorldHover::Target { .. }));
+    assert_eq!(
+        hover.hover_target(),
+        opensoulbringer::app::parity::HoverTarget::UsableObject
+    );
+    let outcome = execute_world_context_click(
+        &mut session,
+        Some(&hover),
+        hover.cursor_state(false, false).click_action(),
+        false,
+    );
+    assert!(matches!(
+        outcome,
+        WorldClickOutcome::Interaction {
+            outcome: WorldInteractionOutcome::PickedUp { .. },
+            ..
+        }
+    ));
+    assert!(has_item(&session, "fish"));
+
+    // Talk context: neutral character posts the interaction topic.
+    let ally = spawn_near(&mut session, "ALLY", 300, 400);
+    place_player(&mut session, 300, 380);
+    let ((px, py), camera) = screen_pointer_for_world(&session, [300.0, 400.0, world_height]);
+    let hover =
+        world_hover_at_cursor(&session, camera, (640, 480), (px, py), 30.0).expect("ally hover");
+    assert!(matches!(
+        hover,
+        LmbWorldHover::Character {
+            attackable: false,
+            ..
+        }
+    ));
+    let talk = execute_world_context_click(
+        &mut session,
+        Some(&hover),
+        hover.cursor_state(false, false).click_action(),
+        false,
+    );
+    assert!(matches!(
+        talk,
+        WorldClickOutcome::Interaction {
+            outcome: WorldInteractionOutcome::Talked { ref target_name, .. },
+            ..
+        } if target_name == "ALLY"
+    ));
+
+    // Fight context: hostile character selects and attacks.
+    session
+        .entities_mut()
+        .character_by_name_mut("ALLY")
+        .expect("ALLY")
+        .ai
+        .alignment = Some(Alignment::Bad);
+    let hover =
+        world_hover_at_cursor(&session, camera, (640, 480), (px, py), 30.0).expect("hostile hover");
+    assert_eq!(
+        hover.hover_target(),
+        opensoulbringer::app::parity::HoverTarget::AttackableCharacter
+    );
+    let action = hover.cursor_state(false, false).click_action();
+    let attack = execute_world_context_click(&mut session, Some(&hover), action, false);
+    assert!(matches!(attack, WorldClickOutcome::Attack { .. }));
+    assert_eq!(session.combat_target(), Some(ally));
+
+    // Cutscene suppression: the same click does nothing.
+    let before = session.game_snapshot();
+    let blocked = execute_world_context_click(&mut session, Some(&hover), action, true);
+    assert_eq!(blocked, WorldClickOutcome::Disabled);
+    assert_eq!(session.game_snapshot(), before);
 }

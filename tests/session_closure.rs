@@ -6,8 +6,8 @@ use opensoulbringer::animation::AnimationClipKind;
 use opensoulbringer::audio::{AudioEventKind, SfxTarget};
 use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
 use opensoulbringer::session::{
-    CameraMode, GameSession, PendingWaitSnapshot, SequenceMode, SessionConfig, SessionError,
-    SessionEvent, TimerAtoms,
+    CameraMode, GameSession, GameSnapshot, PendingWaitSnapshot, SequenceMode, SessionConfig,
+    SessionError, SessionEvent, TimerAtoms,
 };
 
 fn make_session(fixture: &Fixture, seed: u64) -> GameSession {
@@ -1179,6 +1179,149 @@ fn invalid_presentation_arguments_remain_explicit_errors() {
     // Timer atoms type is still constructible for callers.
     let atoms = TimerAtoms::for_tick(600);
     assert!(atoms.onemin);
+}
+
+#[test]
+fn scripted_cutscene_skip_cancels_sequence_cleans_up_and_resumes_play() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "618,118,0.0,64,64\r\npFAR\r\nNULL\r\n",
+        ),
+    );
+    let script = concat!(
+        "VIG CutsceneSkipProbe FALSE\n",
+        " Add gg_skip_started\n",
+        " MoveC ALLIS pFAR\n",
+        " UUComplete ALLIS\n",
+        " Capture ALLIS cM_TALK_AGREE1 notify 500 Callback\n",
+        " UUComplete ALLIS\n",
+        " Add gg_skip_done\n",
+        "END\n",
+        "VIG Callback FALSE\n",
+        " Add gg_skip_callback_fired\n",
+        "END\n",
+        "VIG AfterSkip gg_after_skip\n",
+        " Add gg_resumed_after_skip\n",
+        "END\n",
+    );
+
+    let run = || -> (GameSnapshot, (u16, u16), bool) {
+        let mut session = make_session(&fixture, 77);
+        session.load_map("demo").expect("load demo");
+        spawn_character(&mut session, "ALLIS", 150, 150);
+        session
+            .load_script_source("cutscene_skip.s", script)
+            .expect("load skip script");
+        session.set_flag("gg_after_skip", 0);
+        session.run_vig_now("CutsceneSkipProbe").expect("run probe");
+        session.tick();
+        assert!(
+            session.dialogue().has_pending_control("ALLIS"),
+            "scripted move must be waiting before skip"
+        );
+        session
+            .execute_action(
+                "Capture",
+                &["ALLIS", "cM_SKIP", "notify", "500", "Callback"],
+            )
+            .expect("capture with notification");
+        assert!(!session.presentation().scheduled_notifications.is_empty());
+        assert!(session.cutscene_active());
+        assert!(
+            session.skip_cutscene(),
+            "skip must cancel the active sequence"
+        );
+
+        assert!(session.game_snapshot().scripts.pending_job.is_none());
+        assert!(session.game_snapshot().scripts.pending_wait.is_none());
+        assert!(!session.dialogue().has_pending_control("ALLIS"));
+        assert!(session.presentation().active_captures.is_empty());
+        assert!(session.presentation().scheduled_notifications.is_empty());
+        assert_eq!(
+            session
+                .entities()
+                .find_character_by_name("ALLIS")
+                .and_then(|character| character.ai.animation.as_deref()),
+            None
+        );
+        let stopped = session
+            .entities()
+            .find_character_by_name("ALLIS")
+            .expect("ALLIS")
+            .position;
+        let stopped = (stopped.x, stopped.y);
+        for _ in 0..8 {
+            session.tick();
+        }
+        let after = session
+            .entities()
+            .find_character_by_name("ALLIS")
+            .expect("ALLIS")
+            .position;
+        assert_eq!((after.x, after.y), stopped, "skip stops scripted movement");
+        assert!(session.flag("gg_skip_done").is_none());
+        assert!(session.flag("gg_skip_callback_fired").is_none());
+        assert!(
+            session.flag("gg_resumed_after_skip").is_some(),
+            "VIG polling must resume after skip"
+        );
+        assert_eq!(session.script_errors(), &[]);
+        assert!(!session.cutscene_active());
+        assert!(!session.skip_cutscene(), "nothing remains to skip");
+        (session.game_snapshot(), stopped, true)
+    };
+
+    let first = run();
+    let second = run();
+    assert_eq!(first.0, second.0, "skip path replay must be deterministic");
+    assert_eq!(first.1, second.1);
+    assert!(first.2 && second.2);
+}
+
+#[test]
+fn scripted_cutscene_completion_is_deterministic() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "118,118,0.0,64,64\r\npNEAR\r\nNULL\r\n",
+        ),
+    );
+    let script = concat!(
+        "VIG CompleteProbe FALSE\n",
+        " Add gg_complete_started\n",
+        " MoveC ALLIS pNEAR\n",
+        " UUComplete ALLIS\n",
+        " Capture ALLIS cM_TALK_AGREE1\n",
+        " UUComplete ALLIS\n",
+        " Add gg_complete_done\n",
+        "END\n",
+    );
+    let run = || -> GameSnapshot {
+        let mut session = make_session(&fixture, 78);
+        session.load_map("demo").expect("load demo");
+        spawn_character(&mut session, "ALLIS", 150, 150);
+        session
+            .load_script_source("cutscene_complete.s", script)
+            .expect("load complete script");
+        session.run_vig_now("CompleteProbe").expect("run probe");
+        let mut guard = 0usize;
+        while session.flag("gg_complete_done").is_none() && guard < 80 {
+            session.tick();
+            guard += 1;
+        }
+        assert!(session.flag("gg_complete_done").is_some());
+        assert_eq!(session.script_errors(), &[]);
+        assert!(session.game_snapshot().scripts.pending_job.is_none());
+        session.game_snapshot()
+    };
+    assert_eq!(run(), run());
 }
 
 #[test]
