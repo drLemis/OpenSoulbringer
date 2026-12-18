@@ -112,7 +112,7 @@ Quit Game asks for confirmation and saves before exit.
 - Use `--save-dir <DIR>` or `[save] dir = "<DIR>"` to keep saves away from
   the game installation.
 
-## 6. Camera modes
+## 6. Camera modes and controls
 
 Windowed play uses the follow camera by default. The camera keeps the default
 camera angle, height offset, roll, and zoom. Its target moves with the player.
@@ -121,13 +121,42 @@ Use `--camera <mode>` to select a camera:
 
 | Mode | Behavior |
 |---|---|
-| `follow` | Default in windowed play. The camera follows the player. |
+| `follow` | Default in windowed play. The camera follows the player and script camera commands. |
 | `save` | Static camera from the loaded save `CAM` section. Falls back to default with a warning. |
 | `default` | Static default new-level camera centered on the map. |
 | `capture` | Static calibrated capture camera used for parity checks. |
 
 Replay and headless play keep the old default: save `CAM` when available,
-else the default camera.
+else the default camera. Static modes (`save`, `default`, `capture`, and the
+replay default) ignore script camera commands and player camera controls, so
+their frames stay byte-identical.
+
+In follow mode, script camera commands resolve against the level `cam.dat`
+presets and named characters or points:
+
+- `CamCut` selects a preset or target. `P` and named points use the follow
+  camera geometry; an optional angle sets the camera yaw.
+- `CamPan` moves from the current pose to the target preset over the camera
+  move ticks. `SetCamMoveConstant` sets the pan duration (1 to 60 ticks); the
+  default is one tick. `UUCameraComplete` waits for the move to finish.
+- `CamCentre` recenters the camera on a named character or point.
+- `FreeCam` stops following the player and holds the current pose.
+- `NormalCam` returns to the follow camera.
+- `CamNLock` follows the player with a locked yaw angle.
+
+Camera controls work in follow and script camera modes:
+
+| Control | Action |
+|---|---|
+| Numpad `4` / `6` | Spin the camera left or right |
+| Right mouse button drag | Orbit the camera around the player |
+| Numpad `8` | Place the camera in front of the character |
+| Numpad `2` | Place the camera behind the character |
+| `Z` | Zoom in on the player while held; movement returns to normal distance |
+| `F2` / `F3` | Decrease or increase windowed display gamma |
+
+`F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
+and captured frames do not apply gamma.
 
 ## 7. Known limitations
 
@@ -135,7 +164,10 @@ else the default camera.
   game. The parity campaign continues.
 - The follow camera updates the terrain and object meshes in steps of at
   least 128 world units. The player marker can shift slightly between rebuild
-  steps.
+  steps. Script camera cuts and pans rebuild on each changed camera pose.
+- Script camera interpolation is a deterministic linear move over the session
+  move ticks. Exact original camera easing curves and `FreeCam` collision
+  behavior remain open research.
 - Character art for other characters uses colored markers. The player uses
   the existing `Brigand1` placeholder sprite when the level provides it.
 - Inventory, journal, options, and credits screens are read-only summaries.
@@ -143,8 +175,8 @@ else the default camera.
   windowed inventory screen yet.
 - Attack uses the nearest living target in range. It does not use mouse hover
   or a target cursor yet. Talk uses the nearest living character.
-- Static camera modes (`save`, `default`, `capture`) keep the original fixed
-  placeholder composition for replay parity.
+- Static camera modes (`save`, `default`, `capture`, and replay default) keep
+  the original fixed placeholder composition for replay parity.
 - Audio uses the configured device when available. Without a device, the
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke

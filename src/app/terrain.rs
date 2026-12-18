@@ -13,8 +13,10 @@
 //!   used, including when an explicit save camera was requested but no usable
 //!   save `CAM` is loaded.
 //!
-//! Camera follow/cut/pan scripts are not wired in P6.1, so the selected pose is
-//! fixed for the lifetime of the loaded map.
+//! Explicit static preferences (`save`, `default`, `capture`, `auto`) keep
+//! the selected pose for the lifetime of the loaded map. `follow` views are
+//! updated from the app camera arbiter (`src/app/camera.rs`), including script
+//! camera cuts/pans/centres and player controls.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -85,6 +87,8 @@ pub enum CameraSource {
     Capture,
     /// Default camera geometry translated to follow the player.
     Follow,
+    /// Script camera pose resolved from `cam.dat` presets or named targets.
+    Script,
 }
 
 /// Result of camera selection for one map.
@@ -599,10 +603,60 @@ impl TerrainView {
         let dy = target_camera.target[1] - self.camera.target[1];
         let moved = dx * dx + dy * dy >= FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD;
         let rotated = (target_camera.yaw - self.camera.yaw).abs() > 1e-6
-            || (target_camera.pitch - self.camera.pitch).abs() > 1e-6;
+            || (target_camera.pitch - self.camera.pitch).abs() > 1e-6
+            || (target_camera.roll - self.camera.roll).abs() > 1e-6
+            || (target_camera.zoom - self.camera.zoom).abs() > 1e-6;
         if !moved && !rotated {
             return false;
         }
+        self.rebuild_camera_mesh(renderer, world, target_camera)
+    }
+
+    /// Apply an arbiter-resolved camera pose. Follow poses keep the existing
+    /// 128-unit movement threshold and rotation/zoom rebuild triggers; script
+    /// camera changes rebuild immediately so cuts and pan interpolation render.
+    pub fn apply_camera(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+        source: CameraSource,
+    ) -> bool {
+        let same_source = self.camera_source == source;
+        let same_pose = self.camera == target_camera;
+        if same_source && same_pose {
+            return false;
+        }
+        if source == CameraSource::Follow && same_source {
+            let dx = target_camera.target[0] - self.camera.target[0];
+            let dy = target_camera.target[1] - self.camera.target[1];
+            let moved = dx * dx + dy * dy >= FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD;
+            let rotated = (target_camera.yaw - self.camera.yaw).abs() > 1e-6
+                || (target_camera.pitch - self.camera.pitch).abs() > 1e-6
+                || (target_camera.roll - self.camera.roll).abs() > 1e-6
+                || (target_camera.zoom - self.camera.zoom).abs() > 1e-6;
+            if !moved && !rotated {
+                return false;
+            }
+            return self.rebuild_camera_mesh(renderer, world, target_camera);
+        }
+        if same_pose {
+            self.camera_source = source;
+            return false;
+        }
+        if self.rebuild_camera_mesh(renderer, world, target_camera) {
+            self.camera_source = source;
+            return true;
+        }
+        false
+    }
+
+    fn rebuild_camera_mesh(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+    ) -> bool {
         let started = Instant::now();
         let (width, height) = self.size;
         let terrain_options = TerrainRenderOptions {
@@ -766,7 +820,10 @@ impl TerrainView {
         // Character sprite billboards. Static/replay mode keeps the original
         // single fixed placeholder composition byte-identical; follow mode
         // projects the player and visible entities from their world positions.
-        if self.camera_source == CameraSource::Follow {
+        if matches!(
+            self.camera_source,
+            CameraSource::Follow | CameraSource::Script
+        ) {
             self.draw_follow_characters(renderer, session)?;
         } else if let Some(cache) = self.character_cache.as_mut() {
             cache

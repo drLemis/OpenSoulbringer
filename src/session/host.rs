@@ -1330,11 +1330,6 @@ impl GameSession {
             "camcut" => {
                 expect_arg_range(lower, args, 1, 3)?;
                 self.presentation.camera.cut(args);
-                if let Some(second) = args.get(1) {
-                    if let Ok(angle) = second.parse::<i32>() {
-                        self.presentation.camera.lock_angle = Some(angle);
-                    }
-                }
                 continue_outcome(ActionOutcome::Continue)
             }
             "campan" => {
@@ -1372,10 +1367,7 @@ impl GameSession {
             }
             "normalcam" => {
                 expect_arg_range(lower, args, 0, 1)?;
-                self.presentation.camera.mode = CameraMode::Normal;
-                self.presentation.camera.lock_angle = None;
-                self.presentation.camera.current_preset = None;
-                self.presentation.camera.moving = false;
+                self.presentation.camera.normal_cam();
                 continue_outcome(ActionOutcome::Continue)
             }
             "camnlock" => {

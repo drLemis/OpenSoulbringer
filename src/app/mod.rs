@@ -21,6 +21,7 @@
 //! See `docs/notes/game-loop-implementation.md` and
 //! `docs/notes/qol-implementation.md`.
 
+pub mod camera;
 pub mod cli;
 pub mod common;
 pub mod input;

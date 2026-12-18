@@ -54,12 +54,12 @@ and non-numeric numeric arguments return `SessionError::InvalidState`.
 | `Fade`, `PalFade` | `FadeState { from, level, target, duration_ticks, elapsed_ticks, active, fade_count }`. Argument 2 is modeled as a duration in session ticks. Duration `0` completes immediately; otherwise linear integer interpolation per tick. `PalFade` with no args is a recorded no-op. |
 | `UUFade` | Yields `PendingWait::Fade` while `fade.active`; completes immediately when inactive. |
 | `CamCut` | Records preset/name plus raw args, clears active pan, increments `cut_count`; numeric second arg is stored as lock angle. |
-| `CamPan` | Sets pan target and a 1-tick camera move (`moving = true`); ticks copy the target to `current_preset`. |
-| `CamCentre` | Records target and increments `centre_count`. |
-| `SetCamMoveConstant` | Stores optional integer move constant. |
-| `SetCamMoveNormal` | Sets mode `Normal`, stores optional integer value, clears moving state. |
-| `FreeCam`, `NormalCam`, `CamNLock` | Set `CameraMode::Free`, `Normal`, or `Locked`; lock angle is stored when numeric. |
-| `UUCameraComplete` | Yields `PendingWait::Camera` while a camera move is active, then resumes; increments `camera_complete_count`. |
+| `CamPan` | Sets pan target and a move lasting `SetCamMoveConstant` ticks (default 1, clamped 1..60); ticks copy the target to `current_preset` on completion. `UUCameraComplete` waits on `moving`. |
+| `CamCentre` | Records target and increments `centre_count`; app arbiter recenters the camera. |
+| `SetCamMoveConstant` | Stores optional integer move constant; used as pan tick duration. |
+| `SetCamMoveNormal` | Sets mode `Normal`, stores optional integer value, cancels moving state. |
+| `FreeCam`, `NormalCam`, `CamNLock` | Set `CameraMode::Free`, `Normal`, or `Locked`; lock angle is stored when numeric. `NormalCam` clears presets, centre, lock, and pan state. |
+| `UUCameraComplete` | Yields `PendingWait::Camera` while a camera move is active, then resumes; increments `camera_complete_count`. See `docs/notes/camera-arbiter.md` for app-side resolution. |
 | `PhotoOn`/`PhotoOff`, `Show/HideTeleportNames`, `Hide/ShowMouse` | Toggle typed `UiToggles` fields. |
 | `PleaseSteveDontMessWithTheLightingAfterThisVignette` | Deterministic no-op presentation hook. |
 | `CueHail`, `CueMist`, `CueRain`, `CueSand`, `CueSnow` | Store two integer cue values per weather type. |
@@ -301,9 +301,9 @@ Commands and results:
   `PlayChopCapture`, and full animation/layer behavior remain approximate.
   `Sequence*` selection is deterministic session state; AI/capture playback
   execution of the selected sequence is deferred to P6.4.
-- G4: `Fade` curves/units, camera preset interpolation, `UUCameraComplete`
-  timing, lighting restore, and renderer overlays remain approximated by
-  deterministic state.
+- G4: `Fade` curves/units, exact camera easing curves, and lighting restore
+  remain approximated. `UUCameraComplete` timing and app camera preset/pan
+  resolution are wired in P8.2.1 (`docs/notes/camera-arbiter.md`).
 - G5: audio uses the headless `NullSoundBackend`; no real DirectSound backend
   or ambient/emitter scheduling. Script command routing and event/snapshot
   state are closed.

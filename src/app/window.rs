@@ -34,6 +34,7 @@ use crate::world::{
     draw_world_snapshot_view,
 };
 
+use super::camera::{CameraArbiter, GammaControl, cam_presets_from_world};
 use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
@@ -46,10 +47,11 @@ use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
 use super::inventory_view::InventoryViewOptions;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
-    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, credits_screen_view,
-    equip_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
-    journal_view_from_session, list_save_slots, load_save_slot, refresh_inventory_state, message_popup_view, options_screen_view, pause_screen_view, save_menu_slot,
-    screen_input_for_actions, slot_list_screen_view, use_selected_inventory_item,
+    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
+    credits_screen_view, equip_selected_inventory_item, inventory_entry_count,
+    inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
+    message_popup_view, options_screen_view, pause_screen_view, refresh_inventory_state,
+    save_menu_slot, screen_input_for_actions, slot_list_screen_view, use_selected_inventory_item,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window_state::{
@@ -230,6 +232,8 @@ struct GameWindowApp {
     presenter: Option<WindowPresenter>,
     ui: Option<TextUiAssets>,
     terrain: Option<TerrainView>,
+    camera_arbiter: Option<CameraArbiter>,
+    gamma: GammaControl,
     world_resources: Option<WorldRenderResources>,
     current_map: Option<String>,
     accumulated: Duration,
@@ -317,6 +321,8 @@ impl GameWindowApp {
             presenter: None,
             ui: None,
             terrain: None,
+            camera_arbiter: None,
+            gamma: GammaControl::new(),
             world_resources: None,
             current_map: None,
             accumulated: Duration::ZERO,
@@ -595,6 +601,7 @@ impl GameWindowApp {
         if let (Some(renderer), Some(mut view)) = (self.renderer.as_mut(), self.terrain.take()) {
             view.release(renderer);
         }
+        self.camera_arbiter = None;
         let Some(world) = self.session.map() else {
             self.current_map = None;
             return;
@@ -627,7 +634,15 @@ impl GameWindowApp {
                     for warning in view.warnings() {
                         eprintln!("warning: {warning}");
                     }
+                    let mut arbiter = CameraArbiter::new(
+                        world,
+                        save_camera.as_ref(),
+                        camera_preference,
+                        cam_presets_from_world(world),
+                    );
+                    let _ = arbiter.resolve(world, &self.session);
                     self.terrain = Some(view);
+                    self.camera_arbiter = Some(arbiter);
                     return;
                 }
                 Err(error) => {
@@ -699,6 +714,9 @@ impl GameWindowApp {
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
         self.refresh_pointer_capture();
+        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+            arbiter.reset_controls();
+        }
         self.accumulated = Duration::ZERO;
         self.last_update = Instant::now();
         self.game_ticks_elapsed = 0;
@@ -714,6 +732,35 @@ impl GameWindowApp {
             self.status = None;
         }
         self.place_windowed_preview_start();
+    }
+
+    fn player_facing(&self) -> Option<f32> {
+        self.session
+            .entities()
+            .find_character_by_name("P")
+            .map(|character| character.facing)
+            .filter(|facing| facing.is_finite())
+    }
+
+    fn sync_camera_pose(&mut self) {
+        let Some(arbiter) = self.camera_arbiter.as_mut() else {
+            return;
+        };
+        let Some(world) = self.session.map() else {
+            return;
+        };
+        let decision = arbiter.resolve(world, &self.session);
+        if let (Some(terrain), Some(renderer)) = (self.terrain.as_mut(), self.renderer.as_mut()) {
+            terrain.apply_camera(renderer, world, decision.camera, decision.source);
+        }
+    }
+
+    fn adjust_gamma(&mut self, delta_steps: i32) {
+        let value = self.gamma.adjust(delta_steps);
+        if let Some(presenter) = self.presenter.as_mut() {
+            presenter.set_gamma(value);
+        }
+        self.status = Some(self.gamma.label());
     }
 
     /// Windowed play only: start `eriv` on the pier at `pP_TALK` instead of the
@@ -737,19 +784,11 @@ impl GameWindowApp {
             .place_player_at_named_point(WINDOWED_START_POINT)
         {
             Ok(true) => {
-                if let (Some(terrain), Some(renderer)) =
-                    (self.terrain.as_mut(), self.renderer.as_mut())
-                {
-                    if let Some(world) = self.session.map() {
-                        let _ = terrain.update_follow_camera(renderer, world, &self.session);
-                    }
-                }
+                self.sync_camera_pose();
             }
             Ok(false) => {}
             Err(error) => {
-                eprintln!(
-                    "warning: cannot place player at {WINDOWED_START_POINT}: {error}"
-                );
+                eprintln!("warning: cannot place player at {WINDOWED_START_POINT}: {error}");
             }
         }
     }
@@ -861,11 +900,8 @@ impl GameWindowApp {
         };
         match action {
             InventoryScreenAction::UseSelected => {
-                let _ = use_selected_inventory_item(
-                    &mut self.session,
-                    state,
-                    &self.inventory_options,
-                );
+                let _ =
+                    use_selected_inventory_item(&mut self.session, state, &self.inventory_options);
             }
             InventoryScreenAction::EquipSelected => {
                 let _ = equip_selected_inventory_item(
@@ -1079,6 +1115,22 @@ impl GameWindowApp {
         if event.state == ElementState::Released {
             self.held_keys.remove(&code);
             self.suppressed_skip_keys.remove(&code);
+            if self
+                .bindings
+                .actions_for_key(code)
+                .contains(&InputAction::ZoomCamera)
+            {
+                let still_held = self.held_keys.iter().any(|&held| {
+                    self.bindings
+                        .actions_for_key(held)
+                        .contains(&InputAction::ZoomCamera)
+                });
+                if !still_held {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.clear_zoom();
+                    }
+                }
+            }
             return;
         }
         if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
@@ -1094,9 +1146,15 @@ impl GameWindowApp {
                         | InputAction::MoveRight
                         | InputAction::MoveUp
                         | InputAction::MoveDown
+                        | InputAction::ZoomCamera
                 )
             }) {
                 self.held_keys.insert(code);
+                if actions.contains(&InputAction::ZoomCamera) {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_zoom_held(true);
+                    }
+                }
             }
         }
         if event.repeat {
@@ -1213,13 +1271,44 @@ impl GameWindowApp {
                 InputAction::Quicksave => self.perform_quicksave(),
                 InputAction::Quickload => self.perform_quickload(),
                 InputAction::CameraSpinLeft => {
-                    if let Some(terrain) = self.terrain.as_mut() {
-                        terrain.add_camera_yaw(0.15);
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.add_yaw(super::camera::PLAYER_YAW_STEP);
                     }
                 }
                 InputAction::CameraSpinRight => {
-                    if let Some(terrain) = self.terrain.as_mut() {
-                        terrain.add_camera_yaw(-0.15);
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.add_yaw(-super::camera::PLAYER_YAW_STEP);
+                    }
+                }
+                InputAction::CameraFront => {
+                    if let Some(facing) = self.player_facing() {
+                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                            arbiter.set_camera_front(facing);
+                        }
+                    }
+                }
+                InputAction::CameraBehind => {
+                    if let Some(facing) = self.player_facing() {
+                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                            arbiter.set_camera_behind(facing);
+                        }
+                    }
+                }
+                InputAction::ZoomCamera => {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_zoom_held(true);
+                    }
+                }
+                InputAction::AdjustGamma => {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        let delta = match code {
+                            KeyCode::F2 => -1,
+                            KeyCode::F3 => 1,
+                            _ => 0,
+                        };
+                        if delta != 0 {
+                            self.adjust_gamma(delta);
+                        }
                     }
                 }
                 InputAction::ChoiceRow(row) => {
@@ -1343,25 +1432,24 @@ impl GameWindowApp {
             } else {
                 (dx * MOVE_STEP_FIXED, dy * MOVE_STEP_FIXED)
             };
-            self.session
-                .move_player(step_x.round() as i32, step_y.round() as i32);
+            if self
+                .session
+                .move_player(step_x.round() as i32, step_y.round() as i32)
+            {
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.clear_zoom();
+                }
+            }
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
         self.audio.sync_session_events(&self.session);
         let map_changed = self.current_map.as_deref()
-            != self
-                .session
-                .map()
-                .map(|world| world.entry().level.as_str());
+            != self.session.map().map(|world| world.entry().level.as_str());
         if map_changed {
             self.refresh_world_resources();
-        } else if let (Some(terrain), Some(renderer)) =
-            (self.terrain.as_mut(), self.renderer.as_mut())
-        {
-            if let Some(world) = self.session.map() {
-                let _ = terrain.update_follow_camera(renderer, world, &self.session);
-            }
+        } else {
+            self.sync_camera_pose();
         }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
         if !self.session.dialogue().menu_active() {
@@ -1545,6 +1633,9 @@ impl ApplicationHandler for GameWindowApp {
                     self.right_button_down = false;
                     self.held_keys.clear();
                     self.suppressed_skip_keys.clear();
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.clear_zoom();
+                    }
                 }
                 self.audio.set_window_focus(focused);
                 if self.audio.focus_mute_enabled() {
@@ -1618,9 +1709,9 @@ impl ApplicationHandler for GameWindowApp {
             if self.right_button_down && self.in_game && self.screens.is_empty() {
                 let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
                 // RMB drag rotates camera: horizontal = yaw, vertical = pitch.
-                if let Some(terrain) = self.terrain.as_mut() {
-                    terrain.add_camera_yaw(-dx * 0.002);
-                    terrain.add_camera_pitch(-dy * 0.002);
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.add_yaw(-dx * 0.002);
+                    arbiter.add_pitch(-dy * 0.002);
                 }
             }
         }
@@ -2347,5 +2438,3 @@ pub(crate) fn render_menu_frame(
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
 }
-
-
