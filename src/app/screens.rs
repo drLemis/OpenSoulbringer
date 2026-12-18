@@ -14,22 +14,26 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::EffectiveSettings;
+use crate::entity::{ep_level_threshold, MAX_CHARACTER_LEVEL};
 use crate::inventory::{EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
     SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
     read_save_files_from_paths,
 };
-use crate::session::GameSession;
+use crate::session::{GameOverRequest, GameSession};
 use crate::text::{
-    BACK_BUTTON_RECT, CreditsScreenView, INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
+    BACK_BUTTON_RECT, CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView,
+    CreditsScreenView, GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView,
+    INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
     INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
     JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
     MessagePopupView, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT,
     OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
     PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
     SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
-    inventory_action_button_rect,
+    character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
+    game_over_item_rect, inventory_action_button_rect,
     inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 
@@ -40,7 +44,9 @@ use super::inventory_view::{
     character_has_equipped, equipped_item_lines, inventory_filter_label, inventory_row_label,
     item_tooltip_for_character,
 };
-use super::parity::{OptionsControlId, OptionsValues};
+use super::parity::{
+    CharacterPanelCommit, CharacterPanelState, CharacterStat, OptionsControlId, OptionsValues,
+};
 
 /// Which save-slot list is being shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1843,6 +1849,190 @@ pub fn examine_selected_inventory_item(
 }
 
 // -------------------------------------------------------------------------
+// Character panel state and view
+// -------------------------------------------------------------------------
+
+/// Build the character panel model from the live player entity.
+pub fn character_panel_state_from_session(session: &GameSession) -> CharacterPanelState {
+    let Some(player) = session.entities().find_character_by_name("P") else {
+        return CharacterPanelState::new("P");
+    };
+    let name = player.script_id.clone();
+    let level = player.level().clamp(1, MAX_CHARACTER_LEVEL);
+    let next_level_experience = (level < MAX_CHARACTER_LEVEL).then(|| ep_level_threshold(level));
+    let gold = session
+        .character_inventory(&name)
+        .map(|inventory| inventory.gold)
+        .unwrap_or(player.gold);
+    let defense = session
+        .equipment_bonuses(&name)
+        .map(|bonuses| bonuses.effective_defense)
+        .unwrap_or(0);
+    let points = session.skill_points();
+    let mut panel = CharacterPanelState::new(name)
+        .with_points(points)
+        .with_stats(player.panel_stats())
+        .with_vitals(
+            i32::from(player.hp),
+            i32::from(player.max_hp),
+            i32::from(player.secondary[0]),
+            i32::from(player.secondary[1]),
+        );
+    panel.defense = defense;
+    panel.gold = gold;
+    panel.level = level;
+    panel.experience = player.ep;
+    panel.next_level_experience = next_level_experience;
+    panel.seculorum = None;
+    panel.set_status(
+        (points > 0).then(|| format!("{points} advancement point(s) available")),
+    );
+    panel
+}
+
+/// Build the renderer-independent character panel view from live state.
+pub fn character_screen_view_from_state(state: &CharacterPanelState) -> CharacterScreenView {
+    let selected = state.selected_index();
+    let stat_rows = CharacterStat::ALL
+        .iter()
+        .take(CHARACTER_STAT_ROW_COUNT)
+        .map(|stat| CharacterStatRowView {
+            label: stat.label().to_owned(),
+            value: state.stats[stat.index()],
+            pending_spent: state.pending_spent(*stat),
+            selected: stat.index() == selected,
+            hovered: state.hovered_stat == Some(stat.index()),
+            can_increment: state.can_increment(*stat),
+            can_decrement: state.can_decrement(*stat),
+            effect: stat.effect().to_owned(),
+        })
+        .collect();
+    let level = state.level.min(MAX_CHARACTER_LEVEL);
+    let experience_text = match state.next_level_experience {
+        Some(next) if level < MAX_CHARACTER_LEVEL => format!("{} / {next}", state.experience),
+        _ => format!("{} (max level)", state.experience),
+    };
+    let seculorum_text = state.seculorum.map(|values| {
+        const ELEMENTS: [&str; 5] = ["Fire", "Earth", "Air", "Water", "Spirit"];
+        ELEMENTS
+            .iter()
+            .zip(values.iter())
+            .map(|(label, value)| format!("{label} {value}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+    });
+    CharacterScreenView {
+        title: "Character".to_owned(),
+        subtitle: format!("{} - advancement and statistics", state.name),
+        stat_rows,
+        level_text: format!("{level}/{MAX_CHARACTER_LEVEL}"),
+        experience_text,
+        points_text: state.advancement_points.to_string(),
+        hp_text: format!("{}/{}", state.hit_points, state.max_hit_points),
+        mana_text: format!("{}/{}", state.mana_points, state.max_mana_points),
+        defense: state.defense,
+        gold: state.gold,
+        seculorum_text,
+        status_line: state.status_line.clone(),
+        footer: "Left/Right or -/+: refund/spend  Up/Down: stat  Esc/Space: leave (locks spent points)"
+            .to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Game-over prompt state and view
+// -------------------------------------------------------------------------
+
+/// Reason the visible game-over prompt opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameOverReason {
+    PlayerDied,
+    ScriptGameOver,
+}
+
+impl GameOverReason {
+    pub fn from_request(request: GameOverRequest) -> Self {
+        match request {
+            GameOverRequest::PlayerDied => Self::PlayerDied,
+            GameOverRequest::ScriptGameOver => Self::ScriptGameOver,
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        "GAME OVER"
+    }
+
+    pub const fn body(self) -> &'static str {
+        match self {
+            Self::PlayerDied => "You have been defeated. Retry, load a saved game, or quit.",
+            Self::ScriptGameOver => "The game has ended. Continue, load a saved game, or quit.",
+        }
+    }
+}
+
+/// Labels for the game-over prompt choices in display order.
+pub const GAME_OVER_ITEMS: [&str; GAME_OVER_ITEM_COUNT] = ["Retry", "Load Game", "Quit"];
+
+/// Visible game-over prompt state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOverState {
+    pub reason: GameOverReason,
+    pub selected: usize,
+    pub hovered: Option<usize>,
+}
+
+impl GameOverState {
+    pub fn new(reason: GameOverReason) -> Self {
+        Self {
+            reason,
+            selected: 0,
+            hovered: None,
+        }
+    }
+
+    pub fn from_request(request: GameOverRequest) -> Self {
+        Self::new(GameOverReason::from_request(request))
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = GAME_OVER_ITEMS.len() as isize;
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len + len) % len) as usize;
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < GAME_OVER_ITEMS.len() {
+            self.selected = index;
+        }
+    }
+
+    pub fn item_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..GAME_OVER_ITEMS.len()).find(|&index| game_over_item_rect(index).contains(x, y))
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered = self.item_at_point(x, y);
+    }
+}
+
+pub fn game_over_view(state: &GameOverState) -> GameOverView {
+    GameOverView {
+        title: state.reason.title().to_owned(),
+        body: state.reason.body().to_owned(),
+        items: GAME_OVER_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(index, label)| GameOverItemView {
+                label: (*label).to_owned(),
+                selected: index == state.selected,
+                hovered: state.hovered == Some(index),
+            })
+            .collect(),
+        footer: "Up/Down: select  Enter: confirm".to_owned(),
+    }
+}
+
+// -------------------------------------------------------------------------
 // Journal state and view
 // -------------------------------------------------------------------------
 
@@ -2088,8 +2278,10 @@ pub enum Screen {
     SaveGame(SlotListState),
     Options(OptionsState),
     Inventory(InventoryState),
+    Character(CharacterPanelState),
     Journal(JournalState),
     Pause(PauseState),
+    GameOver(GameOverState),
     Credits(CreditsState),
     Message(MessageState),
 }
@@ -2199,6 +2391,10 @@ pub enum ScreenOutcome {
     SaveSlot(i32),
     OpenScreen(ScreenOpen),
     QuitConfirmed,
+    /// Character panel left via Back/Close with its locked/carried commit.
+    CharacterPanelClosed(CharacterPanelCommit),
+    /// Game-over Retry confirmed; the caller restores safe alive state.
+    PlayerRespawn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2207,8 +2403,10 @@ enum TopTag {
     SaveGame,
     Options,
     Inventory,
+    Character,
     Journal,
     Pause,
+    GameOver,
     Credits,
     Message,
 }
@@ -2269,8 +2467,10 @@ impl ScreenStack {
             Screen::SaveGame(_) => TopTag::SaveGame,
             Screen::Options(_) => TopTag::Options,
             Screen::Inventory(_) => TopTag::Inventory,
+            Screen::Character(_) => TopTag::Character,
             Screen::Journal(_) => TopTag::Journal,
             Screen::Pause(_) => TopTag::Pause,
+            Screen::GameOver(_) => TopTag::GameOver,
             Screen::Credits(_) => TopTag::Credits,
             Screen::Message(_) => TopTag::Message,
         })
@@ -2298,7 +2498,9 @@ impl ScreenStack {
             TopTag::SaveGame => self.handle_slot_input(input, false),
             TopTag::Options => self.handle_options_input(input),
             TopTag::Inventory => self.handle_inventory_input(input),
+            TopTag::Character => self.handle_character_input(input),
             TopTag::Journal => self.handle_journal_input(input),
+            TopTag::GameOver => self.handle_game_over_input(input),
             TopTag::Credits => match input {
                 ScreenInput::Confirm | ScreenInput::Back => {
                     self.stack.pop();
@@ -2650,6 +2852,91 @@ impl ScreenStack {
         }
     }
 
+    fn handle_character_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        let mut commit = None;
+        {
+            let Some(Screen::Character(state)) = self.stack.last_mut() else {
+                return ScreenOutcome::None;
+            };
+            match input {
+                ScreenInput::Back => commit = Some(state.leave_panel()),
+                ScreenInput::Up => state.move_selection(-1),
+                ScreenInput::Down => state.move_selection(1),
+                ScreenInput::Left => {
+                    let stat = state.selected_stat();
+                    if state.decrement_selected() {
+                        state.set_status(Some(format!(
+                            "Refunded 1 point from {} ({} remaining)",
+                            stat.label(),
+                            state.advancement_points
+                        )));
+                    }
+                }
+                ScreenInput::Right | ScreenInput::Confirm | ScreenInput::Toggle => {
+                    let stat = state.selected_stat();
+                    if state.increment_selected() {
+                        state.set_status(Some(format!(
+                            "Spent 1 point on {} ({} remaining)",
+                            stat.label(),
+                            state.advancement_points
+                        )));
+                    } else {
+                        state.set_status(Some("No advancement points available".to_owned()));
+                    }
+                }
+                ScreenInput::Digit(digit) if (1..=CHARACTER_STAT_ROW_COUNT as u8).contains(&digit) => {
+                    state.select_index(usize::from(digit - 1));
+                }
+                _ => {}
+            }
+        }
+        if let Some(commit) = commit {
+            self.stack.pop();
+            return ScreenOutcome::CharacterPanelClosed(commit);
+        }
+        ScreenOutcome::None
+    }
+
+    fn handle_game_over_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        match input {
+            ScreenInput::Up => {
+                if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
+                    state.move_selection(-1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
+                    state.move_selection(1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Confirm | ScreenInput::Yes => {
+                let selected = match self.stack.last() {
+                    Some(Screen::GameOver(state)) => state.selected,
+                    _ => return ScreenOutcome::None,
+                };
+                self.activate_game_over_item(selected)
+            }
+            ScreenInput::Digit(digit) if (1..=GAME_OVER_ITEM_COUNT as u8).contains(&digit) => {
+                self.activate_game_over_item(usize::from(digit - 1))
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    fn activate_game_over_item(&mut self, index: usize) -> ScreenOutcome {
+        match index {
+            0 => {
+                self.stack.pop();
+                ScreenOutcome::PlayerRespawn
+            }
+            1 => ScreenOutcome::OpenScreen(ScreenOpen::LoadGame),
+            2 => ScreenOutcome::QuitConfirmed,
+            _ => ScreenOutcome::None,
+        }
+    }
+
     fn handle_journal_input(&mut self, input: ScreenInput) -> ScreenOutcome {
         match input {
             ScreenInput::Back => {
@@ -2708,8 +2995,20 @@ impl ScreenStack {
                     state.pointer_move(x, y);
                 }
             }
+            TopTag::Character => {
+                if let Some(Screen::Character(state)) = self.stack.last_mut() {
+                    let hovered = (0..CharacterStat::ALL.len())
+                        .find(|&index| character_stat_row_rect(index).contains(x, y));
+                    state.hover_stat(hovered);
+                }
+            }
             TopTag::Journal => {
                 if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::GameOver => {
+                if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
                     state.pointer_move(x, y);
                 }
             }
@@ -2754,6 +3053,50 @@ impl ScreenStack {
                 }
                 ScreenOutcome::None
             }
+            TopTag::Character => {
+                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                    let commit = match self.stack.last_mut() {
+                        Some(Screen::Character(state)) => Some(state.leave_panel()),
+                        _ => None,
+                    };
+                    self.stack.pop();
+                    return commit
+                        .map(ScreenOutcome::CharacterPanelClosed)
+                        .unwrap_or(ScreenOutcome::Closed);
+                }
+                if let Some(Screen::Character(state)) = self.stack.last_mut() {
+                    for index in 0..CharacterStat::ALL.len() {
+                        if character_stat_row_rect(index).contains(x, y) {
+                            state.select_index(index);
+                            state.hover_stat(Some(index));
+                            let stat = CharacterStat::ALL[index];
+                            if character_stat_minus_rect(index).contains(x, y) {
+                                if state.decrement(stat) {
+                                    state.set_status(Some(format!(
+                                        "Refunded 1 point from {} ({} remaining)",
+                                        stat.label(),
+                                        state.advancement_points
+                                    )));
+                                }
+                            } else if character_stat_plus_rect(index).contains(x, y) {
+                                if state.increment(stat) {
+                                    state.set_status(Some(format!(
+                                        "Spent 1 point on {} ({} remaining)",
+                                        stat.label(),
+                                        state.advancement_points
+                                    )));
+                                } else {
+                                    state.set_status(Some(
+                                        "No advancement points available".to_owned(),
+                                    ));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                ScreenOutcome::None
+            }
             TopTag::Journal => {
                 if OVERLAY_CLOSE_RECT.contains(x, y) {
                     self.stack.pop();
@@ -2763,6 +3106,21 @@ impl ScreenStack {
                     state.pointer_click(x, y);
                 }
                 ScreenOutcome::None
+            }
+            TopTag::GameOver => {
+                let clicked = match self.stack.last() {
+                    Some(Screen::GameOver(state)) => state.item_at_point(x, y),
+                    _ => None,
+                };
+                if let Some(index) = clicked {
+                    if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
+                        state.select_index(index);
+                        state.hovered = Some(index);
+                    }
+                    self.activate_game_over_item(index)
+                } else {
+                    ScreenOutcome::None
+                }
             }
             TopTag::Credits => {
                 if BACK_BUTTON_RECT.contains(x, y) {

@@ -26,14 +26,15 @@ use crate::renderer::{
     TextureId, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, WindowPresenter, output_to_ui_point,
 };
 use crate::session::{
-    CombatTargetInfo, GameSession, PlayerAttackOutcome, TRANSITION_FADE_TICKS,
+    CombatTargetInfo, GameOverRequest, GameSession, PlayerAttackOutcome, TRANSITION_FADE_TICKS,
     TargetSelectionOutcome, WorldInteractionOutcome, WorldTarget,
 };
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
-    UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
-    draw_journal_screen, draw_main_menu_screen, draw_message_popup, draw_options_screen,
-    draw_pause_screen, draw_role_text, draw_slot_list_screen,
+    UI_LAYOUT, draw_character_screen, draw_credits_screen, draw_dialogue_log_screen,
+    draw_game_over_screen, draw_inventory_screen, draw_journal_screen, draw_main_menu_screen,
+    draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text,
+    draw_slot_list_screen,
 };
 use crate::world::{
     WorldMap, WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
@@ -64,10 +65,12 @@ use super::parity::{
 };
 use super::play_model::WindowMapModel;
 use super::screens::{
-    CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
-    Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
-    credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
-    examine_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
+    CreditsState, GameOverState, InventoryScreenAction, InventoryState,
+    JournalState, OptionsState, PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome,
+    ScreenStack, SlotListPurpose, SlotListState, character_panel_state_from_session,
+    character_screen_view_from_state, credits_screen_view, drop_selected_inventory_item,
+    equip_selected_inventory_item, game_over_view, examine_selected_inventory_item,
+    inventory_entry_count, inventory_view_from_session,
     journal_view_from_session, list_save_slots, load_save_slot, message_popup_view,
     options_screen_view, pause_screen_view, refresh_inventory_state, save_menu_slot,
     screen_input_for_actions, slot_list_screen_view, unequip_selected_inventory_item,
@@ -1534,6 +1537,25 @@ impl GameWindowApp {
             .push(Screen::Journal(JournalState::new(entry_count)));
     }
 
+    fn open_character_screen(&mut self) {
+        self.status = None;
+        let state = character_panel_state_from_session(&self.session);
+        self.screens.push(Screen::Character(state));
+    }
+
+    fn open_game_over_screen(&mut self, request: GameOverRequest) {
+        if matches!(self.screens.top(), Some(Screen::GameOver(_))) {
+            return;
+        }
+        self.screens
+            .push(Screen::GameOver(GameOverState::from_request(request)));
+        self.held_keys.clear();
+        self.right_button_down = false;
+        self.left_button_down = false;
+        self.reset_click_move();
+        self.refresh_pointer_capture();
+    }
+
     fn open_pause_screen(&mut self) {
         self.screens.push(Screen::Pause(PauseState::new()));
         self.status = None;
@@ -1657,6 +1679,33 @@ impl GameWindowApp {
             ScreenOutcome::SaveSlot(slot) => self.save_slot_from_screen(slot),
             ScreenOutcome::OpenScreen(kind) => self.open_screen_kind(kind),
             ScreenOutcome::QuitConfirmed => self.request_quit(event_loop),
+            ScreenOutcome::CharacterPanelClosed(commit) => {
+                match self
+                    .session
+                    .apply_character_advancement(commit.stats, commit.carried_points)
+                {
+                    Ok(()) => {
+                        let spent = commit.locked_points;
+                        let carried = commit.carried_points;
+                        self.set_feedback(format!(
+                            "Character updated: {spent} point(s) locked, {carried} carried"
+                        ));
+                    }
+                    Err(error) => {
+                        self.screens
+                            .push_message("Character update failed", error.to_string());
+                    }
+                }
+            }
+            ScreenOutcome::PlayerRespawn => {
+                if self.session.retry_after_game_over() {
+                    self.set_feedback("Returned to gameplay".to_owned());
+                } else {
+                    self.set_feedback("No player character to restore".to_owned());
+                }
+                self.held_keys.clear();
+                self.reset_click_move();
+            }
         }
         self.refresh_pointer_capture();
     }
@@ -2154,6 +2203,25 @@ impl GameWindowApp {
                             return;
                         }
                     }
+                    InputAction::ToggleCharacter => {
+                        if matches!(self.screens.top(), Some(Screen::Character(_))) {
+                            let outcome = self.screens.handle_input(ScreenInput::Back);
+                            self.handle_screen_outcome(outcome, event_loop);
+                            return;
+                        }
+                    }
+                    InputAction::CycleActionBackward
+                        if matches!(self.screens.top(), Some(Screen::Character(_))) =>
+                    {
+                        self.dispatch_screen_input(ScreenInput::Left, event_loop);
+                        return;
+                    }
+                    InputAction::CycleActionForward
+                        if matches!(self.screens.top(), Some(Screen::Character(_))) =>
+                    {
+                        self.dispatch_screen_input(ScreenInput::Right, event_loop);
+                        return;
+                    }
                     _ => {}
                 }
             }
@@ -2225,10 +2293,8 @@ impl GameWindowApp {
                 self.reset_input_state_after_screen_open();
             }
             PanelScreen::Character => {
-                self.set_feedback(format!(
-                    "Character panel is not available: {}",
-                    InputAction::ToggleCharacter.support_status().reason()
-                ));
+                self.open_character_screen();
+                self.reset_input_state_after_screen_open();
             }
             PanelScreen::Combo => {
                 self.set_feedback(format!(
@@ -2351,6 +2417,10 @@ impl GameWindowApp {
                 self.open_manual_panel(PanelScreen::Journal);
                 true
             }
+            InputAction::ToggleCharacter => {
+                self.open_manual_panel(PanelScreen::Character);
+                true
+            }
             InputAction::InventoryFilterCycle => {
                 self.set_feedback("Open the inventory screen to cycle the filter".to_owned());
                 true
@@ -2410,7 +2480,6 @@ impl GameWindowApp {
             | InputAction::CycleActionBackward
             | InputAction::ActivateActionSlot(_)
             | InputAction::ActivateCombo(_)
-            | InputAction::ToggleCharacter
             | InputAction::ToggleCombo => {
                 self.set_feedback(format!(
                     "Action not available: {}",
@@ -2686,10 +2755,18 @@ impl GameWindowApp {
         if !self.in_game || !self.screens.is_empty() {
             return;
         }
+        let dead_player = !self.session.player_is_alive();
+        if dead_player {
+            self.reset_click_move();
+        }
         let shift_held = self.shift_held();
         let keyboard_run = self.run_state.should_run(shift_held);
-        let input = self.bindings.movement_input(&self.held_keys);
-        if input.0 != 0.0 || input.1 != 0.0 {
+        let input = if dead_player {
+            (0.0, 0.0)
+        } else {
+            self.bindings.movement_input(&self.held_keys)
+        };
+        if !dead_player && (input.0 != 0.0 || input.1 != 0.0) {
             self.click_destination = None;
             self.click_run = false;
             let camera = self.active_movement_camera();
@@ -2699,7 +2776,10 @@ impl GameWindowApp {
                     arbiter.clear_zoom();
                 }
             }
-        } else if self.session.cutscene_active() || self.dialogue_is_active() {
+        } else if dead_player
+            || self.session.cutscene_active()
+            || self.dialogue_is_active()
+        {
             self.click_destination = None;
             self.click_run = false;
         } else {
@@ -2739,6 +2819,9 @@ impl GameWindowApp {
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
+        if let Some(request) = self.session.take_game_over_request() {
+            self.open_game_over_screen(request);
+        }
         self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
         let observation = self.map_model.observe(&self.session);
@@ -3468,6 +3551,16 @@ fn draw_screen_stack(
                 draw_inventory_screen(renderer, assets, &view)
                     .map_err(|error| error.to_string())?;
             }
+            Screen::Character(state) => {
+                let view = character_screen_view_from_state(state);
+                draw_character_screen(renderer, assets, &view)
+                    .map_err(|error| error.to_string())?;
+            }
+            Screen::GameOver(state) => {
+                let view = game_over_view(state);
+                draw_game_over_screen(renderer, assets, &view)
+                    .map_err(|error| error.to_string())?;
+            }
             Screen::Journal(state) => {
                 let view = journal_view_from_session(session, state);
                 draw_journal_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
@@ -3495,7 +3588,10 @@ fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), 
             (false, Rect::new(16.0, 16.0, 608.0, 448.0))
         }
         Screen::Pause(_) => (true, Rect::new(180.0, 96.0, 280.0, 300.0)),
-        Screen::Inventory(_) | Screen::Journal(_) => (true, Rect::new(24.0, 24.0, 592.0, 432.0)),
+        Screen::Inventory(_)
+        | Screen::Character(_)
+        | Screen::Journal(_) => (true, Rect::new(24.0, 24.0, 592.0, 432.0)),
+        Screen::GameOver(_) => (true, Rect::new(170.0, 104.0, 300.0, 272.0)),
         Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
     };
     let clear = if dim {

@@ -75,6 +75,7 @@ start directly on another map.
 | Pause menu (preview convenience) | `P` |
 | Options screen | `Esc` |
 | Inventory | `I` |
+| Character screen | `C` |
 | Journal | `J` |
 | Save Game screen | `F5` |
 | Load Game screen | `F6` |
@@ -136,6 +137,18 @@ blocker takes no damage, and the miss starts no attack cooldown. A timed HUD
 message above the bottom bar shows damage, cooldown, interaction, save, and
 gamma results.
 
+Hits on the player, NPCs, and enemies trigger the hurt animation clip. A
+lethal hit plays the death clip and leaves a dead character in its final death
+pose; dead enemies stop targeting and are cleared from the combat target.
+When the player reaches zero HP, movement and attack input stop, and the
+game-over prompt opens with Retry, Load Game, and Quit choices. Retry restores
+the player to maximum HP and clears death combat state. The session switches
+`player_respawn_on_zero` and `generic_death_on_player_zero` model the original
+global death switches: respawn-on-zero restores maximum HP immediately, and
+generic-death-on-player-zero uses the generic death animation path. A script
+`GameOver` command opens the same visible prompt instead of staying invisible
+epilogue state, and Retry clears the request back to safe gameplay.
+
 The interact control (`E`) selects the nearest interactable target within 1200
 world units and acts on it. Targets include living characters, loose items,
 containers, and doors. A nearby object or door does not block talking to a
@@ -196,12 +209,23 @@ contextually:
 - `.` cancels the active scripted cutscene/sequence, clears captures and
   waits, and resumes gameplay.
 - `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
-  The Character and Combo panels are not implemented in this branch; their
-  keys show an explicit "not available" message instead of doing nothing.
-  Action-sidebar category/cycle/slot and combo-button keys (`Insert`, `Home`,
-  `PageUp`, `Delete`, `End`, `PageDown`, `=`/`-`, `Q/W/E/R/T`, `1`-`0`)
-  likewise report that the sidebar/combo system is not wired yet.
+  The Character panel is implemented. The Combo panel is not implemented in
+  this branch; its key shows an explicit "not available" message instead of
+  doing nothing. Action-sidebar category/cycle/slot and combo-button keys
+  (`Insert`, `Home`, `PageUp`, `Delete`, `End`, `PageDown`, `=`/`-`,
+  `Q/W/E/R/T`, `1`-`0`) likewise report that the sidebar/combo system is not
+  wired yet.
 
+- **Character (`C`)**: Shows the player's Combat, Strength, Speed, Magic, and
+  Health statistics, level, experience/next-level threshold, health, mana,
+  defense, gold, and advancement points. Use `Up`/`Down` to select a
+  statistic and `Right`/`Enter`/`=` to spend one point or `Left`/`-` to
+  refund a point spent in this panel visit. The mouse can select a row and
+  click its `-`/`+` buttons or the Close button. Leaving the panel with
+  `Esc`, `Space`, `C`, or Close locks the spent points and carries unspent
+  points forward. Spent points update the live player statistics and are
+  saved; Strength adds melee damage and Speed feeds the combat defense
+  profile. Seculorum values appear only when the character can sense them.
 - **Inventory (`I`)**: Shows the player backpack, equipped items, item
   details, gold, carried capacity, and defense. Use these controls:
   - `Enter`: use the selected item.
@@ -238,6 +262,9 @@ contextually:
   - Music, Sfx, and Speech adjust `[audio] music`, `sfx`, and `voice`.
 - **Credits**: Shows version and path information. `Enter` or `Esc` returns.
 - **Message popup**: Shows load and save errors. `Enter` or `Esc` closes it.
+- **Game Over**: Opens automatically when the player dies or a script runs
+  `GameOver`. Use `Up`/`Down` and `Enter`, number keys `1`-`3`, or the mouse
+  to choose Retry, Load Game, or Quit. Back does not dismiss this prompt.
 
 ## 5. Save, load, and quit
 
@@ -368,6 +395,15 @@ polling without script errors.
   Always Run persists in `[options]` and is exposed for the run-state movement
   hook; the exact original movement speed remains approximate.
 - The journal and credits screens are read-only summaries.
+- The character panel stores the five manual statistics in the verified raw
+  stat offsets and applies Strength to melee damage and Speed to the defense
+  profile. Exact original formulas for derived maximum health, mana, defense,
+  and Seculorum display remain open research; spending points updates the raw
+  live stats and advancement counter.
+- The game-over Retry choice restores the player at the current position with
+  maximum HP. It does not return to a checkpoint or previous map. The exact
+  original player death handler behavior remains open research.
+- Combo panel/action-sidebar execution is still not wired.
 - Targeting uses a fallback melee cone and circle collision proxies because
   the original collision shapes, door extents, and cart extents are not
   decoded. Target arrow keys use the page-12 table by default. Original

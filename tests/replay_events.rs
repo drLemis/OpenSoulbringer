@@ -1056,6 +1056,32 @@ fn manual_save_screen_types_custom_name_and_confirms_before_writing() {
 }
 
 #[test]
+fn replay_parses_character_and_game_over_screen_names() {
+    let script = ReplayScript::parse(
+        "tick 0 open_character\ntick 1 open_screen character\ntick 2 open_gameover\ntick 3 open_screen game_over\n",
+    )
+    .expect("parse character/gameover screens");
+    assert_eq!(
+        &script.by_tick[&0][0].event,
+        &ReplayEvent::OpenScreen(ScreenName::Character)
+    );
+    assert_eq!(
+        &script.by_tick[&1][0].event,
+        &ReplayEvent::OpenScreen(ScreenName::Character)
+    );
+    assert_eq!(
+        &script.by_tick[&2][0].event,
+        &ReplayEvent::OpenScreen(ScreenName::GameOver)
+    );
+    assert_eq!(
+        &script.by_tick[&3][0].event,
+        &ReplayEvent::OpenScreen(ScreenName::GameOver)
+    );
+    assert_eq!(ScreenName::parse_name("character"), Some(ScreenName::Character));
+    assert_eq!(ScreenName::parse_name("gameover"), Some(ScreenName::GameOver));
+}
+
+#[test]
 fn manual_load_screen_confirmation_declines_and_confirms() {
     let fixture = synthetic_fixture();
     let save_dir = fixture.path("manual_load_saves");

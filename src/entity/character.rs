@@ -30,6 +30,16 @@ pub const EP_HIGH_LEVEL_THRESHOLD_STEP: u64 = 1_000_000;
 /// Global skill/stat point increment at `DAT_006b84b4` per level gained.
 pub const EP_LEVEL_UP_POINTS: u32 = 6;
 
+/// Raw `Character::stats` indices for the five manual character statistics in
+/// `CharacterStat::ALL` order: Combat, Strength, Speed, Magic, Health.
+///
+/// The mapping uses the verified ring/stat offsets: Strength `+0x22`
+/// (`stats[5]`), Speed `+0x24` (`stats[6]`), Health `+0x26` (`stats[7]`),
+/// Combat `+0x28` (`stats[8]`), and Magic/mind `+0x2a` (`stats[9]`). The
+/// original advancement-point formula for derived HP/mana and defense is still
+/// open; spending points updates these live stat fields.
+pub const CHARACTER_PANEL_STAT_SLOTS: [usize; 5] = [8, 5, 6, 9, 7];
+
 /// Highest attainable character level (manual printed page 16).
 pub const MAX_CHARACTER_LEVEL: u8 = 41;
 
@@ -592,6 +602,28 @@ impl Character {
         }
         self.set_level(level);
         gained
+    }
+
+    /// Five manual character statistics in `CharacterStat::ALL` order:
+    /// Combat, Strength, Speed, Magic, Health.
+    pub fn panel_stats(&self) -> [u16; 5] {
+        CHARACTER_PANEL_STAT_SLOTS.map(|slot| self.stats[slot])
+    }
+
+    /// Replace the five manual character statistics, preserving the other raw
+    /// stat slots.
+    pub fn set_panel_stats(&mut self, values: [u16; 5]) {
+        for (value, slot) in values
+            .into_iter()
+            .zip(CHARACTER_PANEL_STAT_SLOTS.into_iter())
+        {
+            self.stats[slot] = value;
+        }
+    }
+
+    /// Raw Strength stat (`+0x22`, `stats[5]`) used as a melee damage bonus.
+    pub fn strength_stat(&self) -> i32 {
+        i32::from(self.stats[CHARACTER_PANEL_STAT_SLOTS[1]])
     }
 
     /// Restore HP to maximum when the character is alive.

@@ -21,8 +21,9 @@
 //! - `skip_speech`, `skip_dialogue`, `cancel_choice`: dialogue skip inputs.
 //! - `quit`: stop the replay after events at that tick are applied.
 //! - `open_screen <name>`: open `main`, `load`, `save`, `options`, `inventory`,
-//!   `journal`, `pause`, or `credits` (`open_inventory`, `open_journal`,
-//!   `open_options`, `open_load`, `open_save`, `open_pause`, `open_credits`
+//!   `character`, `journal`, `pause`, `gameover`, or `credits`
+//!   (`open_inventory`, `open_character`, `open_journal`, `open_options`,
+//!   `open_load`, `open_save`, `open_pause`, `open_gameover`, `open_credits`
 //!   are shortcuts).
 //! - `close_screen`: pop the top open screen.
 //! - `screen_move <dx> <dy>`, `screen_next`, `screen_prev`: navigate the top
@@ -58,10 +59,14 @@ pub enum ScreenName {
     Options,
     /// View-only inventory (`inventory`).
     Inventory,
+    /// Character advancement panel (`character`).
+    Character,
     /// Read-only quest journal (`journal`).
     Journal,
     /// In-game pause menu (`pause`).
     Pause,
+    /// Visible game-over prompt (`gameover`).
+    GameOver,
     /// Credits / About (`credits`).
     Credits,
 }
@@ -75,8 +80,10 @@ impl ScreenName {
             "save" | "save_game" => Some(Self::SaveGame),
             "options" => Some(Self::Options),
             "inventory" => Some(Self::Inventory),
+            "character" | "charscreen" => Some(Self::Character),
             "journal" | "quest_log" => Some(Self::Journal),
             "pause" => Some(Self::Pause),
+            "gameover" | "game_over" => Some(Self::GameOver),
             "credits" | "about" => Some(Self::Credits),
             _ => None,
         }
@@ -90,21 +97,25 @@ impl ScreenName {
             Self::SaveGame => "save",
             Self::Options => "options",
             Self::Inventory => "inventory",
+            Self::Character => "character",
             Self::Journal => "journal",
             Self::Pause => "pause",
+            Self::GameOver => "gameover",
             Self::Credits => "credits",
         }
     }
 
     /// Names accepted by `parse_name`.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Main,
         Self::LoadGame,
         Self::SaveGame,
         Self::Options,
         Self::Inventory,
+        Self::Character,
         Self::Journal,
         Self::Pause,
+        Self::GameOver,
         Self::Credits,
     ];
 
@@ -424,6 +435,14 @@ fn parse_event(tokens: &[&str], line: usize) -> Result<ReplayEvent, String> {
         "open_inventory" => {
             no_args(command, args, line)?;
             Ok(ReplayEvent::OpenScreen(ScreenName::Inventory))
+        }
+        "open_character" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::Character))
+        }
+        "open_gameover" | "open_game_over" => {
+            no_args(command, args, line)?;
+            Ok(ReplayEvent::OpenScreen(ScreenName::GameOver))
         }
         "open_journal" => {
             no_args(command, args, line)?;

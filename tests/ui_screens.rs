@@ -11,10 +11,12 @@ use common::Fixture;
 use opensoulbringer::app::common::AppContext;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::inventory_view::InventoryViewOptions;
+use opensoulbringer::app::parity::CharacterPanelState;
 use opensoulbringer::app::screens::{
-    CreditsState, InventoryState, JournalState, MessageState, OptionsState, PauseState, Screen,
-    ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
-    SlotStatus, credits_screen_view, format_timestamp, inventory_entry_count,
+    CreditsState, GameOverReason, GameOverState, InventoryState, JournalState, MessageState,
+    OptionsState, PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack,
+    SlotListPurpose, SlotListState, SlotStatus, character_screen_view_from_state,
+    credits_screen_view, format_timestamp, game_over_view, inventory_entry_count,
     inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
     message_popup_view, next_inventory_filter_category, options_screen_view, pause_screen_view,
     save_menu_slot, screen_input_for_actions, slot_list_screen_view,
@@ -26,9 +28,10 @@ use opensoulbringer::session::{GameSession, SessionConfig};
 use opensoulbringer::text::{
     BACK_BUTTON_RECT, FNT_RECORD_MARKER, FNT_RECORD_TAIL, MESSAGE_OK_RECT, OVERWRITE_NO_RECT,
     OVERWRITE_YES_RECT, PAGE_FILE_BYTES, PALETTE_BYTES, PAUSE_QUIT_YES_RECT, TextUiAssets,
-    draw_credits_screen, draw_inventory_screen, draw_journal_screen, draw_message_popup,
-    draw_options_screen, draw_pause_screen, draw_screen_background, draw_slot_list_screen,
-    inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
+    draw_character_screen, draw_credits_screen, draw_game_over_screen, draw_inventory_screen,
+    draw_journal_screen, draw_message_popup, draw_options_screen, draw_pause_screen,
+    draw_screen_background, draw_slot_list_screen, inventory_row_rect, journal_entry_rect,
+    options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 use winit::keyboard::KeyCode;
 
@@ -1135,6 +1138,37 @@ fn inventory_and_journal_views_are_read_only_and_render_deterministically() {
             draw_credits_screen(r, a, &credits_view)
         })
     );
+
+    let mut character = CharacterPanelState::new("P")
+        .with_points(2)
+        .with_stats([1, 2, 3, 4, 5])
+        .with_vitals(40, 50, 10, 20);
+    character.defense = 6;
+    character.gold = 45;
+    character.set_status(Some("2 advancement point(s) available".to_owned()));
+    let character_view = character_screen_view_from_state(&character);
+    let character_frame = render_screen_once(&mut renderer, &assets, |r, a| {
+        draw_character_screen(r, a, &character_view)
+    });
+    assert_eq!(
+        character_frame,
+        render_screen_once(&mut renderer, &assets, |r, a| {
+            draw_character_screen(r, a, &character_view)
+        })
+    );
+    assert_ne!(character_frame, pause_frame);
+
+    let game_over_view = game_over_view(&GameOverState::new(GameOverReason::PlayerDied));
+    let game_over_frame = render_screen_once(&mut renderer, &assets, |r, a| {
+        draw_game_over_screen(r, a, &game_over_view)
+    });
+    assert_eq!(
+        game_over_frame,
+        render_screen_once(&mut renderer, &assets, |r, a| {
+            draw_game_over_screen(r, a, &game_over_view)
+        })
+    );
+    assert_ne!(game_over_frame, pause_frame);
 
     let message_view =
         message_popup_view(&MessageState::new("Error loading game!", "slot 2: corrupt"));

@@ -359,6 +359,8 @@ pub(crate) struct SessionCombatWorld<'a> {
     pub profiles: &'a mut ProfileRegistry,
     pub skill_points: &'a mut u32,
     pub equipment: &'a BTreeMap<CharacterId, EquipmentCombatStats>,
+    pub player_respawn_on_zero: bool,
+    pub generic_death_on_player_zero: bool,
 }
 
 impl SessionCombatWorld<'_> {
@@ -493,6 +495,14 @@ impl CombatWorld for SessionCombatWorld<'_> {
         self.entities
             .find_character(CharacterId(id))
             .is_some_and(|character| character.script_id.eq_ignore_ascii_case("P"))
+    }
+
+    fn player_respawn_on_zero(&self) -> bool {
+        self.player_respawn_on_zero
+    }
+
+    fn generic_death_on_player_zero(&self) -> bool {
+        self.generic_death_on_player_zero
     }
 
     fn actor_kind(&self, id: u32) -> i32 {
@@ -1500,10 +1510,16 @@ impl GameSession {
 
         let variables = self.vm.variables().clone();
         let equipment_map = self.equipment_combat_map();
+        let strength_bonus = self
+            .entities
+            .find_character(player_id)
+            .map(Character::strength_stat)
+            .unwrap_or(0);
         let damage_bonus = equipment_map
             .get(&player_id)
             .map(EquipmentCombatStats::damage_bonus)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .saturating_add(strength_bonus);
         if let Some(profile) = profile {
             let command = attack_command_for_profile(&profile);
             let issued = {
@@ -1514,6 +1530,8 @@ impl GameSession {
                     combat,
                     skill_points,
                     dialogue,
+                    player_respawn_on_zero,
+                    generic_death_on_player_zero,
                     ..
                 } = self;
                 let mut world = SessionCombatWorld {
@@ -1524,6 +1542,8 @@ impl GameSession {
                     profiles: dialogue.profiles_mut(),
                     skill_points,
                     equipment: &equipment_map,
+                    player_respawn_on_zero: *player_respawn_on_zero,
+                    generic_death_on_player_zero: *generic_death_on_player_zero,
                 };
                 combat.issue_action_attack_request(&mut world, player_id.0, command, &profile)
             };
@@ -1591,6 +1611,8 @@ impl GameSession {
                 combat_rng,
                 skill_points,
                 dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -1601,6 +1623,8 @@ impl GameSession {
                 profiles: dialogue.profiles_mut(),
                 skill_points,
                 equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
             };
             let request = CombatAttackRequest {
                 actor: player_id.0,
@@ -1811,6 +1835,8 @@ impl GameSession {
         self.combat_event_log.clear();
         self.item_effects.clear();
         self.combat_target_state.clear();
+        self.player_death_pending = false;
+        self.player_death_acknowledged = false;
         Ok(())
     }
 
@@ -1976,16 +2002,21 @@ impl GameSession {
             let Some(actor_id) = actor_id else {
                 continue;
             };
-            let target = character
-                .ai
-                .target
-                .and_then(|target_id| self.ai_actor_for_character.get(&target_id).copied());
+            let alive = character.is_alive();
+            let target = if alive {
+                character
+                    .ai
+                    .target
+                    .and_then(|target_id| self.ai_actor_for_character.get(&target_id).copied())
+            } else {
+                None
+            };
             if let Some(actor) = self.ai.actor_mut(actor_id) {
                 actor.character = CharacterRef(character.id.0);
                 actor.script_name = character.script_id.clone();
                 actor.position = position_to_point(character.position);
                 actor.facing = character.facing;
-                actor.alive = character.is_alive();
+                actor.alive = alive;
                 actor.frozen = character.ai.frozen;
                 actor.can_be_hit = character.ai.can_be_hit;
                 actor.locked = character.ai.locked;
@@ -1993,6 +2024,10 @@ impl GameSession {
                 actor.flags = character.flags;
                 actor.damaged = (character.unknown_a8 & 1) != 0;
                 actor.target = target;
+                if !alive {
+                    actor.velocity = WorldPoint::ZERO;
+                    actor.controllers.clear();
+                }
             }
         }
         self.sync_animations_from_world();
@@ -2244,6 +2279,8 @@ impl GameSession {
                 combat_rng,
                 skill_points,
                 dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2254,6 +2291,8 @@ impl GameSession {
                 profiles: dialogue.profiles_mut(),
                 skill_points,
                 equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
             };
             combat.handle_command(command, &refs, &mut world, combat_rng)
         };
@@ -2273,6 +2312,57 @@ impl GameSession {
         let mut active_events = Vec::new();
         let mut interrupted = Vec::new();
         for event in events {
+            match &event {
+                CombatEvent::DamageApplied {
+                    target,
+                    delta,
+                    hp_after,
+                    died,
+                    ..
+                } => {
+                    let name = self
+                        .entities
+                        .find_character(CharacterId(*target))
+                        .map(|character| character.script_id.clone());
+                    let is_player = name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("P"));
+                    if *died {
+                        if is_player {
+                            self.player_death_pending = true;
+                            if self.generic_death_on_player_zero {
+                                self.push_hud_message("You have been defeated", 40);
+                            }
+                        } else if let Some(name) = name {
+                            self.push_hud_message(format!("{name} defeated"), 30);
+                        }
+                    } else if is_player && *delta < 0 {
+                        self.push_hud_message(
+                            format!("Took {} damage ({hp_after} HP)", -delta),
+                            30,
+                        );
+                    }
+                }
+                CombatEvent::PlayerDied { .. } => {
+                    self.player_death_pending = true;
+                    self.push_hud_message("You have been defeated", 40);
+                }
+                CombatEvent::PlayerRespawned { .. } => {
+                    self.player_death_pending = false;
+                    self.player_death_acknowledged = false;
+                    self.push_hud_message("You have been restored", 30);
+                }
+                CombatEvent::DeathAnimation { target, .. } => {
+                    let is_player = self
+                        .entities
+                        .find_character(CharacterId(*target))
+                        .is_some_and(|character| character.script_id.eq_ignore_ascii_case("P"));
+                    if is_player {
+                        self.player_death_pending = true;
+                    }
+                }
+                _ => {}
+            }
             self.record_combat_event_animation(&event);
             match &event {
                 CombatEvent::Reward { hook } => self.pending_rewards.push(hook.clone()),
@@ -2297,6 +2387,7 @@ impl GameSession {
         for (actor, action_id, frame_index) in active_events {
             self.resolve_pending_action_hit(actor, action_id, frame_index);
         }
+        self.prune_combat_target();
         if self.combat_event_log.len() > MAX_COMBAT_EVENT_LOG {
             let drain = self.combat_event_log.len() - MAX_COMBAT_EVENT_LOG;
             self.combat_event_log.drain(0..drain);
@@ -2356,6 +2447,8 @@ impl GameSession {
                 combat_rng,
                 skill_points,
                 dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2366,6 +2459,8 @@ impl GameSession {
                 profiles: dialogue.profiles_mut(),
                 skill_points,
                 equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
             };
             match combat.apply_hit_198_with_bonus(
                 &mut world,
@@ -2408,6 +2503,8 @@ impl GameSession {
             combat,
             skill_points,
             dialogue,
+            player_respawn_on_zero,
+            generic_death_on_player_zero,
             ..
         } = self;
         let world = SessionCombatWorld {
@@ -2418,6 +2515,8 @@ impl GameSession {
             profiles: dialogue.profiles_mut(),
             skill_points,
             equipment: &equipment_map,
+            player_respawn_on_zero: *player_respawn_on_zero,
+            generic_death_on_player_zero: *generic_death_on_player_zero,
         };
         combat
             .handle_predicate(atom, &world)
@@ -2526,10 +2625,16 @@ impl GameSession {
         }
         let variables = self.vm.variables().clone();
         let equipment_map = self.equipment_combat_map();
+        let strength_bonus = self
+            .entities
+            .find_character(attacker)
+            .map(Character::strength_stat)
+            .unwrap_or(0);
         let damage_bonus = equipment_map
             .get(&attacker)
             .map(EquipmentCombatStats::damage_bonus)
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .saturating_add(strength_bonus);
         let mut hit_warning = None;
         if let Some(profile) = profile {
             let command = attack_command_for_profile(&profile);
@@ -2541,6 +2646,8 @@ impl GameSession {
                     combat,
                     skill_points,
                     dialogue,
+                    player_respawn_on_zero,
+                    generic_death_on_player_zero,
                     ..
                 } = self;
                 let mut world = SessionCombatWorld {
@@ -2551,6 +2658,8 @@ impl GameSession {
                     profiles: dialogue.profiles_mut(),
                     skill_points,
                     equipment: &equipment_map,
+                    player_respawn_on_zero: *player_respawn_on_zero,
+                    generic_death_on_player_zero: *generic_death_on_player_zero,
                 };
                 combat.issue_action_attack_request(&mut world, attacker.0, command, &profile)
             };
@@ -2586,6 +2695,8 @@ impl GameSession {
                 combat_rng,
                 skill_points,
                 dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2596,6 +2707,8 @@ impl GameSession {
                 profiles: dialogue.profiles_mut(),
                 skill_points,
                 equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,

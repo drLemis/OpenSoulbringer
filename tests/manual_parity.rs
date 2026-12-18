@@ -23,7 +23,6 @@ use winit::keyboard::KeyCode;
 #[test]
 fn every_input_action_has_explicit_handler_or_unsupported_status() {
     let unsupported = [
-        InputAction::ToggleCharacter,
         InputAction::ToggleCombo,
         InputAction::SelectPotionsScrolls,
         InputAction::SelectMagicBooks,

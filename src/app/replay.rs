@@ -22,9 +22,10 @@ use super::common::{AppContext, AppError, AppResult, load_ui_assets_for_language
 use super::inventory_view::InventoryViewOptions;
 use super::replay_input::{ReplayEvent, ReplayScript, ScreenName};
 use super::screens::{
-    CreditsState, InventoryState, JournalState, OptionsState, PauseState, Screen, ScreenInput,
-    ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, inventory_entry_count,
-    list_save_slots, load_save_slot, save_menu_slot,
+    CreditsState, GameOverReason, GameOverState, InventoryState, JournalState, OptionsState,
+    PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose,
+    SlotListState, character_panel_state_from_session, inventory_entry_count, list_save_slots,
+    load_save_slot, save_menu_slot,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window::{render_menu_frame, render_replay_frame};
@@ -285,6 +286,11 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         }
         if ui_state.in_game && ui_state.screens.is_empty() {
             session.tick();
+            if let Some(request) = session.take_game_over_request() {
+                ui_state
+                    .screens
+                    .push(Screen::GameOver(GameOverState::from_request(request)));
+            }
         }
     }
 
@@ -548,12 +554,19 @@ impl ReplayUi {
                 state.set_row_count(row_count);
                 self.screens.push(Screen::Inventory(state));
             }
+            ScreenName::Character => {
+                let state = character_panel_state_from_session(session);
+                self.screens.push(Screen::Character(state));
+            }
             ScreenName::Journal => {
                 let entry_count = session.quest_log().len();
                 self.screens
                     .push(Screen::Journal(JournalState::new(entry_count)));
             }
             ScreenName::Pause => self.screens.push(Screen::Pause(PauseState::new())),
+            ScreenName::GameOver => self.screens.push(Screen::GameOver(
+                GameOverState::new(GameOverReason::ScriptGameOver),
+            )),
             ScreenName::Credits => {
                 let state = CreditsState::from_context(&ctx.resolved.effective, &ctx.game_root);
                 self.screens.push(Screen::Credits(state));
@@ -612,6 +625,14 @@ impl ReplayUi {
                 self.open_screen(env.ctx, session, screen_name_for_open(kind));
             }
             ScreenOutcome::QuitConfirmed => self.quit_requested = true,
+            ScreenOutcome::CharacterPanelClosed(commit) => {
+                session
+                    .apply_character_advancement(commit.stats, commit.carried_points)
+                    .map_err(|error| format!("character panel commit failed: {error}"))?;
+            }
+            ScreenOutcome::PlayerRespawn => {
+                session.retry_after_game_over();
+            }
         }
         Ok(())
     }
@@ -688,8 +709,10 @@ impl ReplayUi {
             Some(Screen::LoadGame(state)) | Some(Screen::SaveGame(state)) => Some(state.selected),
             Some(Screen::Options(state)) => Some(state.selected),
             Some(Screen::Inventory(state)) => Some(state.selected),
+            Some(Screen::Character(state)) => Some(state.selected_index()),
             Some(Screen::Journal(state)) => Some(state.selected),
             Some(Screen::Pause(state)) => Some(state.selected),
+            Some(Screen::GameOver(state)) => Some(state.selected),
             _ => None,
         };
         ScreenSummary {
@@ -718,8 +741,10 @@ fn screen_label(screen: &Screen) -> String {
         Screen::SaveGame(_) => "save",
         Screen::Options(_) => "options",
         Screen::Inventory(_) => "inventory",
+        Screen::Character(_) => "character",
         Screen::Journal(_) => "journal",
         Screen::Pause(_) => "pause",
+        Screen::GameOver(_) => "gameover",
         Screen::Credits(_) => "credits",
         Screen::Message(_) => "message",
     }

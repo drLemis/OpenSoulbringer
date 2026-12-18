@@ -84,8 +84,12 @@ pub use render::{
     render_hud_frame, render_main_menu_frame,
 };
 pub use screens::{
-    BACK_BUTTON_RECT, CREDITS_FOOTER_RECT, CREDITS_LINES_RECT, CreditsScreenView,
-    INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS, INVENTORY_DETAIL_RECT,
+    BACK_BUTTON_RECT, CHARACTER_DETAIL_RECT, CHARACTER_FOOTER_RECT, CHARACTER_PANEL_RECT,
+    CHARACTER_STATUS_RECT, CHARACTER_STAT_ROW_COUNT, CHARACTER_VITALS_RECT,
+    CREDITS_FOOTER_RECT, CREDITS_LINES_RECT, CharacterScreenView, CharacterStatRowView,
+    CreditsScreenView, GAME_OVER_FOOTER_RECT, GAME_OVER_ITEM_COUNT, GAME_OVER_PANEL_RECT,
+    GameOverItemView, GameOverView, INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
+    INVENTORY_DETAIL_RECT,
     INVENTORY_EQUIPPED_RECT, INVENTORY_FOOTER_RECT, INVENTORY_PANEL_RECT, INVENTORY_STATUS_RECT,
     INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
     JOURNAL_BODY_RECT, JOURNAL_FOOTER_RECT, JOURNAL_PANEL_RECT, JOURNAL_VISIBLE_ENTRIES,
@@ -97,10 +101,12 @@ pub use screens::{
     SCREEN_BG, SCREEN_DIM, SCREEN_PANEL_FILL, SCREEN_RECT, SCREEN_TEXT_ERROR, SCREEN_TEXT_MUTED,
     SCREEN_TEXT_VALID, SLOT_LIST_FOOTER_RECT, SLOT_ROW_MAX, SlotListRowView, SlotListScreenView,
     SlotNameEntryView,
-    SlotStatusKind, draw_credits_screen, draw_inventory_screen, draw_journal_screen,
-    draw_message_popup, draw_options_screen, draw_pause_screen, draw_screen_background,
-    draw_slot_list_screen, inventory_action_button_rect, inventory_row_rect, journal_entry_rect,
-    options_line_rect, pause_menu_item_rect, slot_row_rect,
+    SlotStatusKind, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
+    draw_character_screen, draw_credits_screen, draw_game_over_screen, draw_inventory_screen,
+    draw_journal_screen, draw_message_popup, draw_options_screen, draw_pause_screen,
+    draw_screen_background, draw_slot_list_screen, game_over_item_rect,
+    inventory_action_button_rect, inventory_row_rect, journal_entry_rect, options_line_rect,
+    pause_menu_item_rect, slot_row_rect,
 };
 pub use ui::{
     DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,
