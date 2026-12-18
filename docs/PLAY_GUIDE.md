@@ -195,12 +195,47 @@ contextually:
   panels.
 - `.` cancels the active scripted cutscene/sequence, clears captures and
   waits, and resumes gameplay.
-- `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
-  The Character and Combo panels are not implemented in this branch; their
-  keys show an explicit "not available" message instead of doing nothing.
-  Action-sidebar category/cycle/slot and combo-button keys (`Insert`, `Home`,
-  `PageUp`, `Delete`, `End`, `PageDown`, `=`/`-`, `Q/W/E/R/T`, `1`-`0`)
-  likewise report that the sidebar/combo system is not wired yet.
+- `I`, `J`, and `M` open Inventory, Journal, and Combo panels. `C` for the
+  Character panel remains unavailable in this branch and reports an explicit
+  message.
+
+### Action sidebar, action slots, and combos
+
+The right-side HUD panel is a live action sidebar built from the player's
+backpack:
+
+- `Insert`, `Home`, `PageUp`, `Delete`, `End`, `PageDown` select
+  Potions/Scrolls, Magic Books, Ranged Weapons, Melee Weapons, Food, and
+  Miscellaneous.
+- `=` and `-` cycle objects in the selected category.
+- The current object lists up to five actions; the highlighted row is the
+  current action. `Q`, `W`, `E`, `R`, `T` activate rows 1 to 5. A disabled row
+  (for example a spell without enough mana) reports that it is unavailable.
+- `Q` uses the top action when one exists. `W` keeps movement priority unless
+  a combat target is selected. `E` interacts with a nearby world target and
+  otherwise uses slot 3. `R` and `T` have no conflicting gameplay keys.
+- Weapon and spell actions feed the player attack action selection; item
+  actions such as eating food or drinking a potion run immediately and clear
+  the attack selection so `F` keeps using the default weapon/ability.
+- Combo buttons `1`-`9` and `0` start combos during combat only. Combos require
+  a living target and stop when the combo finishes, the target dies, moves, or
+  is lost, the player moves, or another action starts.
+
+### Combo panel (`M`)
+
+Open the combo panel with `M`. The panel pauses gameplay and shows the current
+combo, combo list, action markers, and loop start.
+
+- `Left`/`Right` cycle the current combo; digits `1`-`9`, `0` select a combo
+  button.
+- `Up`/`Down` select an action row in the combo.
+- `Enter` starts renaming the current combo; type the name, `Enter` confirms,
+  and `Esc` cancels the rename.
+- `A` appends the current sidebar action (with its markers) to the combo.
+- `L` toggles the loop-start marker on the selected action row.
+- `U` removes the selected action. `N` adds a new combo while fewer than ten
+  exist.
+- `M`, `Esc`, or `Space` closes the panel and returns to gameplay.
 
 - **Inventory (`I`)**: Shows the player backpack, equipped items, item
   details, gold, carried capacity, and defense. Use these controls:

@@ -868,6 +868,7 @@ impl GameSession {
     /// no selected action, the legacy wrapper-only path keeps the historical
     /// immediate-hit behavior for synthetic sessions without `actions.dat`.
     pub fn player_attack_current(&mut self) -> PlayerAttackOutcome {
+        self.cancel_combo_if_active(super::ComboStopReason::NewAction);
         self.perform_player_attack(None, self.player_selected_action)
     }
 
@@ -880,6 +881,7 @@ impl GameSession {
     /// Attack a named living non-player character within reach. See
     /// [`GameSession::player_attack_current`].
     pub fn player_attack(&mut self, target_name: &str) -> PlayerAttackOutcome {
+        self.cancel_combo_if_active(super::ComboStopReason::NewAction);
         self.perform_player_attack(Some(target_name), self.player_selected_action)
     }
 
@@ -895,11 +897,13 @@ impl GameSession {
         action_id: i32,
         target_name: Option<&str>,
     ) -> PlayerAttackOutcome {
+        self.cancel_combo_if_active(super::ComboStopReason::NewAction);
         self.perform_player_attack(target_name, Some(action_id))
     }
 
     /// Start a player action attack against the selected/nearest target.
     pub fn player_action_attack_current(&mut self, action_id: i32) -> PlayerAttackOutcome {
+        self.cancel_combo_if_active(super::ComboStopReason::NewAction);
         self.perform_player_attack(None, Some(action_id))
     }
 
@@ -1093,6 +1097,7 @@ impl GameSession {
     /// Cancel the current combat target.
     pub fn target_cancel(&mut self) -> TargetSelectionOutcome {
         self.combat_target_state.clear();
+        self.cancel_combo_if_active(super::ComboStopReason::TargetLost);
         TargetSelectionOutcome::Cleared
     }
 
@@ -1307,7 +1312,7 @@ impl GameSession {
         blockers
     }
 
-    fn perform_player_attack(
+    pub(crate) fn perform_player_attack(
         &mut self,
         target_name: Option<&str>,
         action_id: Option<i32>,
@@ -1806,6 +1811,7 @@ impl GameSession {
         self.ai_actor_for_character.clear();
         self.ai_attack_log.clear();
         self.player_selected_action = None;
+        self.reset_combo_runtime();
         self.pending_action_hits.clear();
         self.pending_rewards.clear();
         self.combat_event_log.clear();

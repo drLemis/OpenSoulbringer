@@ -26,7 +26,8 @@ use std::time::Instant;
 use crate::dialogue::ProfileRegistry;
 use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
 use crate::render3d::{
-    Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel,
+    Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudComboButton,
+    HudComboEditor, HudComboEditorAction, HudSidebar, HudSidebarAction, HudState, ObModel,
     ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
     TerrainRenderOptions, TerrainRenderStats, TextureCache, WATER_DRAW_STATE, WATER_PAGE,
     build_objects_with_models, build_objects_with_placements, build_terrain, build_water_mesh,
@@ -44,6 +45,7 @@ use super::common::{
     compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
     hud_visible_from_session, hud_weapon_from_session,
 };
+use super::parity::{action_sidebar_view, combo_editor_view};
 use super::presentation::{
     draw_rain_overlay, draw_world_presentation_markers, effective_object_placements,
     snow_options_for_session, unmatched_door_markers,
@@ -430,6 +432,76 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
     let view = hud_view_from_session(session);
     let presentation = session.presentation();
     let weapon = hud_weapon_from_session(session);
+    let active_combo = session.active_combo();
+    let sidebar_view = action_sidebar_view(session.action_sidebar());
+    let active_index = active_combo
+        .as_ref()
+        .map(|run| run.combo_index)
+        .or_else(|| session.action_sidebar().selected_combo());
+    let combo_buttons = session
+        .combo_editor()
+        .combos()
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(index, _)| HudComboButton {
+            label: if index == 9 {
+                "0".to_owned()
+            } else {
+                (index + 1).to_string()
+            },
+            selected: active_index == Some(index),
+            active: active_combo
+                .as_ref()
+                .is_some_and(|run| run.combo_index == index),
+        })
+        .collect();
+    let sidebar = HudSidebar {
+        category: sidebar_view.current_category.label().to_owned(),
+        object: sidebar_view
+            .current_object
+            .clone()
+            .unwrap_or_else(|| "-".to_owned()),
+        actions: sidebar_view
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| HudSidebarAction {
+                slot: (index < 5).then_some(index as u8),
+                name: action.name.clone(),
+                markers: action.markers.join(", "),
+                selected: action.selected,
+                enabled: action.enabled,
+            })
+            .collect(),
+        combo_buttons,
+    };
+    let combo_editor = if session.combo_editor().open() {
+        let editor = combo_editor_view(session.combo_editor());
+        Some(HudComboEditor {
+            title: editor.title,
+            combo_name: editor.name,
+            combo_names: editor.combo_names,
+            current_combo: editor.current_combo,
+            renaming: editor.renaming,
+            name_buffer: editor.name_buffer,
+            actions: editor
+                .actions
+                .into_iter()
+                .map(|action| HudComboEditorAction {
+                    index: action.index,
+                    name: action.name,
+                    markers: action.markers.join(", "),
+                    selected: action.selected,
+                    loop_start: action.loop_start,
+                })
+                .collect(),
+            loop_start: editor.loop_start,
+            footer: editor.footer,
+        })
+    } else {
+        None
+    };
     HudState {
         health: view.health,
         mana: view.mana,
@@ -446,6 +518,8 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
         },
         compass: true,
         compass_needle: compass_needle_from_session(session),
+        sidebar: Some(sidebar),
+        combo_editor,
     }
 }
 

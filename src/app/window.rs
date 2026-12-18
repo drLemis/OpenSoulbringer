@@ -56,11 +56,13 @@ use super::common::{
 };
 use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
+    action_slot_takes_priority,
 };
 use super::inventory_view::InventoryViewOptions;
 use super::parity::{
-    CursorClickAction, CursorContext, CursorState, HoverTarget, OptionsValues, PanelScreen,
-    PrimaryClickIntent, RunState, ScreenShortcut, primary_click_intent, screen_shortcut_for_actions,
+    ComboAction, ComboDefinition, CursorClickAction, CursorContext, CursorState, HoverTarget,
+    OptionsValues, PanelScreen, PrimaryClickIntent, RunState, ScreenShortcut,
+    primary_click_intent, screen_shortcut_for_actions,
 };
 use super::play_model::WindowMapModel;
 use super::screens::{
@@ -635,6 +637,7 @@ struct GameWindowApp {
     click_destination: Option<[f32; 2]>,
     click_run: bool,
     last_ground_click: Option<(Instant, (f32, f32))>,
+    last_combo_stop_seen: u64,
     run_state: RunState,
     camera_pan: (f32, f32),
     dialogue_render_options: DialogueRenderOptions,
@@ -738,6 +741,7 @@ impl GameWindowApp {
             click_destination: None,
             click_run: false,
             last_ground_click: None,
+            last_combo_stop_seen: 0,
             run_state: RunState {
                 options_always_run,
                 ..RunState::default()
@@ -1300,6 +1304,9 @@ impl GameWindowApp {
         if origin.places_windowed_preview_start() {
             self.place_windowed_preview_start();
         }
+        self.session.set_combo_editor_open(false);
+        self.session.refresh_action_sidebar();
+        self.last_combo_stop_seen = self.session.combo_stop_sequence();
         self.session.refresh_world_target();
         self.map_model.sync(&self.session);
     }
@@ -1662,7 +1669,7 @@ impl GameWindowApp {
     }
 
     fn modal_paused(&self) -> bool {
-        self.in_game && !self.screens.is_empty()
+        self.in_game && (!self.screens.is_empty() || self.session.combo_editor().open())
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
@@ -1970,6 +1977,258 @@ impl GameWindowApp {
         }
     }
 
+    fn action_slot_should_take_priority(&self, slot: usize) -> bool {
+        action_slot_takes_priority(
+            slot,
+            self.session.sidebar_slot_ready(slot),
+            self.session.combat_target().is_some(),
+            self.session.world_target().is_some(),
+        )
+    }
+
+    fn perform_action_slot(&mut self, slot: usize) {
+        let outcome = self.session.activate_sidebar_slot(slot);
+        self.session.refresh_action_sidebar();
+        self.set_feedback(outcome.message());
+    }
+
+    fn perform_combo_button(&mut self, button: usize) {
+        let outcome = self.session.activate_combo_button(button);
+        self.set_feedback(outcome.message());
+    }
+
+    fn persist_combo_editor(&mut self) {
+        self.session.persist_combo_editor();
+        self.session.refresh_action_sidebar();
+    }
+
+    fn combo_editor_select_relative(&mut self, delta: isize) {
+        let len = self.session.combo_editor().actions().len();
+        if len == 0 {
+            return;
+        }
+        let current = self.session.combo_editor().selected_action_index();
+        let next = match current {
+            Some(index) => (index as isize + delta).rem_euclid(len as isize) as usize,
+            None if delta >= 0 => 0,
+            None => len - 1,
+        };
+        self.session
+            .combo_editor_mut()
+            .select_action(Some(next));
+    }
+
+    fn combo_editor_add_current_action(&mut self) {
+        let Some(action) = self.session.action_sidebar().current_action().cloned() else {
+            self.set_feedback("No sidebar action selected".to_owned());
+            return;
+        };
+        if !action.enabled {
+            self.set_feedback(format!("{} is not available", action.name));
+            return;
+        }
+        let combo_action: ComboAction = action.to_combo_action();
+        match self.session.combo_editor_mut().add_action(combo_action) {
+            Ok(index) => {
+                self.session
+                    .combo_editor_mut()
+                    .select_action(Some(index));
+                self.persist_combo_editor();
+            }
+            Err(error) => self.set_feedback(format!("Cannot add action: {error}")),
+        }
+    }
+
+    fn combo_editor_toggle_loop(&mut self) {
+        let action_count = self.session.combo_editor().actions().len();
+        if action_count == 0 {
+            self.set_feedback("Combo has no actions".to_owned());
+            return;
+        }
+        let index = self
+            .session
+            .combo_editor()
+            .selected_action_index()
+            .unwrap_or(0);
+        match self.session.combo_editor_mut().toggle_loop_at(index) {
+            Ok(true) => {
+                self.persist_combo_editor();
+                self.set_feedback(format!("Loop start: action {}", index + 1));
+            }
+            Ok(false) => {
+                self.persist_combo_editor();
+                self.set_feedback("Loop start cleared".to_owned());
+            }
+            Err(error) => self.set_feedback(format!("Loop failed: {error}")),
+        }
+    }
+
+    fn combo_editor_remove_selected(&mut self) {
+        let Some(index) = self.session.combo_editor().selected_action_index() else {
+            self.set_feedback("Select a combo action to remove".to_owned());
+            return;
+        };
+        match self.session.combo_editor_mut().remove_action(index) {
+            Ok(_) => {
+                let len = self.session.combo_editor().actions().len();
+                if len > 0 {
+                    self.session
+                        .combo_editor_mut()
+                        .select_action(Some(index.min(len - 1)));
+                } else {
+                    self.session.combo_editor_mut().select_action(None);
+                }
+                self.persist_combo_editor();
+            }
+            Err(error) => self.set_feedback(format!("Remove failed: {error}")),
+        }
+    }
+
+    fn combo_editor_new_combo(&mut self) {
+        let count = self.session.combo_editor().combo_count();
+        if count >= 10 {
+            self.set_feedback("All ten combo buttons are in use".to_owned());
+            return;
+        }
+        let index = self
+            .session
+            .combo_editor_mut()
+            .add_combo(ComboDefinition::new(format!("Combo{}", count + 1)));
+        self.session.combo_editor_mut().select_combo(index);
+        self.session.action_sidebar_mut().select_combo(index);
+        self.persist_combo_editor();
+    }
+
+    fn combo_editor_confirm_rename(&mut self) {
+        match self.session.combo_editor_mut().confirm_rename() {
+            Ok(()) => self.persist_combo_editor(),
+            Err(error) => self.set_feedback(format!("Rename failed: {error}")),
+        }
+    }
+
+    /// Route one key event while the combo editor panel is open. Returns true
+    /// when consumed (always true while the panel is open).
+    fn handle_combo_editor_key(
+        &mut self,
+        event: &KeyEvent,
+        code: KeyCode,
+        actions: &[InputAction],
+    ) {
+        if self.session.combo_editor().is_renaming() {
+            if !event.repeat {
+                match code {
+                    KeyCode::Escape => {
+                        self.session.combo_editor_mut().cancel_rename();
+                        return;
+                    }
+                    KeyCode::Backspace => {
+                        self.session.combo_editor_mut().rename_backspace();
+                        return;
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter => {
+                        self.combo_editor_confirm_rename();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(text) = event.text.as_deref() {
+                let printable: String = text.chars().filter(|ch| !ch.is_control()).collect();
+                if !printable.is_empty() {
+                    self.session.combo_editor_mut().rename_text(&printable);
+                }
+            }
+            return;
+        }
+        if code == KeyCode::Escape
+            || code == KeyCode::Space
+            || actions.contains(&InputAction::ToggleCombo)
+        {
+            self.session.set_combo_editor_open(false);
+            self.reset_input_state_after_screen_open();
+            return;
+        }
+        for action in actions {
+            if matches!(
+                action,
+                InputAction::SelectPotionsScrolls
+                    | InputAction::SelectMagicBooks
+                    | InputAction::SelectRangedWeapons
+                    | InputAction::SelectMeleeWeapons
+                    | InputAction::SelectFood
+                    | InputAction::SelectMiscellaneous
+            ) {
+                self.session.select_sidebar_category(*action);
+                return;
+            }
+        }
+        if actions.contains(&InputAction::CycleActionForward) {
+            self.session.cycle_sidebar_object(1);
+            return;
+        }
+        if actions.contains(&InputAction::CycleActionBackward) {
+            self.session.cycle_sidebar_object(-1);
+            return;
+        }
+        if let Some(InputAction::ActivateCombo(button)) = actions
+            .iter()
+            .find(|action| matches!(action, InputAction::ActivateCombo(_)))
+        {
+            let button = usize::from(*button);
+            if self.session.combo_editor_mut().select_combo(button) {
+                self.session.action_sidebar_mut().select_combo(button);
+            }
+            return;
+        }
+        if !event.repeat {
+            match code {
+                KeyCode::ArrowUp | KeyCode::KeyW => {
+                    self.combo_editor_select_relative(-1);
+                    return;
+                }
+                KeyCode::ArrowDown | KeyCode::KeyS => {
+                    self.combo_editor_select_relative(1);
+                    return;
+                }
+                KeyCode::ArrowLeft => {
+                    if self.session.combo_editor_mut().cycle_combo(-1) {
+                        let index = self.session.combo_editor().current_combo_index();
+                        self.session.action_sidebar_mut().select_combo(index);
+                    }
+                    return;
+                }
+                KeyCode::ArrowRight => {
+                    if self.session.combo_editor_mut().cycle_combo(1) {
+                        let index = self.session.combo_editor().current_combo_index();
+                        self.session.action_sidebar_mut().select_combo(index);
+                    }
+                    return;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.session.combo_editor_mut().begin_rename();
+                    return;
+                }
+                KeyCode::KeyA => {
+                    self.combo_editor_add_current_action();
+                    return;
+                }
+                KeyCode::KeyL => {
+                    self.combo_editor_toggle_loop();
+                    return;
+                }
+                KeyCode::KeyU => {
+                    self.combo_editor_remove_selected();
+                    return;
+                }
+                KeyCode::KeyN => {
+                    self.combo_editor_new_combo();
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if self.intro_active {
             if event.state == ElementState::Pressed && !event.repeat {
@@ -2010,6 +2269,11 @@ impl GameWindowApp {
         if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
             return;
         }
+        if self.in_game && self.screens.is_empty() && self.session.combo_editor().open() {
+            let actions = self.bindings.actions_for_key(code);
+            self.handle_combo_editor_key(event, code, &actions);
+            return;
+        }
         if self.screens.name_entry_active() {
             match code {
                 KeyCode::Escape => {
@@ -2035,6 +2299,20 @@ impl GameWindowApp {
             return;
         }
         let actions = self.bindings.actions_for_key(code);
+        let slot_override = if self.in_game
+            && self.screens.is_empty()
+            && !self.dialogue_is_active()
+        {
+            actions.iter().find_map(|action| match action {
+                InputAction::ActivateActionSlot(slot) => {
+                    let slot = usize::from(*slot);
+                    self.action_slot_should_take_priority(slot).then_some(slot)
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
         let target_action = actions.iter().copied().find(|action| {
             matches!(
                 action,
@@ -2062,7 +2340,11 @@ impl GameWindowApp {
                 None
             };
         // Pressed.
-        if self.in_game && self.screens.is_empty() && route_target_action.is_none() {
+        if self.in_game
+            && self.screens.is_empty()
+            && route_target_action.is_none()
+            && slot_override.is_none()
+        {
             if actions.iter().any(|action| {
                 matches!(
                     action,
@@ -2193,6 +2475,10 @@ impl GameWindowApp {
             self.perform_target_action(action);
             return;
         }
+        if let Some(slot) = slot_override {
+            self.perform_action_slot(slot);
+            return;
+        }
         for action in actions {
             if self.handle_gameplay_action(action, code) {
                 return;
@@ -2231,10 +2517,9 @@ impl GameWindowApp {
                 ));
             }
             PanelScreen::Combo => {
-                self.set_feedback(format!(
-                    "Combo panel is not available: {}",
-                    InputAction::ToggleCombo.support_status().reason()
-                ));
+                self.session.set_combo_editor_open(true);
+                self.session.refresh_action_sidebar();
+                self.reset_input_state_after_screen_open();
             }
         }
     }
@@ -2405,13 +2690,31 @@ impl GameWindowApp {
             | InputAction::SelectRangedWeapons
             | InputAction::SelectMeleeWeapons
             | InputAction::SelectFood
-            | InputAction::SelectMiscellaneous
-            | InputAction::CycleActionForward
-            | InputAction::CycleActionBackward
-            | InputAction::ActivateActionSlot(_)
-            | InputAction::ActivateCombo(_)
-            | InputAction::ToggleCharacter
-            | InputAction::ToggleCombo => {
+            | InputAction::SelectMiscellaneous => {
+                self.session.select_sidebar_category(action);
+                true
+            }
+            InputAction::CycleActionForward => {
+                self.session.cycle_sidebar_object(1);
+                true
+            }
+            InputAction::CycleActionBackward => {
+                self.session.cycle_sidebar_object(-1);
+                true
+            }
+            InputAction::ActivateActionSlot(slot) => {
+                self.perform_action_slot(usize::from(slot));
+                true
+            }
+            InputAction::ActivateCombo(button) => {
+                self.perform_combo_button(usize::from(button));
+                true
+            }
+            InputAction::ToggleCombo => {
+                self.open_manual_panel(PanelScreen::Combo);
+                true
+            }
+            InputAction::ToggleCharacter => {
                 self.set_feedback(format!(
                     "Action not available: {}",
                     action.support_status().reason()
@@ -2581,6 +2884,10 @@ impl GameWindowApp {
             self.handle_menu_action(action, event_loop);
             return;
         }
+        if self.session.combo_editor().open() {
+            self.left_button_down = false;
+            return;
+        }
         if self.session.dialogue().menu_active() {
             let count = self.session.dialogue().choice_count();
             let choice_rects = dialogue_choice_rects_from_session(
@@ -2661,6 +2968,10 @@ impl GameWindowApp {
             self.hovered_target = None;
             return;
         }
+        if self.session.combo_editor().open() {
+            self.hovered_target = None;
+            return;
+        }
         if self.session.dialogue().menu_active() {
             let count = self.session.dialogue().choice_count();
             let choice_rects = dialogue_choice_rects_from_session(
@@ -2683,7 +2994,10 @@ impl GameWindowApp {
     }
 
     fn step_game_tick(&mut self) {
-        if !self.in_game || !self.screens.is_empty() {
+        if !self.in_game
+            || !self.screens.is_empty()
+            || self.session.combo_editor().open()
+        {
             return;
         }
         let shift_held = self.shift_held();
@@ -2751,6 +3065,16 @@ impl GameWindowApp {
             self.status = Some(status);
         }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
+        if self.session.combo_stop_sequence() != self.last_combo_stop_seen {
+            self.last_combo_stop_seen = self.session.combo_stop_sequence();
+            if let Some(record) = self.session.last_combo_stop() {
+                self.set_feedback(format!(
+                    "Combo '{}' stopped: {}",
+                    record.combo_name, record.reason
+                ));
+            }
+        }
+        self.session.refresh_action_sidebar();
         self.session.refresh_world_target();
         if !self.session.dialogue().menu_active() {
             self.hovered_dialogue_row = None;

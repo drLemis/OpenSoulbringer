@@ -30,9 +30,10 @@ pub use compose::{
 };
 pub use hud::{
     COMPASS_DEST, COMPASS_SOURCE_PIXELS, CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES,
-    HudAssets, HudMessageState, HudState, HudTileSpec, HudWeapon, HudWeaponKind,
-    MAX_VISIBLE_HUD_MESSAGES, MESSAGE_BOX_BOTTOM, MESSAGE_BOX_MAX_WIDTH, SLOT_DOT_COLOR,
-    SLOT_DOT_POSITIONS, draw_hud, standard_hud_tiles,
+    HudAssets, HudComboButton, HudComboEditor, HudComboEditorAction, HudMessageState, HudSidebar,
+    HudSidebarAction, HudState, HudTileSpec, HudWeapon, HudWeaponKind, MAX_VISIBLE_HUD_MESSAGES,
+    MESSAGE_BOX_BOTTOM, MESSAGE_BOX_MAX_WIDTH, SLOT_DOT_COLOR, SLOT_DOT_POSITIONS, draw_hud,
+    standard_hud_tiles,
 };
 pub use objects::{
     ObFace, ObHeaderCounts, ObModel, ObObjectDef, ObVertex, ObjectBatch, ObjectMesh,

@@ -216,6 +216,57 @@ impl HudWeapon {
     }
 }
 
+/// One action row in the live HUD sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudSidebarAction {
+    pub slot: Option<u8>,
+    pub name: String,
+    pub markers: String,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
+/// One round combo button along the top of the HUD.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudComboButton {
+    pub label: String,
+    pub selected: bool,
+    pub active: bool,
+}
+
+/// Live action sidebar overlay state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudSidebar {
+    pub category: String,
+    pub object: String,
+    pub actions: Vec<HudSidebarAction>,
+    pub combo_buttons: Vec<HudComboButton>,
+}
+
+/// One action row in the combo editor overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudComboEditorAction {
+    pub index: usize,
+    pub name: String,
+    pub markers: String,
+    pub selected: bool,
+    pub loop_start: bool,
+}
+
+/// Combo editor overlay state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudComboEditor {
+    pub title: String,
+    pub combo_name: String,
+    pub combo_names: Vec<String>,
+    pub current_combo: usize,
+    pub renaming: bool,
+    pub name_buffer: Option<String>,
+    pub actions: Vec<HudComboEditorAction>,
+    pub loop_start: Option<usize>,
+    pub footer: String,
+}
+
 /// HUD view state for one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudState {
@@ -239,6 +290,10 @@ pub struct HudState {
     pub compass: bool,
     /// Compass needle heading in radians clockwise from screen up.
     pub compass_needle: f32,
+    /// Optional live action sidebar / action slots / combo button bar.
+    pub sidebar: Option<HudSidebar>,
+    /// Optional open combo editor overlay.
+    pub combo_editor: Option<HudComboEditor>,
 }
 
 impl HudState {
@@ -257,6 +312,8 @@ impl HudState {
             cursor: Some(CURSOR_DEST),
             compass: true,
             compass_needle: 0.0,
+            sidebar: None,
+            combo_editor: None,
         }
     }
 
@@ -274,6 +331,8 @@ impl HudState {
             cursor: None,
             compass: true,
             compass_needle: 0.0,
+            sidebar: None,
+            combo_editor: None,
         }
     }
 }
@@ -652,6 +711,258 @@ fn draw_hud_message_box(
     Ok(top)
 }
 
+fn draw_hud_text_left(
+    renderer: &mut Renderer,
+    assets: &HudAssets,
+    role: FontRole,
+    text: &str,
+    rect: Rect,
+    color: Color,
+) -> Result<(), Render3dError> {
+    if text.trim().is_empty() || rect.is_empty() {
+        return Ok(());
+    }
+    let Some(font) = assets.fonts.role(role, 640) else {
+        return Ok(());
+    };
+    let style = TextStyle::left().with_color(color);
+    let layout = layout_text(font, text, rect, &style);
+    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+        path: std::path::PathBuf::new(),
+        message: format!("HUD text draw failed: {err}"),
+    })?;
+    Ok(())
+}
+
+fn draw_hud_sidebar(
+    renderer: &mut Renderer,
+    assets: &HudAssets,
+    sidebar: &HudSidebar,
+) -> Result<(), Render3dError> {
+    // Round combo buttons along the top center (keys 1..9 then 0).
+    if !sidebar.combo_buttons.is_empty() {
+        let count = sidebar.combo_buttons.len().min(10);
+        let button_w = 24.0;
+        let gap = 4.0;
+        let total = count as f32 * button_w + (count.saturating_sub(1)) as f32 * gap;
+        let start_x = (640.0 - total) * 0.5;
+        for (index, button) in sidebar.combo_buttons.iter().take(count).enumerate() {
+            let rect = Rect::new(
+                start_x + index as f32 * (button_w + gap),
+                4.0,
+                button_w,
+                18.0,
+            );
+            let fill = if button.active {
+                Color::rgb(40, 150, 72)
+            } else if button.selected {
+                Color::rgb(112, 88, 28)
+            } else {
+                Color::rgba(18, 16, 12, 220)
+            };
+            draw_ui_box(
+                renderer,
+                rect,
+                fill,
+                if button.selected || button.active {
+                    Color::rgb(255, 220, 120)
+                } else {
+                    Color::rgb(120, 100, 58)
+                },
+            )?;
+            draw_label(
+                renderer,
+                assets,
+                FontRole::Interface,
+                &button.label,
+                rect,
+                Color::WHITE,
+            )?;
+        }
+    }
+
+    // Right-column action panel.
+    let panel = Rect::new(539.0, 38.0, 96.0, 348.0);
+    draw_ui_box(
+        renderer,
+        panel,
+        Color::rgba(12, 12, 18, 215),
+        Color::rgb(168, 138, 72),
+    )?;
+    let inner_x = panel.x + 4.0;
+    let inner_w = panel.width - 8.0;
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &sidebar.category,
+        Rect::new(inner_x, panel.y + 3.0, inner_w, 16.0),
+        Color::rgb(255, 220, 140),
+    )?;
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &sidebar.object,
+        Rect::new(inner_x, panel.y + 20.0, inner_w, 16.0),
+        Color::WHITE,
+    )?;
+    for (index, action) in sidebar.actions.iter().take(5).enumerate() {
+        let row = Rect::new(inner_x, panel.y + 40.0 + index as f32 * 22.0, inner_w, 20.0);
+        if action.selected {
+            renderer.draw_ui_rect(
+                Rect::new(row.x - 1.0, row.y, row.width + 2.0, row.height),
+                Color::rgb(42, 98, 204),
+            )?;
+        } else if action.enabled {
+            renderer.draw_ui_rect(
+                Rect::new(row.x - 1.0, row.y, row.width + 2.0, row.height),
+                Color::rgba(30, 28, 34, 180),
+            )?;
+        }
+        let slot = action
+            .slot
+            .and_then(|slot| "QWERT".chars().nth(usize::from(slot)))
+            .map(|ch| format!("[{ch}] "))
+            .unwrap_or_default();
+        let color = if action.selected {
+            Color::WHITE
+        } else if action.enabled {
+            Color::rgb(224, 220, 200)
+        } else {
+            Color::rgb(110, 110, 110)
+        };
+        let text = if action.markers.is_empty() {
+            format!("{slot}{}", action.name)
+        } else {
+            format!("{slot}{} ({})", action.name, action.markers)
+        };
+        draw_hud_text_left(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &text,
+            Rect::new(row.x + 2.0, row.y + 2.0, row.width - 4.0, 16.0),
+            color,
+        )?;
+    }
+    Ok(())
+}
+
+fn draw_hud_combo_editor(
+    renderer: &mut Renderer,
+    assets: &HudAssets,
+    editor: &HudComboEditor,
+) -> Result<(), Render3dError> {
+    renderer.draw_ui_rect(
+        Rect::new(0.0, 0.0, 640.0, 480.0),
+        Color::rgba(0, 0, 0, 170),
+    )?;
+    let panel = Rect::new(64.0, 40.0, 512.0, 400.0);
+    draw_ui_box(
+        renderer,
+        panel,
+        Color::rgba(14, 12, 18, 245),
+        Color::rgb(196, 164, 88),
+    )?;
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &editor.title,
+        Rect::new(panel.x + 12.0, panel.y + 8.0, 200.0, 18.0),
+        Color::rgb(255, 220, 140),
+    )?;
+    let combo_display = if editor.renaming {
+        format!(
+            "Name: {}_",
+            editor.name_buffer.as_deref().unwrap_or_default()
+        )
+    } else {
+        format!(
+            "Combo {}/{}: {}",
+            editor.current_combo + 1,
+            editor.combo_names.len(),
+            editor.combo_name
+        )
+    };
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &combo_display,
+        Rect::new(panel.x + 12.0, panel.y + 28.0, panel.width - 24.0, 18.0),
+        Color::WHITE,
+    )?;
+    let names = editor.combo_names.join("  ");
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &names,
+        Rect::new(panel.x + 12.0, panel.y + 48.0, panel.width - 24.0, 16.0),
+        Color::rgb(190, 184, 160),
+    )?;
+    if editor.actions.is_empty() {
+        draw_hud_text_left(
+            renderer,
+            assets,
+            FontRole::Interface,
+            "(empty: select a sidebar action, then press A)",
+            Rect::new(panel.x + 12.0, panel.y + 78.0, panel.width - 24.0, 18.0),
+            Color::rgb(180, 180, 180),
+        )?;
+    }
+    for (row_index, action) in editor.actions.iter().take(15).enumerate() {
+        let row = Rect::new(
+            panel.x + 10.0,
+            panel.y + 70.0 + row_index as f32 * 19.0,
+            panel.width - 20.0,
+            18.0,
+        );
+        if action.selected {
+            renderer.draw_ui_rect(row, Color::rgb(42, 98, 204))?;
+        }
+        let loop_prefix = if action.loop_start { "LOOP " } else { "" };
+        let markers = if action.markers.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", action.markers)
+        };
+        let text = format!(
+            "{}. {}{}{}{}",
+            action.index + 1,
+            loop_prefix,
+            action.name,
+            markers,
+            if action.loop_start { " <- loop" } else { "" }
+        );
+        draw_hud_text_left(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &text,
+            Rect::new(row.x + 3.0, row.y + 1.0, row.width - 6.0, 16.0),
+            Color::WHITE,
+        )?;
+    }
+    if let Some(loop_start) = editor.loop_start {
+        renderer.draw_ui_rect(
+            Rect::new(panel.x + 4.0, panel.y + 74.0 + loop_start as f32 * 19.0, 3.0, 11.0),
+            Color::rgb(236, 190, 64),
+        )?;
+    }
+    draw_hud_text_left(
+        renderer,
+        assets,
+        FontRole::Tooltip,
+        &editor.footer,
+        Rect::new(panel.x + 12.0, panel.y + panel.height - 32.0, panel.width - 24.0, 26.0),
+        Color::rgb(220, 214, 190),
+    )?;
+    Ok(())
+}
+
 /// Draw the HUD in 640x480 virtual canvas coordinates (scaled to the output
 /// frame by the renderer).
 pub fn draw_hud(
@@ -737,6 +1048,10 @@ pub fn draw_hud(
         draw_compass(renderer, assets, state.compass_needle)?;
     }
 
+    if let Some(sidebar) = state.sidebar.as_ref() {
+        draw_hud_sidebar(renderer, assets, sidebar)?;
+    }
+
     // Active script HUD messages, newest at the bottom above the bottom bar.
     let mut bottom_y = MESSAGE_BOX_BOTTOM;
     for message in state
@@ -750,6 +1065,10 @@ pub fn draw_hud(
         if top < bottom_y {
             bottom_y = (top - 3.0).max(4.0);
         }
+    }
+
+    if let Some(editor) = state.combo_editor.as_ref() {
+        draw_hud_combo_editor(renderer, assets, editor)?;
     }
 
     // Cursor arrow.

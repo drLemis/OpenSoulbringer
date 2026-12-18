@@ -233,9 +233,7 @@ impl InputAction {
             Self::ToggleCharacter => ActionSupport::Unsupported(
                 "character panel is not implemented in this branch (#75)",
             ),
-            Self::ToggleCombo => ActionSupport::Unsupported(
-                "combo panel is not implemented in this branch (#70/#75)",
-            ),
+            Self::ToggleCombo => ActionSupport::Handled("combo editor panel"),
             Self::SelectPotionsScrolls
             | Self::SelectMagicBooks
             | Self::SelectRangedWeapons
@@ -245,9 +243,9 @@ impl InputAction {
             | Self::CycleActionForward
             | Self::CycleActionBackward
             | Self::ActivateActionSlot(_)
-            | Self::ActivateCombo(_) => ActionSupport::Unsupported(
-                "action sidebar and combo execution are not wired in this branch (#70)",
-            ),
+            | Self::ActivateCombo(_) => {
+                ActionSupport::Handled("action sidebar and combo execution")
+            }
         }
     }
 
@@ -806,6 +804,30 @@ impl BindingMap {
     }
 }
 
+/// Contextual priority for the manual `Q/W/E/R/T` action slots when a key is
+/// shared with an existing gameplay binding.
+///
+/// - `Q` (slot 0) has no movement conflict, so a ready action wins.
+/// - `W` (slot 1) keeps movement priority unless a combat target is selected.
+/// - `E` (slot 2) keeps interact priority when a nearby world target exists.
+/// - `R`/`T` (slots 3/4) have no conflicting gameplay binding.
+pub const fn action_slot_takes_priority(
+    slot: usize,
+    slot_ready: bool,
+    has_combat_target: bool,
+    has_world_target: bool,
+) -> bool {
+    if !slot_ready || slot >= 5 {
+        return false;
+    }
+    match slot {
+        0 => true,
+        1 => has_combat_target,
+        2 => !has_world_target,
+        _ => true,
+    }
+}
+
 /// Which printed source to follow for the contradictory combat target arrows.
 ///
 /// - [`TargetArrowPolicy::ShortcutTable`] follows the printed shortcut table
@@ -1199,21 +1221,7 @@ mod tests {
             );
             if !status.is_handled() {
                 assert!(
-                    matches!(
-                        action,
-                        InputAction::ToggleCharacter
-                            | InputAction::ToggleCombo
-                            | InputAction::SelectPotionsScrolls
-                            | InputAction::SelectMagicBooks
-                            | InputAction::SelectRangedWeapons
-                            | InputAction::SelectMeleeWeapons
-                            | InputAction::SelectFood
-                            | InputAction::SelectMiscellaneous
-                            | InputAction::CycleActionForward
-                            | InputAction::CycleActionBackward
-                            | InputAction::ActivateActionSlot(_)
-                            | InputAction::ActivateCombo(_)
-                    ),
+                    matches!(action, InputAction::ToggleCharacter),
                     "unexpected unsupported action {action:?}"
                 );
             }
