@@ -240,7 +240,9 @@ fn equipped_weapon_changes_weapon_box_state() {
     let mut session = session_with_demo(&fixture);
     let initial = hud_state_from_session(&session, None);
     assert!(initial.weapon.is_none());
-    assert!(!initial.weapon_sword);
+    // The legacy drawn-sword silhouette stays visible until a script sword
+    // command changes `SwordState` or an equipped weapon replaces it.
+    assert!(initial.weapon_sword);
     assert!(hud_weapon_from_session(&session).is_none());
 
     let longsword = create_item(&mut session, "longsword", "Longsword");

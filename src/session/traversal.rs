@@ -98,10 +98,13 @@ impl GameSession {
 
     /// Start the session-side transition fade hook (`100 -> 0` over
     /// [`MAP_ARRIVAL_FADE_TICKS`] ticks). Returns true when a fade started.
+    ///
+    /// A script fade that already targets opaque black is preserved so the
+    /// script keeps control of when the screen becomes visible again.
     pub fn start_transition_fade(&mut self) -> bool {
-        self.presentation.fade.level = 100;
-        self.presentation.fade.start(0, MAP_ARRIVAL_FADE_TICKS);
-        true
+        self.presentation
+            .begin_transition_fade_in(MAP_ARRIVAL_FADE_TICKS);
+        self.presentation.fade.active
     }
 
     pub(crate) fn record_map_arrival(
@@ -406,6 +409,8 @@ impl GameSession {
             self.clear_world_interaction_state();
         }
         self.sync_ai_from_entities();
+        self.presentation
+            .begin_transition_fade_in(crate::session::TRANSITION_FADE_TICKS);
         self.last_teleport = crate::save::LastTeleport::new(0, entry);
         // Suppress an immediate bounce when the destination lies inside a
         // teleport rectangle.

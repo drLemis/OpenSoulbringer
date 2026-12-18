@@ -1007,6 +1007,23 @@ fn apply_event(
             ui.sync_inventory_screen(session);
             Ok(())
         }
+        ReplayEvent::Fade {
+            target,
+            duration_ticks,
+        } => {
+            session.start_fade(*target, *duration_ticks);
+            Ok(())
+        }
+        ReplayEvent::PalFade(arg) => {
+            let args: Vec<&str> = if arg.is_empty() {
+                Vec::new()
+            } else {
+                vec![arg.as_str()]
+            };
+            session
+                .execute_action("PalFade", &args)
+                .map_err(|error| format!("palfade failed: {error}"))
+        }
     }
 }
 

@@ -27,7 +27,7 @@ use crate::dialogue::ProfileRegistry;
 use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
 use crate::render3d::{
     Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel,
-    ObjectMesh, ObjectRenderOptions, Projection, SnowOptions, SpriteCache, SpriteQuad, TerrainMesh,
+    ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
     TerrainRenderOptions, TerrainRenderStats, TextureCache, build_objects_with_models,
     build_objects_with_placements, build_terrain, capture_camera, compose_character_sprites_animated,
     default_camera, draw_hud, draw_object_mesh, load_models, snow_particles,
@@ -39,12 +39,11 @@ use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
 
 use super::common::{
     compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
-    hud_weapon_from_session,
+    hud_visible_from_session, hud_weapon_from_session,
 };
 use super::presentation::{
     draw_liquid_overlay, draw_rain_overlay, draw_world_presentation_markers,
-    effective_character_model_name, effective_object_placements, snow_options_for_session,
-    unmatched_door_markers,
+    effective_object_placements, snow_options_for_session, unmatched_door_markers,
 };
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
@@ -395,6 +394,7 @@ pub fn select_camera(
 /// (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
     let view = hud_view_from_session(session);
+    let presentation = session.presentation();
     let weapon = hud_weapon_from_session(session);
     HudState {
         health: view.health,
@@ -402,10 +402,14 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
         enemy_health: view.enemy_health,
         labels: true,
         slot_dots: true,
-        weapon_sword: weapon.is_some(),
+        weapon_sword: presentation.sword.presented_drawn(),
         weapon,
         messages: hud_messages_from_session(session),
-        cursor,
+        cursor: if presentation.ui_toggles.mouse_visible {
+            cursor
+        } else {
+            None
+        },
         compass: true,
         compass_needle: compass_needle_from_session(session),
     }
@@ -1403,11 +1407,13 @@ impl TerrainView {
         }
         draw_rain_overlay(renderer, session, self.size, session.tick_count())?;
 
-        // HUD and cursor.
-        if let Some(assets) = self.hud_assets.as_ref() {
-            let state = hud_state_from_session(session, cursor);
-            draw_hud(renderer, assets, &state)
-                .map_err(|error| format!("HUD draw failed: {error}"))?;
+        // HUD and cursor (hidden by PhotoOn).
+        if hud_visible_from_session(session) {
+            if let Some(assets) = self.hud_assets.as_ref() {
+                let state = hud_state_from_session(session, cursor);
+                draw_hud(renderer, assets, &state)
+                    .map_err(|error| format!("HUD draw failed: {error}"))?;
+            }
         }
         Ok(())
     }
