@@ -19,11 +19,14 @@ projected output anchor back into canvas units.
 
 - **HUD** (`src/render3d/hud.rs`): tiles, gauge fills, labels, slot dots, weapon
   silhouettes, compass, message boxes, and the software cursor use the UI draw path.
-- **Sprites** (`SpriteCache::draw_quad` in `src/render3d/sprites.rs`): `SpriteQuad.dest`
-  is in 640x480 canvas units and draws through `draw_ui_quad_with_state`.
-- **Follow characters** (`src/app/terrain.rs`): the projected output anchor is
-  converted with `output_to_ui_point` before `.ty7` quad composition so sprites and
-  fallback markers stay attached to the world-projected point while scaling.
+- **Sprites** (`SpriteCache::draw_quad` in `src/render3d/sprites.rs`): character
+  parts are world-space quads projected with `Projection::for_output` into output
+  pixels and drawn as depth-tested world triangles. They scale with output size
+  and camera distance through camera projection rather than a fixed canvas height.
+- **Follow characters** (`src/app/terrain.rs`): valid `.ty7` profiles compose
+  world-space quads from the skeleton, world position, and camera; geometry is
+  culled by projected quad bounds. Missing-profile or missing-page fallback
+  markers remain canvas-authored UI rects around the projected feet anchor.
 - **Target indicators** (`src/app/terrain.rs`) and **presentation markers**
   (`src/app/presentation.rs`): door, cart, fire, FX, ambient fly/prop, dove, and
   light-radius rectangles are authored in canvas units around the converted anchor.

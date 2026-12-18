@@ -14,8 +14,9 @@
 use std::path::PathBuf;
 
 use opensoulbringer::render3d::{
-    Camera, CharacterPose, FullFrameOptions, HudState, SnowOptions, cam_dat_camera, capture_camera,
-    default_camera, render_full_frame, save_camera_from_file, save_camera_from_slot,
+    Camera, CharacterPose, FullFrameOptions, HudState, Projection, SnowOptions, cam_dat_camera,
+    capture_camera, default_camera, render_full_frame, save_camera_from_file,
+    save_camera_from_slot,
 };
 use opensoulbringer::world::WorldMap;
 
@@ -203,16 +204,36 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| format!("cam.dat has no preset '{name}'"))?,
         CameraSpec::Cam(eye, target) => Camera::new(eye, target),
     };
+    let _ = character_height;
     let character_pose = if character {
-        let profile_dir = character_profile
-            .unwrap_or_else(|| world.level_dir().join(&character_code).join("Brigand1"));
+        let profile_dir = character_profile.unwrap_or_else(|| {
+            let brigand = world.level_dir().join(&character_code).join("Brigand1");
+            if brigand.is_dir() {
+                brigand
+            } else {
+                world.level_dir().join(&character_code).join("Hammer")
+            }
+        });
+        let rotated_camera = camera.rotated();
+        let projection = Projection::for_output(rotated_camera, width, height);
+        let ground_z = world
+            .height_at(
+                camera.target[0].round() as i32,
+                camera.target[1].round() as i32,
+            )
+            .map(|height| height as f32)
+            .unwrap_or(camera.target[2]);
+        let anchor_x = character_anchor[0] * width as f32 / 640.0;
+        let anchor_y = character_anchor[1] * height as f32 / 480.0;
+        let position = projection
+            .invert_on_height_plane(anchor_x, anchor_y, ground_z)
+            .unwrap_or(camera.target);
         Some(CharacterPose {
             profile_dir,
             pages_code: character_code.clone(),
             rotation: character_rotation,
             elevation: character_elevation,
-            anchor: character_anchor,
-            height_px: character_height,
+            position,
         })
     } else {
         None
