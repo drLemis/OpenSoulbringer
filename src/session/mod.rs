@@ -40,8 +40,9 @@ use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
 use crate::inventory::{
-    CharacterInventory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot,
-    ItemId, ItemPool, ItemUseOutcome, Shop,
+    CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses, InventoryError,
+    ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot, ItemId,
+    ItemPool, ItemUseOutcome, Shop, UnequipOutcome,
 };
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
@@ -420,19 +421,141 @@ impl GameSession {
     }
 
     /// Equip an item into a character's matching equipment slot.
+    ///
+    /// Armor/accessory definitions use the verified T32 slot map. Weapons do
+    /// not use T32: they are placed in the held/drawn pointers (`+0x174` and
+    /// `+0x178`) and the returned outcome uses [`EQUIP_SLOT_HELD`] as its slot.
     pub fn equip_item(
         &mut self,
         character: &str,
         item: ItemId,
-    ) -> Result<crate::inventory::EquipOutcome, SessionError> {
+    ) -> Result<EquipOutcome, SessionError> {
+        if self.inventory.find(character).is_none() {
+            return Err(SessionError::MissingEntity {
+                name: character.to_owned(),
+            });
+        }
+        let def_ref = self.items.get_active(item)?.def_ref;
+        let category = self.item_db.require(def_ref)?.category;
         let entry =
             self.inventory
                 .find_mut(character)
                 .ok_or_else(|| SessionError::MissingEntity {
                     name: character.to_owned(),
                 })?;
+        if category == ItemCategory::Weapon {
+            let previous = entry.equipment.held;
+            entry.equipment.make_held(Some(item));
+            entry.equipment.sync_equipped_mirror();
+            let displaced = if previous == Some(item) {
+                None
+            } else {
+                previous
+            };
+            return Ok(EquipOutcome {
+                slot: EQUIP_SLOT_HELD,
+                equipped: item,
+                displaced,
+            });
+        }
         let outcome = entry.equipment.equip(&self.items, &self.item_db, item)?;
         Ok(outcome)
+    }
+
+    /// Remove an item from the equipment slots and held/left-hand pointers.
+    pub fn unequip_item(
+        &mut self,
+        character: &str,
+        item: ItemId,
+    ) -> Result<UnequipOutcome, SessionError> {
+        let entry =
+            self.inventory
+                .find_mut(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        Ok(entry.equipment.unequip_item_all(item))
+    }
+
+    /// Drop an item from a character's backpack or equipment to the current
+    /// map (`LooseOb` behavior: removed from the container, equipment
+    /// references cleared, tagged with the active map).
+    pub fn drop_item(&mut self, character: &str, item: ItemId) -> Result<bool, SessionError> {
+        let index =
+            self.inventory
+                .find_index(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        let mut changed = false;
+        {
+            let GameSession {
+                items, inventory, ..
+            } = self;
+            let entry =
+                inventory
+                    .characters
+                    .get_mut(index)
+                    .ok_or_else(|| SessionError::MissingEntity {
+                        name: character.to_owned(),
+                    })?;
+            let has_reference = entry.inventory.equipment.held == Some(item)
+                || entry.inventory.equipment.equipped_mirror == Some(item)
+                || entry.inventory.equipment.left_hand == Some(item)
+                || entry
+                    .inventory
+                    .equipment
+                    .slots
+                    .iter()
+                    .any(|slot| *slot == Some(item));
+            match entry.inventory.backpack.remove_item_recursive(items, item) {
+                Ok(_) => changed = true,
+                Err(InventoryError::ItemNotInInventory { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if has_reference {
+                entry.inventory.equipment.clear_item_references(item);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err(SessionError::Inventory(
+                InventoryError::ItemNotInInventory { item },
+            ));
+        }
+        let map_tag = self.active_level().unwrap_or_default();
+        let instance = self.items.get_mut(item)?;
+        instance.tag = map_tag;
+        instance.slot_index = 0;
+        Ok(true)
+    }
+
+    /// Mark an item examined (`+0x49` bit `0x08`) and return its identified
+    /// description key when available.
+    pub fn examine_item(&mut self, character: &str, item: ItemId) -> Result<String, SessionError> {
+        if self.inventory.find_index(character).is_none() {
+            return Err(SessionError::MissingEntity {
+                name: character.to_owned(),
+            });
+        }
+        let instance = self.items.get_mut(item)?;
+        instance.set_examined(true);
+        let def = self.item_db.get(instance.def_ref);
+        Ok(def
+            .map(|def| def.identified_desc_key.trim().to_owned())
+            .unwrap_or_default())
+    }
+
+    /// Live equipment bonuses for a character (armor regions, ring stats,
+    /// weapon bonus).
+    pub fn equipment_bonuses(&self, character: &str) -> Result<EquipmentBonuses, SessionError> {
+        let entry = self
+            .inventory
+            .find(character)
+            .ok_or_else(|| SessionError::MissingEntity {
+                name: character.to_owned(),
+            })?;
+        Ok(entry.equipment.bonuses(&self.items, &self.item_db)?)
     }
 
     /// Make an item the character's held (`+0x174`) item.

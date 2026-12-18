@@ -290,12 +290,20 @@ impl ItemInstance {
     }
 
     /// Build a save-facing, deterministic snapshot of this instance.
+    ///
+    /// Deleted/free slots (`+0x10 = 0xFF`) lose their bucket in the original
+    /// save format, so a deleted record with an unresolved definition snapshots
+    /// with an empty object ID instead of failing the whole pool snapshot.
     pub fn snapshot(
         &self,
         pool_index: Option<u32>,
         db: &ItemDatabase,
     ) -> Result<ItemSnapshot, InventoryError> {
-        let object_id = db.require(self.def_ref)?.id.clone();
+        let object_id = match db.require(self.def_ref) {
+            Ok(def) => def.id.clone(),
+            Err(_) if self.is_deleted() => String::new(),
+            Err(error) => return Err(error),
+        };
         Ok(ItemSnapshot {
             pool_index,
             def_ref: self.def_ref,

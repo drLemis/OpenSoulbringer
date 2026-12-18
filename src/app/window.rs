@@ -48,10 +48,12 @@ use super::inventory_view::InventoryViewOptions;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
     Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
-    credits_screen_view, equip_selected_inventory_item, inventory_entry_count,
-    inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
-    message_popup_view, options_screen_view, pause_screen_view, refresh_inventory_state,
-    save_menu_slot, screen_input_for_actions, slot_list_screen_view, use_selected_inventory_item,
+    credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
+    examine_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
+    journal_view_from_session, list_save_slots, load_save_slot, message_popup_view,
+    options_screen_view, pause_screen_view, refresh_inventory_state, save_menu_slot,
+    screen_input_for_actions, slot_list_screen_view, unequip_selected_inventory_item,
+    use_selected_inventory_item,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window_state::{
@@ -216,7 +218,6 @@ struct GameWindowApp {
     dialogue_log_enabled: bool,
     dialogue_log_open: bool,
     inventory_options: InventoryViewOptions,
-    inventory_filter_enabled: bool,
     inventory_filter_category: Option<ItemCategory>,
     inventory_tooltips: bool,
     quicksave_enabled: bool,
@@ -271,7 +272,6 @@ impl GameWindowApp {
         let dialogue_render_options = dialogue_render_options_from_qol(qol);
         let dialogue_log_enabled = qol.dialogue_log;
         let inventory_options = InventoryViewOptions::from_qol(qol);
-        let inventory_filter_enabled = qol.inventory_filter;
         let inventory_tooltips = qol.item_tooltips;
         let quicksave_enabled = ctx.resolved.effective.save.quicksave;
         let present_options = present_options_from_display(&ctx.resolved.effective.display);
@@ -305,7 +305,6 @@ impl GameWindowApp {
             dialogue_log_enabled,
             dialogue_log_open: false,
             inventory_options,
-            inventory_filter_enabled,
             inventory_filter_category: None,
             inventory_tooltips,
             quicksave_enabled,
@@ -873,9 +872,6 @@ impl GameWindowApp {
     }
 
     fn cycle_inventory_filter(&mut self) {
-        if !self.inventory_filter_enabled {
-            return;
-        }
         if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
             state.cycle_filter();
         }
@@ -906,6 +902,24 @@ impl GameWindowApp {
             }
             InventoryScreenAction::EquipSelected => {
                 let _ = equip_selected_inventory_item(
+                    &mut self.session,
+                    state,
+                    &self.inventory_options,
+                );
+            }
+            InventoryScreenAction::UnequipSelected => {
+                let _ = unequip_selected_inventory_item(
+                    &mut self.session,
+                    state,
+                    &self.inventory_options,
+                );
+            }
+            InventoryScreenAction::DropSelected => {
+                let _ =
+                    drop_selected_inventory_item(&mut self.session, state, &self.inventory_options);
+            }
+            InventoryScreenAction::ExamineSelected => {
+                let _ = examine_selected_inventory_item(
                     &mut self.session,
                     state,
                     &self.inventory_options,
@@ -1379,6 +1393,10 @@ impl GameWindowApp {
         }
         let (cx, cy) = self.cursor_canvas;
         if !self.screens.is_empty() {
+            if let Some(action) = self.screens.inventory_pointer_action(cx, cy) {
+                self.perform_inventory_action(action);
+                return;
+            }
             let outcome = self.screens.pointer_click(cx, cy);
             self.handle_screen_outcome(outcome, event_loop);
             return;

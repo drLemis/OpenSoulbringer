@@ -23,7 +23,8 @@ use crate::entity::{
     Character, CharacterId, EP_LEVEL_UP_POINTS, WalkMode as EntityWalkMode, WorldPosition,
 };
 use crate::inventory::{
-    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, ItemEffectEvent, ItemEffectTickAction,
+    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, EquipmentCombatStats,
+    ItemEffectEvent, ItemEffectTickAction,
 };
 use crate::world::WorldMap;
 
@@ -201,6 +202,7 @@ pub(crate) struct SessionCombatWorld<'a> {
     pub variables: &'a HashMap<String, i64>,
     pub profiles: &'a mut ProfileRegistry,
     pub skill_points: &'a mut u32,
+    pub equipment: &'a BTreeMap<CharacterId, EquipmentCombatStats>,
 }
 
 impl SessionCombatWorld<'_> {
@@ -240,14 +242,32 @@ impl CombatWorld for SessionCombatWorld<'_> {
         };
         let floats = &character.profile_floats;
         let stat = |index: usize| packed_stat_from_float(floats[index]);
+        let mut groups = [
+            DefenseGroup::new(character.unknown_3c as i16, floats[0], floats[1], floats[2]),
+            DefenseGroup::new(stat(3), floats[4], floats[5], floats[6]),
+            DefenseGroup::new(stat(7), floats[8], floats[9], floats[10]),
+            DefenseGroup::new(stat(11), floats[12], floats[13], floats[14]),
+        ];
+        if let Some(equipment) = self.equipment.get(&CharacterId(id)) {
+            if equipment.armor_pieces > 0
+                || equipment.defense != 0
+                || equipment.coefficients.iter().any(|value| *value != 0.0)
+            {
+                let defense = equipment
+                    .defense
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                for group in &mut groups {
+                    group.stat = group.stat.saturating_add(defense);
+                    group.f0 += equipment.coefficients[0];
+                    group.f1 += equipment.coefficients[1];
+                    group.f2 += equipment.coefficients[2];
+                }
+            }
+        }
         DefenseProfile {
             level: character.stats[6] as i16,
-            groups: [
-                DefenseGroup::new(character.unknown_3c as i16, floats[0], floats[1], floats[2]),
-                DefenseGroup::new(stat(3), floats[4], floats[5], floats[6]),
-                DefenseGroup::new(stat(7), floats[8], floats[9], floats[10]),
-                DefenseGroup::new(stat(11), floats[12], floats[13], floats[14]),
-            ],
+            groups,
         }
     }
 
@@ -494,6 +514,21 @@ fn behavior_for_label(label: ControllerLabel) -> crate::entity::AiBehaviorMode {
 }
 
 impl GameSession {
+    /// Precompute live equipment combat stats keyed by entity ID.
+    fn equipment_combat_map(&self) -> BTreeMap<CharacterId, EquipmentCombatStats> {
+        let mut map = BTreeMap::new();
+        for character in self.entities.characters() {
+            let Some(entry) = self.inventory.find(&character.script_id) else {
+                continue;
+            };
+            let Ok(bonuses) = entry.equipment.bonuses(&self.items, &self.item_db) else {
+                continue;
+            };
+            map.insert(character.id, bonuses.combat_stats());
+        }
+        map
+    }
+
     /// Attack the nearest living non-player character within
     /// [`PLAYER_ATTACK_RANGE`] using the deterministic combat attack timing,
     /// busy guard, hit callback `+0x198`, and combat RNG stream.
@@ -614,6 +649,11 @@ impl GameSession {
         }
 
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
+        let damage_bonus = equipment_map
+            .get(&player_id)
+            .map(EquipmentCombatStats::damage_bonus)
+            .unwrap_or(0);
         let outcome = {
             let GameSession {
                 entities,
@@ -632,6 +672,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             let request = CombatAttackRequest {
                 actor: player_id.0,
@@ -641,7 +682,12 @@ impl GameSession {
             let issued = combat.issue_attack_request(&mut world, request);
             let mut hit = None;
             if matches!(issued, Ok(AttackIssueOutcome::Started { .. })) {
-                match combat.apply_hit_198(&mut world, target_id.0, combat_rng) {
+                match combat.apply_hit_198_with_bonus(
+                    &mut world,
+                    target_id.0,
+                    combat_rng,
+                    damage_bonus,
+                ) {
                     Ok(damage) => {
                         if damage.applied && !damage.died && !damage.respawned {
                             if let (Some(&target_actor), Some(&player_actor)) = (
@@ -1221,6 +1267,7 @@ impl GameSession {
         self.sync_ai_from_entities();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
                 entities,
@@ -1239,6 +1286,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             combat.handle_command(command, &refs, &mut world, combat_rng)
         };
@@ -1277,6 +1325,7 @@ impl GameSession {
         variables: &HashMap<String, i64>,
     ) -> Result<bool, SessionError> {
         self.sync_ai_from_entities();
+        let equipment_map = self.equipment_combat_map();
         let GameSession {
             entities,
             ai,
@@ -1293,6 +1342,7 @@ impl GameSession {
             variables,
             profiles: dialogue.profiles_mut(),
             skill_points,
+            equipment: &equipment_map,
         };
         combat
             .handle_predicate(atom, &world)
@@ -1341,6 +1391,11 @@ impl GameSession {
             Some(CharacterId(actor.character.0))
         });
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
+        let damage_bonus = equipment_map
+            .get(&attacker)
+            .map(EquipmentCombatStats::damage_bonus)
+            .unwrap_or(0);
         let mut hit_warning = None;
         let outcome = {
             let GameSession {
@@ -1360,6 +1415,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,
@@ -1374,7 +1430,12 @@ impl GameSession {
                     // `+0x198` (base 30, weights 0.1/0.1/0.8). Actor kind 4 no
                     // longer diverts to the AI debug overlay callback `+0xc8`.
                     let result = combat
-                        .apply_hit_198(&mut world, target.0, &mut *combat_rng)
+                        .apply_hit_198_with_bonus(
+                            &mut world,
+                            target.0,
+                            &mut *combat_rng,
+                            damage_bonus,
+                        )
                         .map(Some);
                     match result {
                         Ok(Some(damage)) => {

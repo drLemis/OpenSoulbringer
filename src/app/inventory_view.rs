@@ -248,6 +248,7 @@ pub struct ItemTooltipData {
     pub object_id: String,
     pub identified_name_key: String,
     pub unidentified_name_key: String,
+    pub icon: String,
     pub category: Option<ItemCategory>,
     pub weight: Option<i32>,
     pub value: Option<i32>,
@@ -256,6 +257,8 @@ pub struct ItemTooltipData {
     pub armor_coeff: Option<[f32; 3]>,
     pub stack_count: u16,
     pub charges: u16,
+    pub examined: bool,
+    pub equipped: bool,
     pub comparison: Option<ItemComparison>,
 }
 
@@ -269,6 +272,12 @@ impl ItemTooltipData {
             &self.object_id
         };
         let mut lines = vec![name.clone()];
+        if self.equipped {
+            lines.push("equipped".to_owned());
+        }
+        if !self.icon.trim().is_empty() {
+            lines.push(format!("icon: {}", self.icon));
+        }
         if let Some(category) = self.category {
             lines.push(format!("category: {}", category.label()));
         }
@@ -279,6 +288,9 @@ impl ItemTooltipData {
             lines.push(format!("value: {value}"));
         }
         lines.push(format!("durability: {}", self.durability));
+        if self.examined {
+            lines.push("examined: yes".to_owned());
+        }
         if let Some(rating) = self.armor_rating {
             lines.push(format!("armor rating: {rating}"));
         }
@@ -340,6 +352,7 @@ pub fn build_item_tooltip(
         unidentified_name_key: def
             .map(|def| def.unidentified_name_key.clone())
             .unwrap_or_default(),
+        icon: def.map(|def| def.icon.clone()).unwrap_or_default(),
         category: def.map(|def| def.category),
         weight: def.map(|def| def.weight),
         value: def.map(|def| def.value),
@@ -348,6 +361,8 @@ pub fn build_item_tooltip(
         armor_coeff: def.map(|def| def.armor_coeff),
         stack_count: item.stack_count,
         charges: item.charges,
+        examined: item.examined,
+        equipped: false,
         comparison,
     }
 }
@@ -411,7 +426,26 @@ pub fn item_tooltip_for_character(
     db: &ItemDatabase,
 ) -> ItemTooltipData {
     let equipped = equipped_comparison_target(item, character, pool, db);
-    build_item_tooltip(item, db, equipped)
+    let mut tooltip = build_item_tooltip(item, db, equipped);
+    tooltip.equipped = item.pool_index.is_some_and(|pool_index| {
+        equipped_ids(&character.equipment)
+            .iter()
+            .any(|id| id.index() == pool_index)
+    });
+    tooltip
+}
+
+/// True when an item instance is referenced by the character's equipment
+/// slots or held/drawn/left-hand pointers.
+pub fn character_has_equipped(
+    character: &CharacterInventorySnapshot,
+    pool_index: Option<u32>,
+) -> bool {
+    pool_index.is_some_and(|pool_index| {
+        equipped_ids(&character.equipment)
+            .iter()
+            .any(|id| id.index() == pool_index)
+    })
 }
 
 /// Deterministic one-line row label for the windowed inventory overlay.

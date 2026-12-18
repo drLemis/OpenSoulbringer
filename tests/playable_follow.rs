@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use common::Fixture;
 use opensoulbringer::app::cli::PlayArgs;
 use opensoulbringer::app::input::{BindingMap, InputAction};
-use opensoulbringer::app::screens::screen_input_for_actions;
+use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
 use opensoulbringer::app::terrain::{
     CameraPreference, CameraSource, TerrainView, follow_camera, follow_camera_for_position,
     follow_position_for_session, project_world_position, select_camera,
@@ -273,13 +273,19 @@ fn follow_camera_rotation_rebuilds_scene_without_player_movement() {
     assert!((view.camera().yaw - 0.5).abs() < 1e-5);
     assert_eq!(view.camera().target, start);
     let rotated_frame = render_scene(&mut renderer, &mut view, &session);
-    assert_ne!(base_frame, rotated_frame, "rotated terrain must render differently");
+    assert_ne!(
+        base_frame, rotated_frame,
+        "rotated terrain must render differently"
+    );
 
     // Projection helpers and sprite anchors agree with the rotated camera.
     let marker = [start[0] + 600.0, start[1] + 300.0, start[2]];
     let before = project_world_position(base_camera, (width, height), marker);
     let after = project_world_position(view.camera(), (width, height), marker);
-    assert_ne!(before, after, "rotated projection must move off-center points");
+    assert_ne!(
+        before, after,
+        "rotated projection must move off-center points"
+    );
 
     // Pitch rotation also triggers a rebuild.
     view.add_camera_pitch(-0.25);
@@ -547,11 +553,23 @@ fn window_input_bindings_include_attack_and_interact() {
     assert!(map.is_bound(InputAction::Interact, KeyCode::KeyE));
     assert_eq!(
         screen_input_for_actions(&map.actions_for_key(KeyCode::KeyF)),
-        None
+        Some(ScreenInput::Filter)
     );
     assert_eq!(
         screen_input_for_actions(&map.actions_for_key(KeyCode::KeyE)),
-        None
+        Some(ScreenInput::Equip)
+    );
+    assert_eq!(
+        screen_input_for_actions(&map.actions_for_key(KeyCode::KeyU)),
+        Some(ScreenInput::Unequip)
+    );
+    assert_eq!(
+        screen_input_for_actions(&map.actions_for_key(KeyCode::KeyG)),
+        Some(ScreenInput::Drop)
+    );
+    assert_eq!(
+        screen_input_for_actions(&map.actions_for_key(KeyCode::KeyX)),
+        Some(ScreenInput::Examine)
     );
     assert!(InputAction::all().contains(&InputAction::Attack));
     assert!(InputAction::all().contains(&InputAction::Interact));
