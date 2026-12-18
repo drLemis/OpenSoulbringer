@@ -620,13 +620,14 @@ fn real_data_equipped_armor_and_weapon_change_defense_and_damage() {
             .find_character_by_name("P")
             .expect("player P")
             .clone();
+        let player_position = player.position;
         let spawn = CharacterSpawn {
             script_id: "TARGET".to_owned(),
             profile: "TARGET".to_owned(),
             position: WorldPosition::new(
-                player.position.x.saturating_add(96),
-                player.position.y,
-                player.position.z,
+                player_position.x.saturating_add(40),
+                player_position.y,
+                player_position.z,
             ),
             hp: 100,
             max_hp: 100,
@@ -636,6 +637,11 @@ fn real_data_equipped_armor_and_weapon_change_defense_and_damage() {
             .entities_mut()
             .spawn_character(spawn)
             .expect("spawn target");
+        session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player P")
+            .facing = 0.0;
         session
     };
 

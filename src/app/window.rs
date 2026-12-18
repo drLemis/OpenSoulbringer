@@ -24,8 +24,8 @@ use crate::renderer::{
     TextureId, WindowPresenter,
 };
 use crate::session::{
-    CombatTargetInfo, GameSession, PlayerAttackOutcome, PlayerInteractOutcome,
-    TargetSelectionOutcome, TRANSITION_FADE_TICKS,
+    CombatTargetInfo, GameSession, PlayerAttackOutcome, TargetSelectionOutcome,
+    TRANSITION_FADE_TICKS,
 };
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
