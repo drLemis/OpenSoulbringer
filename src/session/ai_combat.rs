@@ -14,19 +14,22 @@ use crate::ai::{
     ControllerKind, ControllerLabel, ScriptWorld, WalkMode as AiWalkMode, WorldPoint, angle_to,
     normalize_angle,
 };
+use crate::animation::ActionAttackAnimation;
 use crate::combat::{
-    ATTACK_WRAPPER_ATTACK_DISTANCE, AttackCommand, AttackGeometryMiss, AttackIssueOutcome,
-    AttackPhase, AttackRequest as CombatAttackRequest, AttackTiming, CART_COLLISION_RADIUS,
-    CHARACTER_COLLISION_RADIUS, CombatEvent, CombatState, CombatWorld, DOOR_COLLISION_RADIUS,
-    DamageSkipReason, DefenseGroup, DefenseProfile, Element, MELEE_ATTACK_HALF_ARC, MsVcRand,
-    OBJECT_COLLISION_RADIUS, check_attack_range_and_arc, line_of_sight_clear,
+    ATTACK_WRAPPER_ATTACK_DISTANCE, AbilityTimingData, ActionAnimationSelection, AttackActionError,
+    AttackActionKind, AttackActionProfile, AttackCommand, AttackGeometryMiss, AttackHitShape,
+    AttackIssueOutcome, AttackPhase, AttackRequest as CombatAttackRequest, AttackTiming,
+    CART_COLLISION_RADIUS, CHARACTER_COLLISION_RADIUS, CombatEvent, CombatState, CombatWorld,
+    DOOR_COLLISION_RADIUS, DamageSkipReason, DefenseGroup, DefenseProfile, Element,
+    MELEE_ATTACK_HALF_ARC, MsVcRand, OBJECT_COLLISION_RADIUS, check_attack_range_and_arc,
+    line_of_sight_clear,
 };
-use crate::dialogue::{Profile, ProfileRegistry};
+use crate::dialogue::{Profile, ProfileAbility, ProfileRegistry};
 use crate::entity::{
     Character, CharacterId, EP_LEVEL_UP_POINTS, WalkMode as EntityWalkMode, WorldPosition,
 };
 use crate::inventory::{
-    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, EquipmentCombatStats,
+    ActionsFile, AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, EquipmentCombatStats,
     ItemEffectEvent, ItemEffectTickAction,
 };
 use crate::world::WorldMap;
@@ -37,6 +40,18 @@ use super::{GameSession, SessionError};
 
 const MAX_AI_ATTACK_LOG: usize = 64;
 const MAX_COMBAT_EVENT_LOG: usize = 128;
+
+/// Pending action-driven hit resolved when the shared combat state enters the
+/// `Active` window.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingActionHit {
+    pub action_id: i32,
+    pub frame_index: u16,
+    pub profile: AttackActionProfile,
+    pub target: Option<CharacterId>,
+    pub damage_bonus: i32,
+    pub applied: bool,
+}
 
 /// Maximum world-unit distance for the windowed player attack action.
 ///
@@ -51,6 +66,45 @@ pub const PLAYER_ATTACK_RANGE: f32 = crate::combat::MELEE_ATTACK_REACH;
 pub const PLAYER_INTERACT_RANGE: f32 = ATTACK_WRAPPER_ATTACK_DISTANCE;
 /// Attack command used by the deterministic player attack action.
 pub const PLAYER_ATTACK_COMMAND: AttackCommand = AttackCommand::MeleeAttack;
+
+/// Shared action command tag selected for a decoded attack profile. Weapon
+/// melee uses `MeleeAttack`; ranged/ability actions use the stationary attack
+/// tag while the snapshot's `action_id` and profile carry the authoritative
+/// decoded identity.
+pub(crate) fn attack_command_for_profile(profile: &AttackActionProfile) -> AttackCommand {
+    match profile.kind {
+        AttackActionKind::WeaponMelee => AttackCommand::MeleeAttack,
+        AttackActionKind::WeaponRanged | AttackActionKind::Ability => AttackCommand::StaticAttack,
+    }
+}
+
+pub(crate) fn action_attack_animation(
+    animation: &ActionAnimationSelection,
+) -> ActionAttackAnimation {
+    ActionAttackAnimation {
+        clip_name: animation.clip.clone(),
+        capture_pose: animation.capture_pose.clone(),
+        frame_count: animation.total_frames,
+        frame_duration_ms: animation.frame_duration_ms,
+        windup_frames: animation.windup_frames,
+        active_frames: animation.active_frames,
+        recovery_frames: animation.recovery_frames,
+        active_start_frame: animation.active_start_frame,
+        active_end_frame: animation.active_end_frame,
+        selection_frame: animation.frame_index,
+    }
+}
+
+fn ability_timing_data(ability: &ProfileAbility) -> AbilityTimingData {
+    AbilityTimingData {
+        action_id: ability.action_id,
+        kind: ability.kind.clone(),
+        min_range: ability.min_range,
+        max_range: ability.max_range,
+        cooldown_seconds: ability.cooldown_seconds,
+        trailing: ability.trailing.clone(),
+    }
+}
 
 /// Result of a combat target selection command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +172,8 @@ impl CombatTargetState {
 /// [`GameSession::player_attack`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerAttackOutcome {
-    /// Attack started and damage was applied to the target.
+    /// Attack started and damage was applied to the target (legacy
+    /// windup-zero wrapper path).
     Hit {
         target: CharacterId,
         target_name: String,
@@ -127,6 +182,18 @@ pub enum PlayerAttackOutcome {
         hp_before: i16,
         hp_after: i16,
         died: bool,
+        cooldown_ms: f64,
+    },
+    /// Decoded action attack started in windup/recovery phases. Damage is
+    /// applied when the active window opens on a later tick.
+    Started {
+        target: CharacterId,
+        target_name: String,
+        action_id: i32,
+        frame_index: u16,
+        windup_ms: f64,
+        active_ms: f64,
+        recovery_ms: f64,
         cooldown_ms: f64,
     },
     /// Attack started but the hit callback skipped damage (for example a
@@ -618,18 +685,190 @@ impl GameSession {
         map
     }
 
+    /// Decoded `actions.dat` table loaded for this session (empty when the
+    /// data root has no `data/actions.dat`).
+    pub fn actions(&self) -> &ActionsFile {
+        &self.actions
+    }
+
+    /// Currently selected player action ID, if any.
+    pub fn player_selected_action(&self) -> Option<i32> {
+        self.player_selected_action
+    }
+
+    /// Select (or clear) the action used by subsequent player attacks. The
+    /// action sidebar and combo executor can set this without touching combat
+    /// internals.
+    pub fn set_player_selected_action(&mut self, action_id: Option<i32>) {
+        self.player_selected_action = action_id;
+    }
+
+    /// Weapon action IDs bound to an object definition ID in sidebar order.
+    pub fn weapon_action_ids_for_object(&self, object_id: &str) -> Vec<i32> {
+        self.actions
+            .weapon_actions_for_object(object_id)
+            .into_iter()
+            .map(|record| record.id)
+            .collect()
+    }
+
+    /// Resolve a decoded attack action profile for the player.
+    pub fn resolve_action_attack_profile(
+        &self,
+        action_id: i32,
+    ) -> Result<AttackActionProfile, AttackActionError> {
+        let ability = self
+            .entities
+            .find_character_by_name("P")
+            .and_then(|player| self.character_ability_for_action(player, Some(action_id)));
+        AttackActionProfile::resolve(&self.actions, action_id, ability, 0.0)
+    }
+
+    /// Resolve the attack profile for a character, optionally selecting an
+    /// explicit action. Missing action data returns a clear error.
+    pub fn resolve_action_attack_profile_for_character(
+        &self,
+        character_id: CharacterId,
+        action_id: Option<i32>,
+    ) -> Result<AttackActionProfile, AttackActionError> {
+        if let Some(action_id) = action_id {
+            let ability = self
+                .entities
+                .find_character(character_id)
+                .and_then(|character| {
+                    self.character_ability_for_action(character, Some(action_id))
+                });
+            return AttackActionProfile::resolve(&self.actions, action_id, ability, 0.0);
+        }
+        self.resolve_default_attack_profile_for_character(character_id)
+    }
+
+    fn cinfo_profile_for_character(&self, character: &Character) -> Option<&Profile> {
+        let profiles = self.dialogue.profiles();
+        profiles
+            .profile_for_character(&character.script_id)
+            .or_else(|| profiles.profile_for_character(&character.profile))
+            .or_else(|| profiles.profile(&character.profile))
+    }
+
+    fn character_ability_for_action(
+        &self,
+        character: &Character,
+        action_id: Option<i32>,
+    ) -> Option<AbilityTimingData> {
+        let profile = self.cinfo_profile_for_character(character)?;
+        let ability = match action_id {
+            Some(action_id) => profile.ability_for_action(action_id),
+            None => profile.offensive_ability(),
+        }?;
+        Some(ability_timing_data(ability))
+    }
+
+    fn equipped_weapon_object_id(&self, character: &Character) -> Option<String> {
+        let entry = self.inventory.find(&character.script_id)?;
+        let item_id = entry
+            .equipment
+            .held
+            .or(entry.equipment.equipped_mirror)
+            .or(entry.equipment.left_hand)?;
+        let instance = self.items.get(item_id)?;
+        let def = self.item_db.get(instance.def_ref)?;
+        (def.category == crate::inventory::ItemCategory::Weapon).then(|| def.id.clone())
+    }
+
+    /// Resolve a data-backed attack profile for a character: first an
+    /// offensive cinfo ability, then the equipped weapon's action record.
+    /// Returns `Err` when no action data applies so callers can fail clearly
+    /// instead of inventing a profile.
+    pub fn resolve_default_attack_profile_for_character(
+        &self,
+        character_id: CharacterId,
+    ) -> Result<AttackActionProfile, AttackActionError> {
+        let character = self
+            .entities
+            .find_character(character_id)
+            .ok_or(AttackActionError::MissingActionData { action_id: -1 })?;
+        if let Some(profile) = self.cinfo_profile_for_character(character) {
+            if let Some(ability) = profile.offensive_ability() {
+                if self.actions.contains_id(ability.action_id) {
+                    return AttackActionProfile::resolve(
+                        &self.actions,
+                        ability.action_id,
+                        Some(ability_timing_data(ability)),
+                        0.0,
+                    );
+                }
+            }
+        }
+        if let Some(object_id) = self.equipped_weapon_object_id(character) {
+            return AttackActionProfile::resolve_weapon_object(
+                &self.actions,
+                &object_id,
+                None,
+                None,
+                0.0,
+            );
+        }
+        Err(AttackActionError::MissingActionData { action_id: -1 })
+    }
+
+    fn resolve_ai_attack_profile(&self, character_id: CharacterId) -> Option<AttackActionProfile> {
+        self.resolve_default_attack_profile_for_character(character_id)
+            .ok()
+    }
+
+    fn ai_attack_timing(profile: &AttackActionProfile) -> crate::ai::AiAttackTiming {
+        crate::ai::AiAttackTiming {
+            action_id: Some(profile.action_id),
+            frame_index: profile.frame_index,
+            windup_seconds: (profile.windup_ms / 1000.0) as f32,
+            active_seconds: (profile.active_ms / 1000.0) as f32,
+            recovery_seconds: (profile.recovery_ms / 1000.0) as f32,
+            cooldown_seconds: (profile.cooldown_ms / 1000.0) as f32,
+            range: profile.max_range,
+        }
+    }
+
+    /// Validate a target against a decoded action profile's hit shape and
+    /// shared line-of-sight blockers.
+    fn validate_action_profile_target(
+        &self,
+        profile: &AttackActionProfile,
+        from: WorldPoint,
+        facing: f32,
+        to: WorldPoint,
+        exclude: &[CharacterId],
+        self_id: CharacterId,
+    ) -> Result<(), AttackGeometryMiss> {
+        let distance = from.distance(to);
+        if !distance.is_finite()
+            || distance < profile.min_range - crate::combat::ATTACK_RANGE_EPSILON
+            || distance > profile.max_range + crate::combat::ATTACK_RANGE_EPSILON
+        {
+            return Err(AttackGeometryMiss::OutOfRange);
+        }
+        if let AttackHitShape::MeleeArc { reach, half_arc } = profile.hit_shape {
+            check_attack_range_and_arc(from, facing, to, reach, half_arc)?;
+        }
+        let blockers = self.combat_blockers(from, to, exclude, 0.0);
+        let self_proxy = CollisionProxy::circle(0, 0, 0, from, CHARACTER_COLLISION_RADIUS, 0);
+        if !line_of_sight_clear(from, to, &self_proxy, &blockers) {
+            return Err(AttackGeometryMiss::LineOfSightBlocked);
+        }
+        let _ = self_id;
+        Ok(())
+    }
+
     /// Attack the current combat target, or auto-select the nearest living
-    /// non-player character within [`PLAYER_ATTACK_RANGE`] when no target is
-    /// selected.
+    /// non-player character within reach when no target is selected.
     ///
-    /// Target selection drives the attack: a target chosen with the target
-    /// keys or pointer overrides the nearest character. An explicit target
-    /// outside reach, outside the swing arc, or behind a blocker leaves the
-    /// target unharmed and starts no attack. On success a melee attack
-    /// controller is installed via [`CombatState::issue_attack_request`] and
-    /// `apply_hit_198` applies the hit.
+    /// When [`GameSession::player_selected_action`] is set, the attack uses
+    /// the decoded action profile and starts the shared windup -> active ->
+    /// recovery pipeline (damage applies when the active window opens). With
+    /// no selected action, the legacy wrapper-only path keeps the historical
+    /// immediate-hit behavior for synthetic sessions without `actions.dat`.
     pub fn player_attack_current(&mut self) -> PlayerAttackOutcome {
-        self.perform_player_attack(None)
+        self.perform_player_attack(None, self.player_selected_action)
     }
 
     /// Alias for [`GameSession::player_attack_current`] kept for callers that
@@ -638,15 +877,30 @@ impl GameSession {
         self.player_attack_current()
     }
 
-    /// Attack a named living non-player character within
-    /// [`PLAYER_ATTACK_RANGE`]. See [`GameSession::player_attack_current`].
+    /// Attack a named living non-player character within reach. See
+    /// [`GameSession::player_attack_current`].
     pub fn player_attack(&mut self, target_name: &str) -> PlayerAttackOutcome {
-        self.perform_player_attack(Some(target_name))
+        self.perform_player_attack(Some(target_name), self.player_selected_action)
     }
 
     /// Alias for [`GameSession::player_attack`].
     pub fn player_attack_target(&mut self, target_name: &str) -> PlayerAttackOutcome {
         self.player_attack(target_name)
+    }
+
+    /// Start a player attack using an explicit decoded action ID and optional
+    /// target name. Returns a clear failure when the action data is missing.
+    pub fn player_action_attack(
+        &mut self,
+        action_id: i32,
+        target_name: Option<&str>,
+    ) -> PlayerAttackOutcome {
+        self.perform_player_attack(target_name, Some(action_id))
+    }
+
+    /// Start a player action attack against the selected/nearest target.
+    pub fn player_action_attack_current(&mut self, action_id: i32) -> PlayerAttackOutcome {
+        self.perform_player_attack(None, Some(action_id))
     }
 
     /// Currently selected combat target id, if the target is still alive.
@@ -1053,7 +1307,11 @@ impl GameSession {
         blockers
     }
 
-    fn perform_player_attack(&mut self, target_name: Option<&str>) -> PlayerAttackOutcome {
+    fn perform_player_attack(
+        &mut self,
+        target_name: Option<&str>,
+        action_id: Option<i32>,
+    ) -> PlayerAttackOutcome {
         self.sync_ai_from_entities();
         let Some(player) = self.entities.find_character_by_name("P") else {
             return PlayerAttackOutcome::NoPlayer;
@@ -1064,7 +1322,31 @@ impl GameSession {
         let player_id = player.id;
         let player_position = player.position;
         let player_facing = player.facing;
-        let default_cooldown_ms = AttackTiming::wrapper().cooldown_ms;
+        let profile = match action_id {
+            Some(action_id) => {
+                match self.resolve_action_attack_profile_for_character(player_id, Some(action_id)) {
+                    Ok(profile) => Some(profile),
+                    Err(error) => {
+                        return PlayerAttackOutcome::Failed {
+                            message: error.to_string(),
+                        };
+                    }
+                }
+            }
+            None => None,
+        };
+        let attack_range = profile
+            .as_ref()
+            .map(|profile| profile.max_range)
+            .unwrap_or(PLAYER_ATTACK_RANGE);
+        let min_range = profile
+            .as_ref()
+            .map(|profile| profile.min_range)
+            .unwrap_or(0.0);
+        let default_cooldown_ms = profile
+            .as_ref()
+            .map(|profile| profile.cooldown_ms)
+            .unwrap_or_else(|| AttackTiming::wrapper().cooldown_ms);
         if let Some(slot) = self.combat.attack_snapshot(player_id.0) {
             if slot.busy {
                 return PlayerAttackOutcome::Busy {
@@ -1074,7 +1356,8 @@ impl GameSession {
                 };
             }
         }
-        let range_sq = f64::from(PLAYER_ATTACK_RANGE) * f64::from(PLAYER_ATTACK_RANGE);
+        let range_sq = f64::from(attack_range) * f64::from(attack_range);
+        let min_range_sq = f64::from(min_range) * f64::from(min_range);
         let (target_id, target_name, target_position) = match target_name {
             Some(name) => {
                 let Some(target) = self.entities.find_character_by_name(name) else {
@@ -1102,7 +1385,7 @@ impl GameSession {
                         (target.id, target.script_id.clone(), target.position)
                     } else {
                         return PlayerAttackOutcome::NoTargetInRange {
-                            range: PLAYER_ATTACK_RANGE,
+                            range: attack_range,
                         };
                     }
                 } else {
@@ -1113,7 +1396,7 @@ impl GameSession {
                         }
                         let distance =
                             world_position_distance_sq(character.position, player_position);
-                        if distance > range_sq {
+                        if distance > range_sq || distance < min_range_sq {
                             continue;
                         }
                         let better = match &best {
@@ -1139,7 +1422,7 @@ impl GameSession {
                         }
                         None => {
                             return PlayerAttackOutcome::NoTargetInRange {
-                                range: PLAYER_ATTACK_RANGE,
+                                range: attack_range,
                             };
                         }
                     }
@@ -1156,40 +1439,54 @@ impl GameSession {
         } else {
             player_facing
         };
-        match check_attack_range_and_arc(
-            from,
-            player_facing,
-            to,
-            PLAYER_ATTACK_RANGE,
-            MELEE_ATTACK_HALF_ARC,
-        ) {
-            Ok(_) => {}
-            Err(AttackGeometryMiss::OutOfRange) => {
-                return PlayerAttackOutcome::TargetOutOfRange {
+        let geometry_result = match profile.as_ref() {
+            Some(profile) => self.validate_action_profile_target(
+                profile,
+                from,
+                player_facing,
+                to,
+                &[player_id, target_id],
+                player_id,
+            ),
+            None => {
+                let result = check_attack_range_and_arc(
+                    from,
+                    player_facing,
+                    to,
+                    PLAYER_ATTACK_RANGE,
+                    MELEE_ATTACK_HALF_ARC,
+                );
+                if result.is_ok() {
+                    let blockers = self.combat_blockers(from, to, &[player_id, target_id], 0.0);
+                    let self_proxy =
+                        CollisionProxy::circle(0, 0, 0, from, CHARACTER_COLLISION_RADIUS, 0);
+                    if line_of_sight_clear(from, to, &self_proxy, &blockers) {
+                        Ok(())
+                    } else {
+                        Err(AttackGeometryMiss::LineOfSightBlocked)
+                    }
+                } else {
+                    result.map(|_| ())
+                }
+            }
+        };
+        if let Err(miss) = geometry_result {
+            return match miss {
+                AttackGeometryMiss::OutOfRange => PlayerAttackOutcome::TargetOutOfRange {
                     target: target_id,
                     target_name,
-                    range: PLAYER_ATTACK_RANGE,
-                };
-            }
-            Err(AttackGeometryMiss::OutOfArc) => {
-                return PlayerAttackOutcome::TargetOutOfArc {
+                    range: attack_range,
+                },
+                AttackGeometryMiss::OutOfArc => PlayerAttackOutcome::TargetOutOfArc {
                     target: target_id,
                     target_name,
-                };
-            }
-            Err(AttackGeometryMiss::LineOfSightBlocked) => {
-                return PlayerAttackOutcome::TargetOutOfLineOfSight {
-                    target: target_id,
-                    target_name,
-                };
-            }
-        }
-        let blockers = self.combat_blockers(from, to, &[player_id, target_id], 0.0);
-        let self_proxy = CollisionProxy::circle(0, 0, 0, from, CHARACTER_COLLISION_RADIUS, 0);
-        if !line_of_sight_clear(from, to, &self_proxy, &blockers) {
-            return PlayerAttackOutcome::TargetOutOfLineOfSight {
-                target: target_id,
-                target_name,
+                },
+                AttackGeometryMiss::LineOfSightBlocked => {
+                    PlayerAttackOutcome::TargetOutOfLineOfSight {
+                        target: target_id,
+                        target_name,
+                    }
+                }
             };
         }
 
@@ -1207,6 +1504,84 @@ impl GameSession {
             .get(&player_id)
             .map(EquipmentCombatStats::damage_bonus)
             .unwrap_or(0);
+        if let Some(profile) = profile {
+            let command = attack_command_for_profile(&profile);
+            let issued = {
+                let GameSession {
+                    entities,
+                    ai,
+                    ai_actor_for_character,
+                    combat,
+                    skill_points,
+                    dialogue,
+                    ..
+                } = self;
+                let mut world = SessionCombatWorld {
+                    entities,
+                    ai,
+                    actor_map: ai_actor_for_character,
+                    variables: &variables,
+                    profiles: dialogue.profiles_mut(),
+                    skill_points,
+                    equipment: &equipment_map,
+                };
+                combat.issue_action_attack_request(&mut world, player_id.0, command, &profile)
+            };
+            if matches!(issued, Ok(AttackIssueOutcome::Started { .. })) {
+                self.pending_action_hits.insert(
+                    player_id,
+                    PendingActionHit {
+                        action_id: profile.action_id,
+                        frame_index: profile.frame_index,
+                        profile: profile.clone(),
+                        target: Some(target_id),
+                        damage_bonus,
+                        applied: false,
+                    },
+                );
+                self.drain_combat_events_into_session();
+                self.mirror_ai_to_entities();
+                self.prune_combat_target();
+                return PlayerAttackOutcome::Started {
+                    target: target_id,
+                    target_name,
+                    action_id: profile.action_id,
+                    frame_index: profile.frame_index,
+                    windup_ms: profile.windup_ms,
+                    active_ms: profile.active_ms,
+                    recovery_ms: profile.recovery_ms,
+                    cooldown_ms: profile.cooldown_ms,
+                };
+            }
+            self.drain_combat_events_into_session();
+            self.mirror_ai_to_entities();
+            return match issued {
+                Ok(AttackIssueOutcome::RejectedBusy { .. }) => {
+                    let snapshot = self.combat.attack_snapshot(player_id.0);
+                    PlayerAttackOutcome::Busy {
+                        phase: snapshot
+                            .as_ref()
+                            .map(|slot| slot.phase)
+                            .unwrap_or(AttackPhase::Idle),
+                        cooldown_remaining_ms: snapshot
+                            .as_ref()
+                            .map(|slot| slot.cooldown_remaining_ms)
+                            .unwrap_or(0.0),
+                        cooldown_ms: snapshot
+                            .as_ref()
+                            .map(|slot| slot.cooldown_ms)
+                            .unwrap_or(default_cooldown_ms),
+                    }
+                }
+                Ok(AttackIssueOutcome::Started { .. }) => PlayerAttackOutcome::Failed {
+                    message: "attack started without a hit result".to_owned(),
+                },
+                Err(error) => PlayerAttackOutcome::Failed {
+                    message: error.to_string(),
+                },
+            };
+        }
+
         let outcome = {
             let GameSession {
                 entities,
@@ -1430,6 +1805,8 @@ impl GameSession {
         self.combat_rng = MsVcRand::new(seed as u32);
         self.ai_actor_for_character.clear();
         self.ai_attack_log.clear();
+        self.player_selected_action = None;
+        self.pending_action_hits.clear();
         self.pending_rewards.clear();
         self.combat_event_log.clear();
         self.item_effects.clear();
@@ -1741,6 +2118,28 @@ impl GameSession {
         };
         match outcome {
             Ok(CommandOutcome::Applied) => {
+                if matches!(
+                    command,
+                    "attackdemo"
+                        | "attackdemo2"
+                        | "attackdemoifprovoked"
+                        | "staticattack"
+                        | "meleeattack"
+                        | "staticmeleeattack"
+                        | "meleeattackblands"
+                        | "staticmeleeattackblands"
+                ) {
+                    if let Some(name) = args.first() {
+                        let timing = self
+                            .entities
+                            .find_character_by_name(name)
+                            .and_then(|character| self.resolve_ai_attack_profile(character.id))
+                            .map(|profile| Self::ai_attack_timing(&profile));
+                        if let Some(actor_id) = self.ai.find_actor_by_name(name) {
+                            let _ = self.ai.set_active_attack_timing(actor_id, timing);
+                        }
+                    }
+                }
                 self.mirror_ai_to_entities();
                 if is_finite_tracked_control_command(command) {
                     if let Some(character) = args.first() {
@@ -1871,18 +2270,126 @@ impl GameSession {
         if events.is_empty() {
             return;
         }
+        let mut active_events = Vec::new();
+        let mut interrupted = Vec::new();
         for event in events {
             self.record_combat_event_animation(&event);
-            if let CombatEvent::Reward { hook } = &event {
-                self.pending_rewards.push(hook.clone());
+            match &event {
+                CombatEvent::Reward { hook } => self.pending_rewards.push(hook.clone()),
+                CombatEvent::ActionAttackActive {
+                    actor,
+                    action_id,
+                    frame_index,
+                } => active_events.push((*actor, *action_id, *frame_index)),
+                CombatEvent::AttackControllerInterrupted { actor, .. } => interrupted.push(*actor),
+                CombatEvent::AttackCooldownFinished { actor, .. } => {
+                    self.pending_action_hits.remove(&CharacterId(*actor));
+                }
+                _ => {}
             }
             self.pending_events
                 .push(SessionEvent::Combat(event.clone()));
             self.combat_event_log.push(event);
         }
+        for actor in interrupted {
+            self.pending_action_hits.remove(&CharacterId(actor));
+        }
+        for (actor, action_id, frame_index) in active_events {
+            self.resolve_pending_action_hit(actor, action_id, frame_index);
+        }
         if self.combat_event_log.len() > MAX_COMBAT_EVENT_LOG {
             let drain = self.combat_event_log.len() - MAX_COMBAT_EVENT_LOG;
             self.combat_event_log.drain(0..drain);
+        }
+    }
+
+    fn resolve_pending_action_hit(&mut self, actor: u32, action_id: i32, frame_index: u16) {
+        let Some(hit) = self.pending_action_hits.get(&CharacterId(actor)) else {
+            return;
+        };
+        if hit.applied || hit.action_id != action_id || hit.frame_index != frame_index {
+            return;
+        }
+        let target_id = hit.target;
+        let profile = hit.profile.clone();
+        let damage_bonus = hit.damage_bonus;
+        if let Some(pending) = self.pending_action_hits.get_mut(&CharacterId(actor)) {
+            pending.applied = true;
+        }
+        let Some(target_id) = target_id else {
+            return;
+        };
+        let Some(attacker_character) = self.entities.find_character(CharacterId(actor)) else {
+            self.pending_action_hits.remove(&CharacterId(actor));
+            return;
+        };
+        let Some(target_character) = self.entities.find_character(target_id) else {
+            self.pending_action_hits.remove(&CharacterId(actor));
+            return;
+        };
+        if !attacker_character.is_alive() || !target_character.is_alive() {
+            self.pending_action_hits.remove(&CharacterId(actor));
+            return;
+        }
+        let from = position_to_point(attacker_character.position);
+        let to = position_to_point(target_character.position);
+        let facing = attacker_character.facing;
+        if let Err(_miss) = self.validate_action_profile_target(
+            &profile,
+            from,
+            facing,
+            to,
+            &[CharacterId(actor), target_id],
+            CharacterId(actor),
+        ) {
+            self.pending_action_hits.remove(&CharacterId(actor));
+            return;
+        }
+        let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
+        let warning = {
+            let GameSession {
+                entities,
+                ai,
+                ai_actor_for_character,
+                combat,
+                combat_rng,
+                skill_points,
+                dialogue,
+                ..
+            } = self;
+            let mut world = SessionCombatWorld {
+                entities,
+                ai,
+                actor_map: ai_actor_for_character,
+                variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
+                equipment: &equipment_map,
+            };
+            match combat.apply_hit_198_with_bonus(
+                &mut world,
+                target_id.0,
+                &mut *combat_rng,
+                damage_bonus,
+            ) {
+                Ok(damage) => {
+                    if damage.applied && !damage.died && !damage.respawned {
+                        if let (Some(&target_actor), Some(&attacker_actor)) = (
+                            world.actor_map.get(&target_id),
+                            world.actor_map.get(&CharacterId(actor)),
+                        ) {
+                            let _ = world.ai.notify_provoked(target_actor, attacker_actor);
+                        }
+                    }
+                    None
+                }
+                Err(error) => Some(format!("action hit application failed: {error}")),
+            }
+        };
+        self.pending_action_hits.remove(&CharacterId(actor));
+        if let Some(message) = warning {
+            self.pending_events.push(SessionEvent::Warning(message));
         }
     }
 
@@ -1942,8 +2449,22 @@ impl GameSession {
         if self.entities.find_character(attacker).is_none() {
             return;
         }
-        let Some(command) = attack_style_to_command(request.style) else {
+        let Some(style_command) = attack_style_to_command(request.style) else {
             return;
+        };
+        let profile = if request.timing.is_some() {
+            let action_id = request.timing.and_then(|timing| timing.action_id);
+            match self.resolve_action_attack_profile_for_character(attacker, action_id) {
+                Ok(profile) => Some(profile),
+                Err(error) => {
+                    self.pending_events.push(SessionEvent::Warning(format!(
+                        "AI attack action data unavailable: {error}"
+                    )));
+                    None
+                }
+            }
+        } else {
+            None
         };
         let mut hit_target = None;
         if let Some(target_actor) = request.target {
@@ -1952,37 +2473,52 @@ impl GameSession {
                     if actor.alive && actor.can_be_hit {
                         let target_character = CharacterId(actor.character.0);
                         let target_position = actor.position;
-                        if check_attack_range_and_arc(
-                            request.origin,
-                            request.facing,
-                            target_position,
-                            request.range,
-                            MELEE_ATTACK_HALF_ARC,
-                        )
-                        .is_ok()
-                        {
-                            let blockers = self.combat_blockers(
-                                request.origin,
-                                target_position,
-                                &[attacker, target_character],
-                                0.0,
-                            );
-                            let self_proxy = CollisionProxy::circle(
-                                0,
-                                0,
-                                0,
-                                request.origin,
-                                CHARACTER_COLLISION_RADIUS,
-                                0,
-                            );
-                            if line_of_sight_clear(
-                                request.origin,
-                                target_position,
-                                &self_proxy,
-                                &blockers,
-                            ) {
-                                hit_target = Some(target_character);
+                        let geometry_ok = match profile.as_ref() {
+                            Some(profile) => self
+                                .validate_action_profile_target(
+                                    profile,
+                                    request.origin,
+                                    request.facing,
+                                    target_position,
+                                    &[attacker, target_character],
+                                    attacker,
+                                )
+                                .is_ok(),
+                            None => {
+                                check_attack_range_and_arc(
+                                    request.origin,
+                                    request.facing,
+                                    target_position,
+                                    request.range,
+                                    MELEE_ATTACK_HALF_ARC,
+                                )
+                                .is_ok()
+                                    && {
+                                        let blockers = self.combat_blockers(
+                                            request.origin,
+                                            target_position,
+                                            &[attacker, target_character],
+                                            0.0,
+                                        );
+                                        let self_proxy = CollisionProxy::circle(
+                                            0,
+                                            0,
+                                            0,
+                                            request.origin,
+                                            CHARACTER_COLLISION_RADIUS,
+                                            0,
+                                        );
+                                        line_of_sight_clear(
+                                            request.origin,
+                                            target_position,
+                                            &self_proxy,
+                                            &blockers,
+                                        )
+                                    }
                             }
+                        };
+                        if geometry_ok {
+                            hit_target = Some(target_character);
                         }
                     }
                 }
@@ -1995,6 +2531,52 @@ impl GameSession {
             .map(EquipmentCombatStats::damage_bonus)
             .unwrap_or(0);
         let mut hit_warning = None;
+        if let Some(profile) = profile {
+            let command = attack_command_for_profile(&profile);
+            let issued = {
+                let GameSession {
+                    entities,
+                    ai,
+                    ai_actor_for_character,
+                    combat,
+                    skill_points,
+                    dialogue,
+                    ..
+                } = self;
+                let mut world = SessionCombatWorld {
+                    entities,
+                    ai,
+                    actor_map: ai_actor_for_character,
+                    variables: &variables,
+                    profiles: dialogue.profiles_mut(),
+                    skill_points,
+                    equipment: &equipment_map,
+                };
+                combat.issue_action_attack_request(&mut world, attacker.0, command, &profile)
+            };
+            match issued {
+                Ok(AttackIssueOutcome::Started { .. }) => {
+                    self.pending_action_hits.insert(
+                        attacker,
+                        PendingActionHit {
+                            action_id: profile.action_id,
+                            frame_index: profile.frame_index,
+                            profile,
+                            target: hit_target,
+                            damage_bonus,
+                            applied: false,
+                        },
+                    );
+                }
+                Ok(AttackIssueOutcome::RejectedBusy { .. }) => {}
+                Err(error) => {
+                    self.pending_events.push(SessionEvent::Warning(format!(
+                        "AI attack request failed: {error}"
+                    )));
+                }
+            }
+            return;
+        }
         let outcome = {
             let GameSession {
                 entities,
@@ -2017,7 +2599,7 @@ impl GameSession {
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,
-                command,
+                command: style_command,
                 timing: AttackTiming::default(),
             };
             let issued = combat.issue_attack_request(&mut world, combat_request);

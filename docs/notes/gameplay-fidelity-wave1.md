@@ -201,10 +201,12 @@ Original-data parse output:
    projectiles, area targeting, and visual/audio effects remain open; current
    implementation emits spell events, statuses, and owner-centered bomb area
    damage.
-3. **Attack column mapping**: exact mapping of `actions.dat` token 5 and
-   tokens 15..20 and cinfo ability floats to per-action windup/active/recovery
-   windows and capture frames remains open; verified wrapper constants and
-   jitter range are implemented.
+3. **Attack column mapping**: decoded in `docs/notes/combat-action-timing.md`
+   (token 5 cost, token 15 frame index, token 17 capture resource, token 18
+   execution mode, token 19 skill requirement, token 20 school, cinfo ability
+   range/cooldown floats) with shared player/AI action timing and active-window
+   damage. Model action-set frame durations (`0x0218375c`) remain open and the
+   per-frame windup/active/recovery split is documented as a fallback.
 4. **Collision narrow-phase/selection**: per-class `+0x50` shape math and the
    condition choosing live `+0x198` versus stub `+0x150`/`+0x19c`/`+0x1a0`
    remain open; mask filtering and AABB/circle geometry are implemented.

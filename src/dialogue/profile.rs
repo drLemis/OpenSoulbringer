@@ -11,8 +11,45 @@ use std::path::Path;
 
 use super::error::DialogueError;
 
+/// One cinfo ability slot (`profile+0x9c` linked-list node, 9 slots).
+///
+/// Node layout (confirmed from `FUN_00534280`):
+/// `+0x00 i32 action_id`, `+0x04 char* type` (`Defensive`/`Offensive`),
+/// `+0x08 f32 min_range`, `+0x0c f32 max_range`, `+0x10 f32 cooldown_seconds`,
+/// `+0x14 char* trailing_condition`, `+0x18 next`.
+///
+/// The AI ability controller (`FUN_1002bfb0`) filters by type string
+/// (`offensive`/`defensive`/`healing`), checks
+/// `min_range <= distance <= max_range`, and gates retriggering with
+/// `cooldown_seconds + last_timestamp <= context_time`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileAbility {
+    pub action_id: i32,
+    pub kind: String,
+    pub min_range: f32,
+    pub max_range: f32,
+    pub cooldown_seconds: f32,
+    pub trailing: Option<String>,
+}
+
+impl Eq for ProfileAbility {}
+
+impl ProfileAbility {
+    pub fn is_offensive(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("offensive")
+    }
+
+    pub fn is_defensive(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("defensive")
+    }
+
+    pub fn range_contains(&self, distance: f32) -> bool {
+        distance.is_finite() && distance >= self.min_range && distance <= self.max_range
+    }
+}
+
 /// One profile entry with its short code and portrait filename.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     /// Profile identifier, for example `Scitizen_Ash`.
     pub id: String,
@@ -34,7 +71,11 @@ pub struct Profile {
     pub special_death_flag: i32,
     /// 4-byte field written by `ChangeXP` from cinfo token 19 (`+0x4c`).
     pub change_xp_value: i32,
+    /// Decoded cinfo ability slots (non-empty action IDs only).
+    pub abilities: Vec<ProfileAbility>,
 }
+
+impl Eq for Profile {}
 
 impl Profile {
     /// Construct a profile entry.
@@ -54,7 +95,22 @@ impl Profile {
             relation: 0,
             special_death_flag: 0,
             change_xp_value: 0,
+            abilities: Vec::new(),
         }
+    }
+
+    /// First cinfo ability slot matching an action ID.
+    pub fn ability_for_action(&self, action_id: i32) -> Option<&ProfileAbility> {
+        self.abilities
+            .iter()
+            .find(|ability| ability.action_id == action_id)
+    }
+
+    /// First offensive cinfo ability whose action ID exists in the action
+    /// table, used as the AI default attack action when no explicit action is
+    /// selected.
+    pub fn offensive_ability(&self) -> Option<&ProfileAbility> {
+        self.abilities.iter().find(|ability| ability.is_offensive())
     }
 
     /// Set the identified flag and return the previous value.
@@ -354,6 +410,35 @@ impl ProfileRegistry {
                     .and_then(|token| token.parse::<i32>().ok())
                     .unwrap_or(0)
             };
+            let mut abilities = Vec::new();
+            let mut index = 1;
+            while index + 5 < fields.len() {
+                let Some(action_id) = fields[index].parse::<i32>().ok() else {
+                    index += 1;
+                    continue;
+                };
+                if !fields[index + 1].eq_ignore_ascii_case("Offensive")
+                    && !fields[index + 1].eq_ignore_ascii_case("Defensive")
+                {
+                    index += 1;
+                    continue;
+                }
+                let min_range = fields[index + 2].parse::<f32>().unwrap_or(0.0);
+                let max_range = fields[index + 3].parse::<f32>().unwrap_or(0.0);
+                let cooldown_seconds = fields[index + 4].parse::<f32>().unwrap_or(0.0);
+                let trailing = clean_cinfo_field(fields[index + 5]);
+                if action_id >= 0 {
+                    abilities.push(ProfileAbility {
+                        action_id,
+                        kind: fields[index + 1].to_owned(),
+                        min_range,
+                        max_range,
+                        cooldown_seconds,
+                        trailing,
+                    });
+                }
+                index += 6;
+            }
             registry.register_profile(Profile {
                 id: id.to_owned(),
                 short_code,
@@ -364,6 +449,7 @@ impl ProfileRegistry {
                 relation: parse_i32(8),
                 special_death_flag: parse_i32(14),
                 change_xp_value: parse_i32(19),
+                abilities,
             });
         }
         registry

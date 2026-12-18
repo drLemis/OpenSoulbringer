@@ -42,9 +42,9 @@ use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
 use crate::inventory::{
-    CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses, InventoryError,
-    ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot, ItemId,
-    ItemPool, ItemUseOutcome, Shop, UnequipOutcome,
+    ActionsFile, CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses,
+    InventoryError, ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime,
+    ItemEffectSnapshot, ItemId, ItemPool, ItemUseOutcome, Shop, UnequipOutcome, load_actions_file,
 };
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
@@ -52,6 +52,7 @@ use crate::script::parser::{
 };
 use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptions};
 use crate::world::{MapsTable, WorldMap, WorldSnapshot};
+use ai_combat::PendingActionHit;
 
 pub use ai_combat::{
     CombatTargetInfo, CombatTargetState, PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE,
@@ -178,6 +179,13 @@ pub struct GameSession {
     item_effects: ItemEffectRuntime,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
+    /// Decoded `actions.dat` table when present in the data root (transient).
+    actions: ActionsFile,
+    /// Selected action for the next player attack (set by the action sidebar
+    /// or combos; transient).
+    player_selected_action: Option<i32>,
+    /// Pending action-driven hits applied when the active window opens.
+    pending_action_hits: BTreeMap<crate::entity::CharacterId, PendingActionHit>,
     /// Manual/app combat target selection (transient; not saved).
     combat_target_state: CombatTargetState,
     pending_rewards: Vec<RewardHook>,
@@ -237,6 +245,8 @@ impl GameSession {
             message: err.message,
         })?;
         let item_db = load_item_database(&config.data_root)?;
+        let actions = load_actions_file(config.data_root.join("data").join("actions.dat"))
+            .unwrap_or_default();
         let (dictionary, profiles) = load_dialogue_data(&config.data_root);
         let dialogue = Dialogue::with_dictionary(dictionary).with_profiles(profiles);
         let options = VmOptions {
@@ -306,6 +316,9 @@ impl GameSession {
             item_effects: ItemEffectRuntime::new(),
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
+            actions,
+            player_selected_action: None,
+            pending_action_hits: BTreeMap::new(),
             combat_target_state: CombatTargetState::default(),
             pending_rewards: Vec::new(),
             combat_event_log: Vec::new(),

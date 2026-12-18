@@ -12,6 +12,7 @@
 //! See `docs/notes/combat-implementation.md` for the full API and integration
 //! notes.
 
+mod actions;
 mod damage;
 mod error;
 mod rng;
@@ -19,6 +20,11 @@ mod spatial;
 mod state;
 mod types;
 
+pub use actions::{
+    ACTION_ANIMATION_FRAME_MS, ACTION_FALLBACK_RANGED_REACH, AbilityTimingData,
+    ActionAnimationSelection, AttackActionError, AttackActionKind, AttackActionProfile,
+    AttackHitShape,
+};
 pub use damage::{
     CONTACT_198_BASE_DAMAGE, CONTACT_198_WEIGHTS, CONTACT_C8_BASE_DAMAGE, CONTACT_C8_WEIGHTS,
     LEVEL_VARIANCE_CLAMP_INDEX, LEVEL_VARIANCE_HIGH_LEVEL_STEP, LEVEL_VARIANCE_TABLE, RAND_SCALE,

@@ -33,8 +33,9 @@ pub use actions::{
     ACTION_FLAG_TOKEN6, ACTION_FLAG_TOKEN7, ACTION_FLAG_TOKEN8, ACTION_FLAG_TOKEN9,
     ACTION_FLAG_TOKEN10, ACTION_FLAG_TOKEN11, ACTION_FLAG_TOKEN12, ACTION_FLAG_TOKEN13,
     ACTION_FLAG_TOKEN21, ACTION_FLAG_TOKEN22, ACTION_FLAG_TOKEN23, ACTION_FLAG_TOKEN24,
-    ACTION_ITEM_USE_LIMIT, ACTION_TOKEN_COUNT, ACTIONS_MAX_RECORDS, ACTIONS_RECORD_STRIDE,
-    ActionError, ActionRecord, ActionsFile, AttackActionTiming, WeaponClass, load_actions_file,
+    ACTION_ITEM_USE_LIMIT, ACTION_SKILL_REQUIREMENT_DISABLED, ACTION_TOKEN_COUNT,
+    ACTIONS_MAX_RECORDS, ACTIONS_RECORD_STRIDE, ActionError, ActionKind, ActionRecord,
+    ActionRequirementStat, ActionsFile, AttackActionTiming, WeaponClass, load_actions_file,
     parse_actions_bytes, parse_actions_str,
 };
 pub use commands::{
