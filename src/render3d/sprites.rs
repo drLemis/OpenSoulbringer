@@ -494,6 +494,9 @@ fn find_child_ci(dir: &Path, target: &str) -> Option<PathBuf> {
 }
 
 /// One screen-space textured sprite quad from a selected `.ty7` record.
+///
+/// `dest` is authored in 640x480 virtual canvas units; the renderer scales it
+/// to the output frame through [`Renderer::draw_ui_quad_with_state`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpriteQuad {
     pub part: String,
@@ -613,10 +616,11 @@ impl CharacterAnimationPose {
 
 /// Compose an upright billboard part stack for `profile` at a screen anchor.
 ///
-/// `anchor` is the screen position of the character's feet (center bottom);
-/// `height_px` is the full character height in screen pixels. The part stack
-/// is an approximation (see module docs). Parts missing from `profile` or
-/// without a frame for `(rotation, elevation)` are skipped.
+/// `anchor` is the screen position of the character's feet (center bottom) in
+/// 640x480 virtual canvas units; `height_px` is the full character height in
+/// those units. The part stack is an approximation (see module docs). Parts
+/// missing from `profile` or without a frame for `(rotation, elevation)` are
+/// skipped.
 pub fn compose_character_sprites(
     profile: &CharacterProfile,
     rotation: f32,
@@ -864,7 +868,9 @@ impl SpriteCache {
             false,
             AlphaTest::GREATER_ZERO,
         );
-        renderer.draw_screen_quad_with_state(&texture_quad, state)?;
+        // Sprite quads are authored in the 640x480 screen canvas, so draw them
+        // through the UI path to scale with the output frame.
+        renderer.draw_ui_quad_with_state(&texture_quad, state)?;
         Ok(true)
     }
 

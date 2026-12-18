@@ -87,6 +87,8 @@ Drawing and clipping:
 
 - World (depth-tested, output pixels): `draw_world_quad(&Quad)`, `draw_world_triangles(&TriangleBatch)`, `draw_world(&[WorldDraw])`.
 - UI (640x480 virtual canvas units, flat): `draw_ui_quad(&Quad)`, `draw_ui(&[Quad])`, `draw_ui_rect(Rect, Color)`.
+- Canvas-authored screen quads with explicit state: `draw_ui_quad_with_state(&Quad, DrawState)`.
+- Inverse canvas mapping: `output_to_ui_point(x, y, width, height)`.
 - Flat screen (output pixels, depth ignored): `draw_screen_quad(&Quad)`, `draw_screen_rect(Rect, Color)`.
 - Clipping in output pixels: `set_clip_rect(Option<Rect>)`, `push_clip_rect(Rect)`, `pop_clip_rect()`, `current_clip_rect()`.
 - Clipping in canvas units: `set_ui_clip_rect(Option<Rect>)`, `push_ui_clip_rect(Rect)`. `pop_clip_rect()` pops entries from either push method. The base clip cannot be popped.

@@ -21,7 +21,10 @@
 //!      over world draws recorded earlier.
 //!    - screen draws ([`Renderer::draw_screen_quad`],
 //!      [`Renderer::draw_screen_rect`]) are flat 2D output-pixel draws that
-//!      ignore depth.
+//!      ignore depth. Use them for full-output effects such as weather particles
+//!      or size-driven overlays; HUD, sprites, markers, and other original-art
+//!      screen draws authored in 640x480 canvas units use the UI methods so they
+//!      scale with the output frame.
 //!    - clipping uses [`Renderer::set_clip_rect`] / [`Renderer::push_clip_rect`] /
 //!      [`Renderer::pop_clip_rect`] in output pixels, with UI-coordinate
 //!      variants [`Renderer::set_ui_clip_rect`] / [`Renderer::push_ui_clip_rect`].
@@ -67,7 +70,7 @@ pub use config::{
 pub use frame::RgbaFrame;
 pub use types::{
     AlphaTest, BlendFactor, BlendState, Color, CompareFunction, DrawState, FilterMode, Quad, Rect,
-    TextureId, TriangleBatch, UvRect, Vertex, WorldDraw,
+    TextureId, TriangleBatch, UvRect, Vertex, WorldDraw, output_to_ui_point,
 };
 pub use windowed::{
     PresentOptions, PresentRect, WindowFrame, WindowPresenter, WindowedOptions, present_rect,
@@ -959,7 +962,13 @@ impl Renderer {
         self.record_quad(quad, DrawKind::Flat, true, DrawState::FLAT)
     }
 
-    /// Record a UI quad in 640x480 canvas units with explicit draw state.
+    /// Record a canvas-authored screen quad in 640x480 virtual canvas units
+    /// with explicit blend, alpha-test, and depth-test state.
+    ///
+    /// `dest` and clipping remain in canvas/output units respectively: the
+    /// destination rectangle maps through [`Renderer::ui_to_output_rect`], while
+    /// the depth value recorded is `0.0` and `state` controls depth compare/write
+    /// and blending.
     pub fn draw_ui_quad_with_state(
         &mut self,
         quad: &Quad,
@@ -983,11 +992,19 @@ impl Renderer {
     }
 
     /// Record a flat, non-depth-tested quad in output-frame pixels.
+    ///
+    /// For a flat 2D draw authored in 640x480 canvas units that must scale with
+    /// the output frame, use [`Renderer::draw_ui_quad`] or
+    /// [`Renderer::draw_ui_quad_with_state`] instead.
     pub fn draw_screen_quad(&mut self, quad: &Quad) -> Result<(), RendererError> {
         self.record_quad(quad, DrawKind::Flat, false, DrawState::FLAT)
     }
 
     /// Record a flat screen quad in output-frame pixels with explicit draw state.
+    ///
+    /// `dest` remains in output pixels; only the explicit blend, alpha-test, and
+    /// depth-test state apply. Use [`Renderer::draw_ui_quad_with_state`] for
+    /// canvas-scaled quads.
     pub fn draw_screen_quad_with_state(
         &mut self,
         quad: &Quad,

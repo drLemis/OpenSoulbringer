@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::{DoorState, WorldPosition};
 use crate::render3d::{Camera, ObModel, Projection, SnowOptions};
-use crate::renderer::{Color, Rect, Renderer};
+use crate::renderer::{
+    Color, Rect, Renderer, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
+};
 use crate::session::{GameSession, SwapRecord, WeatherState};
 use crate::world::{ObjectPlacement, WorldMap};
 
@@ -511,10 +513,21 @@ fn project_point(camera: Camera, size: (u32, u32), point: [f32; 3]) -> Option<[f
 }
 
 fn anchor_visible(size: (u32, u32), anchor: [f32; 2]) -> bool {
-    anchor[0] >= -96.0
-        && anchor[0] <= size.0 as f32 + 96.0
-        && anchor[1] >= -128.0
-        && anchor[1] <= size.1 as f32 + 128.0
+    let scale_x = size.0 as f32 / UI_CANVAS_WIDTH as f32;
+    let scale_y = size.1 as f32 / UI_CANVAS_HEIGHT as f32;
+    let margin_x = 96.0 * scale_x;
+    let margin_y = 128.0 * scale_y;
+    anchor[0] >= -margin_x
+        && anchor[0] <= size.0 as f32 + margin_x
+        && anchor[1] >= -margin_y
+        && anchor[1] <= size.1 as f32 + margin_y
+}
+
+/// Convert an output-pixel projection anchor to the 640x480 canvas units used
+/// by marker rectangles so marker sizes and offsets scale with the output.
+fn canvas_anchor(anchor: [f32; 2], size: (u32, u32)) -> [f32; 2] {
+    let (x, y) = output_to_ui_point(anchor[0], anchor[1], size.0, size.1);
+    [x, y]
 }
 
 fn world_point_from_position(world: &WorldMap, position: WorldPosition) -> [f32; 3] {
@@ -533,6 +546,9 @@ fn resolve_named_point(session: &GameSession, name: &str) -> Option<[f32; 3]> {
     Some(world_point_from_position(world, point))
 }
 
+// Marker draw helpers take anchors in 640x480 canvas units and draw through
+// the renderer UI path so sizes and offsets scale with the output frame.
+
 fn draw_door_marker(
     renderer: &mut Renderer,
     anchor: [f32; 2],
@@ -547,13 +563,13 @@ fn draw_door_marker(
         DoorState::Opening | DoorState::Closing | DoorState::Locking => Color::rgb(230, 190, 90),
     };
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 8.0, sy - panel_height - 2.0, 16.0, panel_height + 4.0),
             Color::rgb(18, 16, 22),
         )
         .map_err(|error| format!("door marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 6.0, sy - panel_height, 12.0, panel_height),
             fill,
         )
@@ -575,19 +591,19 @@ fn draw_cart_marker(
     ];
     let fill = palette[(marker.id.unsigned_abs() as usize) % palette.len()];
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 10.0, sy - 2.0, 20.0, 5.0),
             Color::rgba(0, 0, 0, 120),
         )
         .map_err(|error| format!("cart marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 10.0, sy - 17.0, 20.0, 16.0),
             Color::rgb(18, 16, 22),
         )
         .map_err(|error| format!("cart marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(sx - 8.0, sy - 15.0, 16.0, 12.0), fill)
+        .draw_ui_rect(Rect::new(sx - 8.0, sy - 15.0, 16.0, 12.0), fill)
         .map_err(|error| format!("cart marker draw failed: {error}"))?;
     Ok(())
 }
@@ -603,13 +619,13 @@ fn draw_flame(
     let sway = ((tick.wrapping_add(phase) / 3) % 3) as f32 - 1.0;
     let height = 16.0 * scale;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 4.0 * scale + sway, sy - height, 8.0 * scale, height),
             Color::rgba(236, 96, 32, 220),
         )
         .map_err(|error| format!("fire marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(
                 sx - 2.0 * scale + sway * 0.5,
                 sy - height * 0.7,
@@ -639,7 +655,13 @@ fn draw_fire_markers(
         if !anchor_visible(size, anchor) {
             continue;
         }
-        draw_flame(renderer, anchor, 1.25, tick, index as u64 * 5)?;
+        draw_flame(
+            renderer,
+            canvas_anchor(anchor, size),
+            1.25,
+            tick,
+            index as u64 * 5,
+        )?;
     }
     Ok(())
 }
@@ -683,10 +705,16 @@ fn draw_effect_markers(
             continue;
         }
         if effect.name.eq_ignore_ascii_case("fx_torch") {
-            draw_flame(renderer, anchor, 0.8, tick, index as u64 * 3)?;
+            draw_flame(
+                renderer,
+                canvas_anchor(anchor, size),
+                0.8,
+                tick,
+                index as u64 * 3,
+            )?;
             continue;
         }
-        let [sx, sy] = anchor;
+        let [sx, sy] = canvas_anchor(anchor, size);
         let phase = (tick.wrapping_add(index as u64)) % 4;
         let color = if effect.name.contains("torch") || effect.name.contains("fire") {
             Color::rgba(255, 168, 72, 220)
@@ -697,13 +725,13 @@ fn draw_effect_markers(
         };
         let offset = phase as f32 * 1.5;
         renderer
-            .draw_screen_rect(
+            .draw_ui_rect(
                 Rect::new(sx - 5.0 - offset * 0.2, sy - 24.0 - offset, 10.0, 2.0),
                 color,
             )
             .map_err(|error| format!("effect marker draw failed: {error}"))?;
         renderer
-            .draw_screen_rect(Rect::new(sx - 1.0, sy - 28.0 - offset, 2.0, 10.0), color)
+            .draw_ui_rect(Rect::new(sx - 1.0, sy - 28.0 - offset, 2.0, 10.0), color)
             .map_err(|error| format!("effect marker draw failed: {error}"))?;
     }
     Ok(())
@@ -743,15 +771,13 @@ fn draw_ambient_markers(
             } else {
                 Color::rgb(255, 208, 96)
             };
+            let [sx, sy] = canvas_anchor(anchor, size);
             for dot in 0..3u64 {
                 let phase = (tick + dot * 7 + index as u64 * 5) % 9;
                 let dx = (phase as f32 - 4.0) * 1.5;
                 let dy = (((phase * 3) % 9) as f32 - 4.0) * 1.5;
                 renderer
-                    .draw_screen_rect(
-                        Rect::new(anchor[0] + dx, anchor[1] - 16.0 + dy, 2.0, 2.0),
-                        color,
-                    )
+                    .draw_ui_rect(Rect::new(sx + dx, sy - 16.0 + dy, 2.0, 2.0), color)
                     .map_err(|error| format!("ambient fly marker draw failed: {error}"))?;
             }
             continue;
@@ -765,6 +791,7 @@ fn draw_ambient_markers(
         if !anchor_visible(size, anchor) {
             continue;
         }
+        let [sx, sy] = canvas_anchor(anchor, size);
         let (w, h, color) = match record.kind.as_str() {
             "frog" => (12.0, 6.0, Color::rgb(96, 178, 104)),
             "kraken" => (18.0, 24.0, Color::rgb(170, 112, 214)),
@@ -772,14 +799,14 @@ fn draw_ambient_markers(
             _ => (8.0, 8.0, Color::rgb(220, 220, 220)),
         };
         renderer
-            .draw_screen_rect(
-                Rect::new(anchor[0] - w * 0.5, anchor[1] - h - 1.0, w, h),
+            .draw_ui_rect(
+                Rect::new(sx - w * 0.5, sy - h - 1.0, w, h),
                 Color::rgb(18, 16, 22),
             )
             .map_err(|error| format!("ambient marker draw failed: {error}"))?;
         renderer
-            .draw_screen_rect(
-                Rect::new(anchor[0] - w * 0.5 + 1.0, anchor[1] - h, w - 2.0, h - 2.0),
+            .draw_ui_rect(
+                Rect::new(sx - w * 0.5 + 1.0, sy - h, w - 2.0, h - 2.0),
                 color,
             )
             .map_err(|error| format!("ambient marker draw failed: {error}"))?;
@@ -838,20 +865,21 @@ fn draw_dove_markers(
         if !anchor_visible(size, anchor) {
             continue;
         }
+        let [sx, sy] = canvas_anchor(anchor, size);
         let bob = if dove.flying {
             ((tick + index as u64) % 3) as f32
         } else {
             0.0
         };
         renderer
-            .draw_screen_rect(
-                Rect::new(anchor[0] - 5.0, anchor[1] - 12.0 - bob, 4.0, 5.0),
+            .draw_ui_rect(
+                Rect::new(sx - 5.0, sy - 12.0 - bob, 4.0, 5.0),
                 Color::rgb(242, 242, 232),
             )
             .map_err(|error| format!("dove marker draw failed: {error}"))?;
         renderer
-            .draw_screen_rect(
-                Rect::new(anchor[0] + 1.0, anchor[1] - 12.0 - bob, 4.0, 5.0),
+            .draw_ui_rect(
+                Rect::new(sx + 1.0, sy - 12.0 - bob, 4.0, 5.0),
                 Color::rgb(214, 224, 232),
             )
             .map_err(|error| format!("dove marker draw failed: {error}"))?;
@@ -884,23 +912,23 @@ fn draw_light_radius_marker(
     ) else {
         return Ok(());
     };
+    let [cx, anchor_y] = canvas_anchor(anchor, size);
     let half = (value as f32 / 16.0).clamp(12.0, 140.0);
-    let cx = anchor[0];
-    let cy = anchor[1] - 22.0;
+    let cy = anchor_y - 22.0;
     let color = Color::rgba(255, 236, 160, 46);
     let east = cx + half;
     let south = cy + half;
     renderer
-        .draw_screen_rect(Rect::new(cx - half, cy - half, half * 2.0, 2.0), color)
+        .draw_ui_rect(Rect::new(cx - half, cy - half, half * 2.0, 2.0), color)
         .map_err(|error| format!("light radius marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(cx - half, south - 2.0, half * 2.0, 2.0), color)
+        .draw_ui_rect(Rect::new(cx - half, south - 2.0, half * 2.0, 2.0), color)
         .map_err(|error| format!("light radius marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(cx - half, cy - half, 2.0, half * 2.0), color)
+        .draw_ui_rect(Rect::new(cx - half, cy - half, 2.0, half * 2.0), color)
         .map_err(|error| format!("light radius marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(east - 2.0, cy - half, 2.0, half * 2.0), color)
+        .draw_ui_rect(Rect::new(east - 2.0, cy - half, 2.0, half * 2.0), color)
         .map_err(|error| format!("light radius marker draw failed: {error}"))?;
     Ok(())
 }
@@ -922,7 +950,7 @@ pub fn draw_world_presentation_markers(
             continue;
         };
         if anchor_visible(size, anchor) {
-            draw_door_marker(renderer, anchor, marker)?;
+            draw_door_marker(renderer, canvas_anchor(anchor, size), marker)?;
         }
     }
     for marker in cart_markers {
@@ -930,7 +958,7 @@ pub fn draw_world_presentation_markers(
             continue;
         };
         if anchor_visible(size, anchor) {
-            draw_cart_marker(renderer, anchor, marker)?;
+            draw_cart_marker(renderer, canvas_anchor(anchor, size), marker)?;
         }
     }
     draw_fire_markers(renderer, session, world, camera, size, tick)?;

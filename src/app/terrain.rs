@@ -32,7 +32,9 @@ use crate::render3d::{
     build_objects_with_placements, build_terrain, capture_camera, compose_character_sprites_animated,
     default_camera, draw_hud, draw_object_mesh, load_models, snow_particles,
 };
-use crate::renderer::{Color, Rect, Renderer, TriangleBatch};
+use crate::renderer::{
+    Color, Rect, Renderer, TriangleBatch, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
+};
 use crate::save::CameraSection;
 use crate::session::GameSession;
 use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
@@ -245,14 +247,19 @@ pub fn follow_camera_for_session(base: Camera, world: &WorldMap, session: &GameS
     }
 }
 
-/// Screen-space hit radius for pointer target hover/click.
+/// Screen-space hit radius for pointer target hover/click in 640x480 canvas
+/// units.
 pub const TARGET_SCREEN_RADIUS: f32 = 30.0;
-/// Vertical offset from the projected feet anchor to the body center.
+/// Vertical offset from the projected feet anchor to the body center in
+/// 640x480 canvas units.
 pub const TARGET_SCREEN_Y_OFFSET: f32 = 28.0;
 
-/// Resolve the living non-player character nearest to `pointer` in screen
-/// pixels. Characters are projected from their world positions through
-/// `camera`; tie-break is pixel distance then character id.
+/// Resolve the living non-player character nearest to `pointer` in the 640x480
+/// virtual canvas. Characters are projected from their world positions through
+/// `camera` at the output `size` and converted back to canvas units, matching
+/// [`super::common::cursor_to_canvas`] pointers. `radius` and
+/// [`TARGET_SCREEN_Y_OFFSET`] are canvas units; tie-break is pixel distance
+/// then character id.
 ///
 /// This is an app-level approximation: the original uses cursor state and
 /// world click tests (`docs/reference/manual-parity.md`), and exact screen
@@ -284,8 +291,9 @@ pub fn target_character_at_screen_position(
         let Some(anchor) = project_world_position(camera, size, position) else {
             continue;
         };
-        let dx = anchor[0] - pointer.0;
-        let dy = anchor[1] - TARGET_SCREEN_Y_OFFSET - pointer.1;
+        let anchor = output_to_ui_point(anchor[0], anchor[1], size.0, size.1);
+        let dx = anchor.0 - pointer.0;
+        let dy = anchor.1 - TARGET_SCREEN_Y_OFFSET - pointer.1;
         let distance_sq = dx * dx + dy * dy;
         if distance_sq > radius * radius {
             continue;
@@ -321,19 +329,24 @@ pub fn project_world_position(
 }
 
 /// Screen-space margin outside the output rectangle where projected
-/// characters are still drawn (their sprites extend above the feet anchor).
+/// characters are still drawn (their sprites extend above the feet anchor),
+/// in 640x480 canvas units.
 pub const CHARACTER_DRAW_MARGIN_X: f32 = 96.0;
-/// Vertical draw margin for projected characters.
+/// Vertical draw margin for projected characters in 640x480 canvas units.
 pub const CHARACTER_DRAW_MARGIN_Y: f32 = 128.0;
 
 /// True when a projected feet anchor is within the draw margins for `size`.
 pub fn projected_anchor_visible(size: (u32, u32), anchor: [f32; 2]) -> bool {
+    let scale_x = size.0 as f32 / UI_CANVAS_WIDTH as f32;
+    let scale_y = size.1 as f32 / UI_CANVAS_HEIGHT as f32;
+    let margin_x = CHARACTER_DRAW_MARGIN_X * scale_x;
+    let margin_y = CHARACTER_DRAW_MARGIN_Y * scale_y;
     anchor[0].is_finite()
         && anchor[1].is_finite()
-        && anchor[0] >= -CHARACTER_DRAW_MARGIN_X
-        && anchor[0] <= size.0 as f32 + CHARACTER_DRAW_MARGIN_X
-        && anchor[1] >= -CHARACTER_DRAW_MARGIN_Y
-        && anchor[1] <= size.1 as f32 + CHARACTER_DRAW_MARGIN_Y
+        && anchor[0] >= -margin_x
+        && anchor[0] <= size.0 as f32 + margin_x
+        && anchor[1] >= -margin_y
+        && anchor[1] <= size.1 as f32 + margin_y
 }
 
 /// Select the camera pose for `world` from the preference and optional save
@@ -390,8 +403,8 @@ pub fn select_camera(
 /// player's combat target or nearest engaged enemy, messages mirror active
 /// `presentation.hud_messages`, the weapon box follows the held/equipped
 /// inventory item, and the compass needle follows the player heading. All
-/// lookups are read-only; `cursor` selects the software cursor position
-/// (replay parity uses `CURSOR_DEST`).
+/// lookups are read-only; `cursor` selects the software cursor position in
+/// 640x480 canvas units (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
     let view = hud_view_from_session(session);
     let presentation = session.presentation();
@@ -1441,7 +1454,12 @@ impl TerrainView {
         if !projected_anchor_visible(self.size, anchor) {
             return Ok(());
         }
-        let [sx, sy] = anchor;
+        // Marker offsets and sizes are authored in 640x480 canvas units so
+        // they scale around the projected world anchor.
+        let [sx, sy] = {
+            let (x, y) = output_to_ui_point(anchor[0], anchor[1], self.size.0, self.size.1);
+            [x, y]
+        };
         let color = match target.kind() {
             crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
             crate::session::WorldTargetKind::Cart => Color::rgb(210, 160, 90),
@@ -1461,7 +1479,7 @@ impl TerrainView {
             (sx + 6.0, sy - 8.0, 2.0, 16.0, color),
         ] {
             renderer
-                .draw_screen_rect(Rect::new(x, y, w, h), paint)
+                .draw_ui_rect(Rect::new(x, y, w, h), paint)
                 .map_err(|error| format!("target marker draw failed: {error}"))?;
         }
         Ok(())
@@ -1504,7 +1522,8 @@ impl TerrainView {
             if !projected_anchor_visible(self.size, anchor) {
                 return Ok(());
             }
-            targets.push((id, [anchor[0], anchor[1] - TARGET_SCREEN_Y_OFFSET], color));
+            let (ax, ay) = output_to_ui_point(anchor[0], anchor[1], self.size.0, self.size.1);
+            targets.push((id, [ax, ay - TARGET_SCREEN_Y_OFFSET], color));
             Ok(())
         };
         if let Some(id) = hovered {
@@ -1564,6 +1583,12 @@ impl TerrainView {
         });
 
         for (character, anchor) in visible {
+            // Sprite quads and fallback markers are authored in 640x480 canvas
+            // units; convert the projected output anchor once so both scale
+            // around the same world-projected point.
+            let (canvas_x, canvas_y) =
+                output_to_ui_point(anchor[0], anchor[1], self.size.0, self.size.1);
+            let anchor = [canvas_x, canvas_y];
             let location = self
                 .profile_index
                 .as_ref()
@@ -1699,7 +1724,8 @@ impl TerrainView {
 }
 
 /// Fallback marker drawn only when a character profile is missing or fails to
-/// load. Valid profiles always draw through `.ty7` profile assembly.
+/// load. Valid profiles always draw through `.ty7` profile assembly. `anchor`
+/// is in 640x480 canvas units.
 fn draw_fallback_marker(
     renderer: &mut Renderer,
     script_id: &str,
@@ -1760,22 +1786,22 @@ fn draw_character_marker(
     let [sx, sy] = anchor;
     let outline = Color::rgb(18, 16, 22);
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 11.0, sy - 3.0, 22.0, 6.0),
             Color::rgba(0, 0, 0, 130),
         )
         .map_err(|error| format!("character shadow draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(sx - 10.0, sy - 44.0, 20.0, 34.0), outline)
+        .draw_ui_rect(Rect::new(sx - 10.0, sy - 44.0, 20.0, 34.0), outline)
         .map_err(|error| format!("character marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(sx - 8.0, sy - 42.0, 16.0, 30.0), color)
+        .draw_ui_rect(Rect::new(sx - 8.0, sy - 42.0, 16.0, 30.0), color)
         .map_err(|error| format!("character marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(Rect::new(sx - 7.0, sy - 56.0, 14.0, 14.0), outline)
+        .draw_ui_rect(Rect::new(sx - 7.0, sy - 56.0, 14.0, 14.0), outline)
         .map_err(|error| format!("character marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 5.0, sy - 54.0, 10.0, 10.0),
             Color::rgb(
                 color.r.saturating_add(48),
@@ -1807,12 +1833,12 @@ fn draw_target_bracket(
         let hx = if sx > 0.0 { x } else { x - arm };
         let vy = if sy > 0.0 { y } else { y - thickness };
         renderer
-            .draw_screen_rect(Rect::new(hx, vy, arm, thickness), color)
+            .draw_ui_rect(Rect::new(hx, vy, arm, thickness), color)
             .map_err(|error| format!("target indicator draw failed: {error}"))?;
         let vx = if sx > 0.0 { x } else { x - thickness };
         let hy = if sy > 0.0 { y } else { y - arm };
         renderer
-            .draw_screen_rect(Rect::new(vx, hy, thickness, arm), color)
+            .draw_ui_rect(Rect::new(vx, hy, thickness, arm), color)
             .map_err(|error| format!("target indicator draw failed: {error}"))?;
     }
     Ok(())
@@ -1821,31 +1847,31 @@ fn draw_target_bracket(
 fn draw_player_marker(renderer: &mut Renderer, anchor: [f32; 2]) -> Result<(), String> {
     let [sx, sy] = anchor;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 11.0, sy - 3.0, 22.0, 6.0),
             Color::rgba(0, 0, 0, 140),
         )
         .map_err(|error| format!("player shadow draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 10.0, sy - 48.0, 20.0, 38.0),
             Color::rgb(255, 238, 176),
         )
         .map_err(|error| format!("player marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 8.0, sy - 46.0, 16.0, 34.0),
             Color::rgb(48, 82, 168),
         )
         .map_err(|error| format!("player marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 7.0, sy - 60.0, 14.0, 14.0),
             Color::rgb(255, 238, 176),
         )
         .map_err(|error| format!("player marker draw failed: {error}"))?;
     renderer
-        .draw_screen_rect(
+        .draw_ui_rect(
             Rect::new(sx - 5.0, sy - 58.0, 10.0, 10.0),
             Color::rgb(224, 178, 128),
         )
