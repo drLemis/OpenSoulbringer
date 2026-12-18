@@ -25,7 +25,7 @@ pub mod objects;
 pub mod render;
 
 pub use assets::{Area, AreaRect, InvisOverride, SpgRecord, SptRecord};
-pub use cells::{CELL_RECORD_BYTES, FIXED_POINT_ONE, MapCell};
+pub use cells::{CELL_RECORD_BYTES, FIXED_POINT_ONE, HIDDEN_CELL_FLAG, MapCell};
 pub use error::WorldError;
 pub use hed::{MapHeader, select_header};
 pub use height::{

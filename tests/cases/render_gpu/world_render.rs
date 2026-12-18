@@ -72,6 +72,45 @@ fn loads_synthetic_b16_pages_and_draws_color_and_textured_frames() {
 }
 
 #[test]
+fn hidden_cells_are_skipped_in_legacy_preview() {
+    let fixture = Fixture::new();
+    let (hidden_x, hidden_y) = (2usize, 0usize);
+    let index = hidden_y * crate::common::DEMO_WIDTH + hidden_x;
+    let mut map = crate::common::demo_map_bytes();
+    map[index * 56 + 0x34..index * 56 + 0x38]
+        .copy_from_slice(&opensoulbringer::world::HIDDEN_CELL_FLAG.to_le_bytes());
+    fixture.overwrite("levels/demo/demo.map", &map);
+
+    let world = load_demo_world(&fixture);
+    let snapshot = world.snapshot();
+    assert!(
+        world
+            .cell(hidden_x as u32, hidden_y as u32)
+            .expect("hidden cell")
+            .is_hidden()
+    );
+    let pages = WorldTilePages::load_for_world(&world).expect("pages");
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut resources = WorldRenderResources::upload(&mut renderer, &pages).expect("upload");
+    renderer.begin_frame().expect("begin");
+    renderer.clear(Color::rgb(5, 6, 7)).expect("clear");
+    draw_world_snapshot(&mut renderer, &snapshot, Some(&resources)).expect("draw textured");
+    let frame = renderer.end_frame().expect("end");
+    resources.release(&mut renderer);
+
+    let view = WorldView::fit(&snapshot, 640.0, 480.0);
+    // The hidden cell (2, 0) used the solid-blue page 1, so its center keeps
+    // the clear color instead of drawing a tile.
+    let (cx, cy) = view.world_to_frame((hidden_x as f32 + 0.5) * 256.0, 0.5 * 256.0);
+    let hidden_pixel = frame.pixel(cx as u32, cy as u32).expect("hidden pixel");
+    assert_eq!(hidden_pixel[..3], [5, 6, 7]);
+    // Non-hidden cell (1, 0) still draws page 0 (solid red).
+    let (nx, ny) = view.world_to_frame(1.5 * 256.0, 0.5 * 256.0);
+    let visible_pixel = frame.pixel(nx as u32, ny as u32).expect("visible pixel");
+    assert!(visible_pixel[0] > visible_pixel[2]);
+}
+
+#[test]
 fn example_renders_through_session_snapshot() {
     let fixture = Fixture::new();
     let mut session =

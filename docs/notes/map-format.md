@@ -67,11 +67,12 @@ Record layout:
 | `0x2C` | 2 | u16 | `.spt` record index when `has_spt != 0` | Verified (`0047a914`) |
 | `0x2E` | 2 | u16 | Unknown. Usually zero. Rare small values `0..60` exist. Byte `0x2F` is nonzero in one `mine` cell | Open |
 | `0x30` | 4 | i32 | Head object index for this cell. `-1` = no objects. Other values index objects from `<code>.dat` in file order | Verified (`004c2070`, `006865e0`, `0058f810`) |
-| `0x34` | 4 | i32 | Cell flags. Bit `0x08` is toggled by the `invistile` command. Some levels have a constant nonzero base value such as `4` or `6` on almost all cells | Partially verified (`00496ea8`) |
+| `0x34` | 4 | i32 | Cell flags. Bit `0x08` is the `invistile` hidden-tile flag: terrain renderers skip the normal quad and `.spt` geometry for cells with this bit, while height, walkability, and collision still use the cell. Some levels have a constant nonzero base value such as `4` or `6` on all cells | Verified by `00496ea8` and the `eriv` hidden cells `(77..78, 16..17)` |
 
 Notes:
 
 - Some cells in a level may be unused or out of play. For example, `eriv` cell `(0, 0)` has zero UVs, zero height, and all flags zero.
+- Bit `0x08` of cell flags at `0x34` is separate from `invis.dat`. The flag hides terrain/special geometry for the cell; `invis.dat` holds per-cell render/surface overrides and does not set the hidden flag.
 - Bytes `0x23`, `0x27`, `0x2B`, and `0x2F` are zero in all maps except one byte `0x2F` in `mine`.
 - Treat bytes `0x21..0x23` as reserved. Preserve them on write, but do not depend on them on read.
 

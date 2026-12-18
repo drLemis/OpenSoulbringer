@@ -231,6 +231,81 @@ fn terrain_build_counts_diagonal_and_special_quads() {
 }
 
 #[test]
+fn hidden_cell_flag_skips_terrain_and_special_geometry() {
+    let fixture = fixture_with_pages();
+    let world = load_demo(&fixture);
+    let camera = default_camera(&world);
+    let options = TerrainRenderOptions::default();
+    let visible = build_terrain(&world, camera, (640, 480), &options);
+    assert_eq!(visible.stats.cells_skipped_flag, 0);
+
+    // Cell (2, 1) is a shape-7 special cell. Hide it via `cell_flags` bit
+    // 0x08; its normal quad and every `.spt` polygon must disappear.
+    let (hidden_x, hidden_y) = (2usize, 1usize);
+    let index = hidden_y * crate::common::DEMO_WIDTH + hidden_x;
+    let mut map = crate::common::demo_map_bytes();
+    map[index * 56 + 0x34..index * 56 + 0x38]
+        .copy_from_slice(&opensoulbringer::world::HIDDEN_CELL_FLAG.to_le_bytes());
+    fixture.overwrite("levels/demo/demo.map", &map);
+
+    let hidden_world = load_demo(&fixture);
+    let cell = hidden_world
+        .cell(hidden_x as u32, hidden_y as u32)
+        .expect("hidden cell");
+    assert!(cell.is_hidden());
+    // Hidden cells still supply height and walkability data.
+    assert_eq!(cell.height, 1200);
+    assert!(hidden_world.walkable(hidden_x as u32, hidden_y as u32));
+    assert!(
+        hidden_world
+            .height_at(
+                hidden_x as i32 * 256 + 128,
+                hidden_y as i32 * 256 + 128
+            )
+            .is_some()
+    );
+
+    let hidden = build_terrain(&hidden_world, camera, (640, 480), &options);
+    let hidden_stats = &hidden.stats;
+    assert_eq!(
+        hidden_stats.cells_considered,
+        visible.stats.cells_considered
+    );
+    assert_eq!(hidden_stats.cells_skipped_flag, 1);
+    assert_eq!(hidden_stats.normal_cells, visible.stats.normal_cells - 1);
+    assert_eq!(
+        hidden_stats.special_top_quads,
+        visible.stats.special_top_quads - 2
+    );
+    assert_eq!(hidden_stats.special_walls, visible.stats.special_walls - 5);
+    assert!(hidden_stats.triangles_emitted < visible.stats.triangles_emitted);
+    assert!(terrain_triangles(&hidden) < terrain_triangles(&visible));
+}
+
+#[test]
+fn non_hidden_cell_flags_still_emit_geometry() {
+    let fixture = fixture_with_pages();
+    let world = load_demo(&fixture);
+    let camera = default_camera(&world);
+    let options = TerrainRenderOptions::default();
+    let baseline = build_terrain(&world, camera, (640, 480), &options);
+
+    // Cell flags other than bit 0x08 (here the base value 4) do not hide a
+    // cell.
+    let (x, y) = (2usize, 1usize);
+    let index = y * crate::common::DEMO_WIDTH + x;
+    let mut map = crate::common::demo_map_bytes();
+    map[index * 56 + 0x34..index * 56 + 0x38].copy_from_slice(&4i32.to_le_bytes());
+    fixture.overwrite("levels/demo/demo.map", &map);
+
+    let patched = load_demo(&fixture);
+    let cell = patched.cell(x as u32, y as u32).expect("cell");
+    assert!(!cell.is_hidden());
+    let mesh = build_terrain(&patched, camera, (640, 480), &options);
+    assert_eq!(mesh, baseline);
+}
+
+#[test]
 fn disabling_shade_sets_white_vertices() {
     let fixture = fixture_with_pages();
     let world = load_demo(&fixture);

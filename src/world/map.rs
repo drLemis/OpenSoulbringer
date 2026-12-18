@@ -10,7 +10,7 @@ use super::assets::{
     Area, InvisOverride, SpgRecord, SptRecord, parse_areas, parse_hcoll, parse_invis, parse_rom,
     parse_spg, parse_spt,
 };
-use super::cells::{MapCell, parse_map_cells};
+use super::cells::{HIDDEN_CELL_FLAG, MapCell, parse_map_cells};
 use super::error::WorldError;
 use super::hed::{MapHeader, find_file_ci, resolve_level_dir, select_header};
 use super::height::{sample_height, uv_to_float};
@@ -136,6 +136,12 @@ pub struct WorldSnapshot {
 }
 
 impl SnapshotCell {
+    /// True when `cell_flags` bit `0x08` hides this cell from terrain
+    /// rendering. Height and collision fields remain populated.
+    pub fn is_hidden(&self) -> bool {
+        self.cell_flags & HIDDEN_CELL_FLAG != 0
+    }
+
     /// Normalized texture-page U/V coordinates for corners `0..4`.
     pub fn corner_uv(&self) -> [[f32; 2]; 4] {
         // One fixed-point unit (0x400000) is one quarter of the 256-pixel
