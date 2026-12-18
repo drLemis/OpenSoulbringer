@@ -6,9 +6,10 @@ mod common;
 
 use common::Fixture;
 use opensoulbringer::ai::WorldPoint;
+use opensoulbringer::app::common::cursor_to_canvas;
 use opensoulbringer::app::input::{BindingMap, InputAction, TargetArrowPolicy};
 use opensoulbringer::app::terrain::{
-    TARGET_SCREEN_Y_OFFSET, follow_camera, project_world_position,
+    TARGET_SCREEN_RADIUS, TARGET_SCREEN_Y_OFFSET, follow_camera, project_world_position,
     target_character_at_screen_position,
 };
 use opensoulbringer::combat::{
@@ -19,6 +20,7 @@ use opensoulbringer::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, ObjectSpawn, WorldPosition,
 };
 use opensoulbringer::render3d::default_camera;
+use opensoulbringer::renderer::PresentOptions;
 use opensoulbringer::session::{
     GameSession, PLAYER_ATTACK_RANGE, PlayerAttackOutcome, SessionConfig, TargetSelectionOutcome,
 };
@@ -621,4 +623,45 @@ fn pointer_hover_and_click_target_helper_finds_living_npcs_only() {
         ),
         None
     );
+}
+
+#[test]
+fn pointer_hover_scales_with_render_size_and_present_mapping() {
+    let fixture = Fixture::new();
+    let mut session = demo_session(&fixture, 62);
+    let target = spawn_character(&mut session, "TARGET", 220, 282, 100, 100);
+    let world = session.map().expect("world");
+    let z = world
+        .height_at(220, 282)
+        .map(|height| height as f32)
+        .unwrap_or(0.0);
+    let camera = follow_camera(default_camera(world), [182.0, 282.0, z]);
+
+    for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
+        let anchor = project_world_position(camera, (width, height), [220.0, 282.0, z])
+            .expect("project target");
+        // The target indicator body center is offset in 640x480 canvas units.
+        let body_center = (
+            anchor[0],
+            anchor[1] - TARGET_SCREEN_Y_OFFSET * height as f32 / 480.0,
+        );
+        let pointer = cursor_to_canvas(
+            (f64::from(body_center.0), f64::from(body_center.1)),
+            (width, height),
+            (width, height),
+            PresentOptions::default(),
+        );
+        assert_eq!(
+            target_character_at_screen_position(
+                &session,
+                Some(world),
+                camera,
+                (width, height),
+                pointer,
+                TARGET_SCREEN_RADIUS,
+            ),
+            Some(target),
+            "pointer hover must map through render size at {width}x{height}"
+        );
+    }
 }

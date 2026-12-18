@@ -646,6 +646,21 @@ pub(crate) fn ui_to_output_point(x: f32, y: f32, width: u32, height: u32) -> (f3
     )
 }
 
+/// Convert output-frame pixel coordinates to 640x480 virtual canvas units.
+///
+/// This is the inverse of the [`Renderer::draw_ui_quad`] destination mapping:
+/// canvas origin and axes match the output frame, and `x = W` maps to 640,
+/// `y = H` maps to 480. Returns `(0, 0)` for a zero output dimension.
+pub fn output_to_ui_point(x: f32, y: f32, width: u32, height: u32) -> (f32, f32) {
+    if width == 0 || height == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        x * UI_CANVAS_WIDTH as f32 / width as f32,
+        y * UI_CANVAS_HEIGHT as f32 / height as f32,
+    )
+}
+
 /// Convert a clip rectangle in output pixels to a clamped integer scissor.
 /// Returns `None` when the rectangle does not cover any pixel.
 pub(crate) fn scissor_rect(clip: Rect, width: u32, height: u32) -> Option<ScissorRect> {
@@ -753,6 +768,16 @@ mod tests {
         assert_eq!(ui_to_output_point(640.0, 480.0, 320, 240), (320.0, 240.0));
         assert_eq!(ui_to_output_point(640.0, 480.0, 320, 180), (320.0, 180.0));
         assert_eq!(ui_to_output_point(320.0, 240.0, 320, 180), (160.0, 90.0));
+        assert_eq!(output_to_ui_point(0.0, 0.0, 320, 240), (0.0, 0.0));
+        assert_eq!(output_to_ui_point(320.0, 240.0, 320, 240), (640.0, 480.0));
+        assert_eq!(output_to_ui_point(320.0, 180.0, 320, 180), (640.0, 480.0));
+        assert_eq!(output_to_ui_point(160.0, 90.0, 320, 180), (320.0, 240.0));
+        assert_eq!(output_to_ui_point(10.0, 10.0, 0, 480), (0.0, 0.0));
+        let size = (1024, 600);
+        let output = ui_to_output_point(123.5, 345.25, size.0, size.1);
+        let back = output_to_ui_point(output.0, output.1, size.0, size.1);
+        assert!((back.0 - 123.5).abs() < 1e-4);
+        assert!((back.1 - 345.25).abs() < 1e-4);
     }
 
     #[test]

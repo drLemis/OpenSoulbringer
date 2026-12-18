@@ -6,13 +6,17 @@ use std::path::Path;
 
 use common::Fixture;
 use opensoulbringer::app::presentation::{
-    cart_visual_states, door_visual_states, effective_object_placements, rain_streaks,
-    snow_options_for_session, weather_visual_state,
+    cart_visual_states, door_visual_states, draw_world_presentation_markers,
+    effective_object_placements, rain_streaks, snow_options_for_session, weather_visual_state,
 };
-use opensoulbringer::app::terrain::{CameraPreference, TerrainView};
+use opensoulbringer::app::terrain::{
+    CameraPreference, TerrainView, follow_camera_for_session, project_world_position,
+};
 use opensoulbringer::entity::{DoorComponent, DoorSpawn, DoorState, WorldPosition};
-use opensoulbringer::render3d::quantize_rgb565_buffer;
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use opensoulbringer::render3d::{default_camera, quantize_rgb565_buffer};
+use opensoulbringer::renderer::{
+    Color, Rect, RenderConfig, Renderer, RgbaFrame, output_to_ui_point,
+};
 use opensoulbringer::session::{GameSession, SessionConfig};
 
 const CRATE_OB: &str = "\
@@ -443,6 +447,76 @@ fn ambient_dove_and_light_radius_state_change_scene_frames() {
     assert_ne!(baseline, light_frame, "light radius must draw a marker");
 
     view.release(&mut renderer);
+}
+
+#[test]
+fn world_presentation_markers_scale_around_projected_anchor() {
+    let fixture = terrain_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    session
+        .execute_action("AddBigFire", &["300", "300"])
+        .expect("AddBigFire");
+    let world = session.map().expect("world");
+    let camera = follow_camera_for_session(default_camera(world), world, &session);
+    let z = world
+        .height_at(300, 300)
+        .map(|height| height as f32)
+        .unwrap_or(0.0);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+
+    for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
+        renderer.resize(width, height).expect("resize renderer");
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::BLACK).expect("clear frame");
+        draw_world_presentation_markers(
+            &mut renderer,
+            &session,
+            world,
+            camera,
+            (width, height),
+            0,
+            &[],
+            &[],
+        )
+        .expect("draw presentation markers");
+        let frame = renderer.end_frame().expect("end frame");
+
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
+        for y in 0..frame.height() {
+            for x in 0..frame.width() {
+                let pixel = frame.pixel(x, y).expect("pixel");
+                if pixel[0] <= 8 && pixel[1] <= 8 && pixel[2] <= 8 {
+                    continue;
+                }
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+        }
+        let (x0, y0, x1, y1) = bounds.expect("fire marker pixels");
+        let actual = Rect::new(
+            x0 as f32,
+            y0 as f32,
+            (x1 + 1 - x0) as f32,
+            (y1 + 1 - y0) as f32,
+        );
+
+        // The big-fire flame is a 10x20 canvas rect from the projected anchor:
+        // sway -1, width 8 * 1.25, left offset -4 * 1.25, full height 16 * 1.25.
+        let anchor = project_world_position(camera, (width, height), [300.0, 300.0, z])
+            .expect("project fire anchor");
+        let (cx, cy) = output_to_ui_point(anchor[0], anchor[1], width, height);
+        let expected = renderer.ui_to_output_rect(Rect::new(cx - 6.0, cy - 20.0, 10.0, 20.0));
+        let tolerance = 2.5;
+        assert!(
+            (actual.x - expected.x).abs() <= tolerance
+                && (actual.y - expected.y).abs() <= tolerance
+                && (actual.right() - expected.right()).abs() <= tolerance
+                && (actual.bottom() - expected.bottom()).abs() <= tolerance,
+            "fire marker at {width}x{height}: expected {expected:?}, got {actual:?}"
+        );
+    }
 }
 
 #[test]

@@ -27,9 +27,10 @@ pub struct CharacterPose {
     pub rotation: f32,
     /// View elevation in radians (see `.ty7` `elevation=`).
     pub elevation: f32,
-    /// Screen position of the character's feet (center bottom) in pixels.
+    /// Screen position of the character's feet (center bottom) in 640x480
+    /// virtual canvas units.
     pub anchor: [f32; 2],
-    /// Character height in screen pixels.
+    /// Character height in 640x480 virtual canvas units.
     pub height_px: f32,
 }
 

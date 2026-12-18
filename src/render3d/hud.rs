@@ -13,8 +13,9 @@
 //!
 //! The reference frame state is health `1.0`, mana `1.0`, no enemy bar, no
 //! message box, cyan `CUT LOW`, and yellow slot dots. HUD art is drawn as
-//! full-screen textured quads in pixels; the final RGB565 quantization is done
-//! by the scene composer.
+//! full-screen textured quads in 640x480 canvas units through the renderer UI
+//! path so it scales with the output frame; the final RGB565 quantization is
+//! done by the scene composer.
 //!
 //! Dynamic gameplay feedback (P8.1.4) is carried by [`HudState`]: active script
 //! messages, an enemy health bar, a compass needle angle, and the equipped
@@ -52,7 +53,7 @@ pub const HUD_B16_PAGES: [(u32, &str); 5] = [
 pub struct HudTileSpec {
     pub material: u32,
     pub uv_pixels: [f32; 4],
-    /// Destination rectangle in 640x480 output pixels.
+    /// Destination rectangle in 640x480 canvas units.
     pub dest: Rect,
 }
 
@@ -232,7 +233,7 @@ pub struct HudState {
     pub weapon: Option<HudWeapon>,
     /// Active script HUD messages in script order (oldest first).
     pub messages: Vec<HudMessageState>,
-    /// Cursor top-left position in output pixels; `None` hides the cursor.
+    /// Cursor top-left position in 640x480 canvas units; `None` hides the cursor.
     pub cursor: Option<[f32; 2]>,
     /// Draw the `0x59` compass overlay sprite.
     pub compass: bool,
@@ -414,7 +415,7 @@ fn draw_textured_pixel_quad(
     let quad = Quad::textured(texture, dest)
         .with_uv(uv)
         .with_filter(FilterMode::Nearest);
-    renderer.draw_screen_quad_with_state(&quad, state)?;
+    renderer.draw_ui_quad_with_state(&quad, state)?;
     Ok(())
 }
 
@@ -464,7 +465,7 @@ fn draw_label(
     Ok(())
 }
 
-fn draw_screen_box(
+fn draw_ui_box(
     renderer: &mut Renderer,
     rect: Rect,
     fill: Color,
@@ -473,9 +474,9 @@ fn draw_screen_box(
     if rect.is_empty() {
         return Ok(());
     }
-    renderer.draw_screen_rect(rect, border)?;
+    renderer.draw_ui_rect(rect, border)?;
     if rect.width > 2.0 && rect.height > 2.0 {
-        renderer.draw_screen_rect(
+        renderer.draw_ui_rect(
             Rect::new(
                 rect.x + 1.0,
                 rect.y + 1.0,
@@ -502,42 +503,42 @@ fn draw_weapon_box(
     let hilt = Color::rgb(58, 52, 44);
     match kind {
         HudWeaponKind::Sword => {
-            renderer.draw_screen_rect(Rect::new(578.0, 29.0, 3.0, 3.0), hilt)?;
-            renderer.draw_screen_rect(Rect::new(576.0, 26.0, 2.0, 9.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(578.0, 29.0, 3.0, 3.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(576.0, 26.0, 2.0, 9.0), hilt)?;
             let steps = 10 - i32::from(variant);
             for step in 0..steps {
                 let x = 580.0 + step as f32 * 2.0;
                 let y = 29.0 - step as f32 * 0.62;
-                renderer.draw_screen_rect(Rect::new(x, y, 2.2, 1.6), blade)?;
+                renderer.draw_ui_rect(Rect::new(x, y, 2.2, 1.6), blade)?;
             }
         }
         HudWeaponKind::Dagger => {
-            renderer.draw_screen_rect(Rect::new(578.0, 30.0, 3.0, 3.0), hilt)?;
-            renderer.draw_screen_rect(Rect::new(576.0, 27.0, 2.0, 8.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(578.0, 30.0, 3.0, 3.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(576.0, 27.0, 2.0, 8.0), hilt)?;
             for step in 0..6 {
                 let x = 580.0 + step as f32 * 1.8;
                 let y = 30.0 - step as f32 * 0.7;
-                renderer.draw_screen_rect(Rect::new(x, y, 1.8, 1.6), blade)?;
+                renderer.draw_ui_rect(Rect::new(x, y, 1.8, 1.6), blade)?;
             }
         }
         HudWeaponKind::Axe => {
-            renderer.draw_screen_rect(Rect::new(582.0, 13.0, 2.0, 25.0), hilt)?;
-            renderer.draw_screen_rect(Rect::new(584.0, 13.0, 8.0, 8.0), blade)?;
-            renderer.draw_screen_rect(Rect::new(590.0, 16.0, 4.0, 6.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(582.0, 13.0, 2.0, 25.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(584.0, 13.0, 8.0, 8.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(590.0, 16.0, 4.0, 6.0), blade)?;
         }
         HudWeaponKind::Blunt => {
-            renderer.draw_screen_rect(Rect::new(581.0, 15.0, 2.0, 23.0), hilt)?;
-            renderer.draw_screen_rect(Rect::new(576.0, 11.0, 12.0, 8.0), blade)?;
-            renderer.draw_screen_rect(Rect::new(578.0, 9.0, 8.0, 2.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(581.0, 15.0, 2.0, 23.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(576.0, 11.0, 12.0, 8.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(578.0, 9.0, 8.0, 2.0), blade)?;
         }
         HudWeaponKind::Spear => {
             for step in 0..14 {
                 let x = 572.0 + step as f32 * 2.2;
                 let y = 37.0 - step as f32 * 1.6;
-                renderer.draw_screen_rect(Rect::new(x, y, 2.0, 1.4), hilt)?;
+                renderer.draw_ui_rect(Rect::new(x, y, 2.0, 1.4), hilt)?;
             }
-            renderer.draw_screen_rect(Rect::new(600.0, 10.0, 4.0, 3.0), blade)?;
-            renderer.draw_screen_rect(Rect::new(602.0, 8.0, 3.0, 3.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(600.0, 10.0, 4.0, 3.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(602.0, 8.0, 3.0, 3.0), blade)?;
         }
         HudWeaponKind::Bow | HudWeaponKind::Crossbow => {
             // Curved limbs approximated by short segments plus a string line.
@@ -549,21 +550,21 @@ fn draw_weapon_box(
                 (2.0, 32.0),
                 (0.0, 36.0),
             ] {
-                renderer.draw_screen_rect(Rect::new(596.0 - dx, y, 2.0, 3.0), hilt)?;
+                renderer.draw_ui_rect(Rect::new(596.0 - dx, y, 2.0, 3.0), hilt)?;
             }
             for y in 13..37 {
-                renderer.draw_screen_rect(Rect::new(593.0, y as f32, 1.0, 1.0), blade)?;
+                renderer.draw_ui_rect(Rect::new(593.0, y as f32, 1.0, 1.0), blade)?;
             }
             if kind == HudWeaponKind::Crossbow {
-                renderer.draw_screen_rect(Rect::new(582.0, 23.0, 14.0, 2.0), hilt)?;
-                renderer.draw_screen_rect(Rect::new(590.0, 21.0, 2.0, 7.0), blade)?;
+                renderer.draw_ui_rect(Rect::new(582.0, 23.0, 14.0, 2.0), hilt)?;
+                renderer.draw_ui_rect(Rect::new(590.0, 21.0, 2.0, 7.0), blade)?;
             }
         }
         HudWeaponKind::Other => {
             // Generic held item marker.
-            renderer.draw_screen_rect(Rect::new(584.0, 15.0, 12.0, 16.0), hilt)?;
-            renderer.draw_screen_rect(Rect::new(586.0, 13.0, 8.0, 20.0), blade)?;
-            renderer.draw_screen_rect(Rect::new(589.0, 19.0, 2.0, 8.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(584.0, 15.0, 12.0, 16.0), hilt)?;
+            renderer.draw_ui_rect(Rect::new(586.0, 13.0, 8.0, 20.0), blade)?;
+            renderer.draw_ui_rect(Rect::new(589.0, 19.0, 2.0, 8.0), hilt)?;
         }
     }
     Ok(())
@@ -602,7 +603,7 @@ fn draw_compass(
         } else {
             Color::rgb(70, 48, 22)
         };
-        renderer.draw_screen_rect(Rect::new(x - 1.0, y - 1.0, 2.0, 2.0), color)?;
+        renderer.draw_ui_rect(Rect::new(x - 1.0, y - 1.0, 2.0, 2.0), color)?;
     }
     Ok(())
 }
@@ -631,7 +632,7 @@ fn draw_hud_message_box(
     let box_height = (metrics.height + 8.0).max(font.line_height as f32 + 8.0);
     let top = (bottom_y - box_height).max(4.0);
     let rect = Rect::new((640.0 - box_width) * 0.5, top, box_width, box_height);
-    draw_screen_box(
+    draw_ui_box(
         renderer,
         rect,
         Color::rgba(0, 0, 0, 235),
@@ -651,7 +652,8 @@ fn draw_hud_message_box(
     Ok(top)
 }
 
-/// Draw the HUD in 640x480 pixel coordinates.
+/// Draw the HUD in 640x480 virtual canvas coordinates (scaled to the output
+/// frame by the renderer).
 pub fn draw_hud(
     renderer: &mut Renderer,
     assets: &HudAssets,
@@ -717,7 +719,7 @@ pub fn draw_hud(
     // Empty-slot dots.
     if state.slot_dots {
         for [x, y] in SLOT_DOT_POSITIONS {
-            renderer.draw_screen_rect(Rect::new(x, y, 3.0, 2.0), SLOT_DOT_COLOR)?;
+            renderer.draw_ui_rect(Rect::new(x, y, 3.0, 2.0), SLOT_DOT_COLOR)?;
         }
     }
 

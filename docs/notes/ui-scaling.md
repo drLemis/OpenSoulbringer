@@ -1,0 +1,46 @@
+# UI, Sprite, and Screen-Overlay Scaling (P8.7.1)
+
+The original game authors HUD art, character sprite quads, cursor placement, target
+markers, and most screen-space markers on a fixed 640x480 canvas. The renderer's UI
+draw path maps canvas rectangles to the output frame with:
+
+```text
+output_x = canvas_x * output_width  / 640
+output_y = canvas_y * output_height / 480
+```
+
+`Renderer::draw_ui_quad`, `draw_ui_quad_with_state`, `draw_ui`, and `draw_ui_rect`
+apply that mapping for both destination rectangles and UVs; clipping uses the
+separate output-pixel clip stack or the canvas helpers `set_ui_clip_rect` /
+`push_ui_clip_rect`. `output_to_ui_point` is the inverse mapping for converting a
+projected output anchor back into canvas units.
+
+## Draw paths
+
+- **HUD** (`src/render3d/hud.rs`): tiles, gauge fills, labels, slot dots, weapon
+  silhouettes, compass, message boxes, and the software cursor use the UI draw path.
+- **Sprites** (`SpriteCache::draw_quad` in `src/render3d/sprites.rs`): `SpriteQuad.dest`
+  is in 640x480 canvas units and draws through `draw_ui_quad_with_state`.
+- **Follow characters** (`src/app/terrain.rs`): the projected output anchor is
+  converted with `output_to_ui_point` before `.ty7` quad composition so sprites and
+  fallback markers stay attached to the world-projected point while scaling.
+- **Target indicators** (`src/app/terrain.rs`) and **presentation markers**
+  (`src/app/presentation.rs`): door, cart, fire, FX, ambient fly/prop, dove, and
+  light-radius rectangles are authored in canvas units around the converted anchor.
+- **Raw output-pixel draws** remain only for full-output effects that already use
+  `size`: snow, rain, and the liquid placeholder band.
+
+## Cursor hit-testing
+
+`cursor_to_canvas` maps a window pointer through the present rect to 640x480 canvas
+units. `target_character_at_screen_position` projects characters at the renderer
+output size and converts the projected anchor to canvas units before comparing it
+with the pointer, so hover/click tests match the scaled target indicators at any
+output size or present rect.
+
+## Tests
+
+`tests/ui_scaling.rs` renders the synthetic HUD, cursor, message box, and a sprite
+quad at 640x480, 1024x768, and 1024x600 and checks proportional bounds.
+`tests/world_presentation.rs` checks a fire marker around its projected anchor at
+the same sizes, and `tests/combat_targeting.rs` checks scaled pointer hit-testing.
