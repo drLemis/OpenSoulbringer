@@ -75,8 +75,7 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome};\npub use crate::entity::{DoorState, DoorId};\npub use crate::entity::{DoorState, DoorId};
-
+pub use traversal::{CartView, DoorOutcome, TraversalOutcome};
 use audio_state::SessionAudio;
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;

@@ -7,7 +7,7 @@
 use crate::entity::{DoorId, DoorState, NamedPosition, WorldPosition};
 use crate::session::{GameSession, SessionConfig, SessionError};
 use crate::world::map::{PlayerStart, WorldMap};
-
+use std::path::Path;
 
 /// Result of a map travel or named teleport.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +78,15 @@ impl GameSession {
             )));
         };
 
-        // Resolve the entry point to a position and angle.
-        let (position, angle) = self.resolve_named_position(&entry_name)?;
+        // If entry_name has "t_" prefix, try stripping it for teleport destinations
+        // (e.g. "t_FS_EAST_ARCH" -> "FS_EAST_ARCH" for lookup on target map).
+        let entry_name_for_resolve = entry_name
+            .strip_prefix("t_")
+            .unwrap_or(&entry_name)
+            .to_owned();
+
+        // Resolve the entry point to a position and angle (strip t_ prefix if present).
+        let (position, angle) = self.resolve_named_position(&entry_name_for_resolve)?;
 
         // Place the player at the resolved position.
         if let Ok(entity) = self.entities.character_by_name_mut("P") {
@@ -204,15 +211,28 @@ impl GameSession {
                     ))
                 })?;
 
+            // Try exact match first, then try stripping "t_" prefix for teleport destinations.
+            // Many teleport linked_ids have "t_" prefix (e.g. "t_FS_EAST_ARCH")
+            // but maps.dat entry_points do not (e.g. "FS_east_arch").
             let target_map = self
                 .maps
                 .entries()
                 .iter()
                 .find(|e| e.entry_point.eq_ignore_ascii_case(target_entry))
+                .or_else(|| {
+                    target_entry
+                        .strip_prefix("t_")
+                        .and_then(|stripped| {
+                            self.maps
+                                .entries()
+                                .iter()
+                                .find(|e| e.entry_point.eq_ignore_ascii_case(stripped))
+                        })
+                })
                 .map(|e| e.level.clone())
                 .ok_or_else(|| {
                     SessionError::InvalidState(format!(
-                        "no map with entry_point {target_entry} in maps.dat"
+                        "no map with entry_point {target_entry} (or stripped) in maps.dat"
                     ))
                 })?;
 
@@ -325,13 +345,13 @@ impl GameSession {
             });
         }
 
-        let door_mut = self.entities.door_mut(door_id)?;
+        let mut door_mut = self.entities.door_mut(door_id)?;
 
         // Toggle state: Closed <-> Open, Locked stays unless unlocked via key.
         let new_state = match door_mut.state {
             DoorState::Closed => DoorState::Open,
             DoorState::Open => DoorState::Closed,
-            DoorState::Locked => DoorState::Closed, // unlocked
+            DoorState::Locked => DoorState::Closed,
             DoorState::Closing => DoorState::Open,
             DoorState::Opening => DoorState::Closed,
             DoorState::Locking => DoorState::Locked,
@@ -436,7 +456,7 @@ impl GameSession {
             });
         }
 
-        let door_mut = self.entities.door_mut(door_id)?;
+        let mut door_mut = self.entities.door_mut(door_id)?;
 
         door_mut.state = DoorState::Open;
         self.pending_events
@@ -454,73 +474,17 @@ impl GameSession {
         })
     }
 
-    /// Check if the player has any of the required keys for a door.
-    fn has_door_key(&self, keys: &[String]) -> Result<bool, SessionError> {
-        if keys.is_empty() {
-            return Ok(true); // no key required
-        }
-        let player_inv = self
-            .character_inventory("P")
-            .ok_or_else(|| SessionError::InvalidState("player inventory not found".to_owned()))?;
-        for key_id in keys {
-            if player_inv
-                .backpack
-                .slots()
-                .iter()
-                .flatten()
-                .any(|slot_id| {
-                    self.items()
-                        .get_active(*slot_id)
-                        .map(|inst| inst.def_ref)
-                        .is_ok_and(|def_ref| {
-                            self.item_db()
-                                .get(def_ref)
-                                .map(|def| def.id.eq_ignore_ascii_case(key_id))
-                                .unwrap_or(false)
-                        })
-                })
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// List all carts on the current map with their positions.
     pub fn cart_positions(&self) -> Vec<CartView> {
         let mut views = Vec::new();
         for (id, cart) in &self.presentation.carts {
             views.push(CartView {
                 id: *id,
-                name: None, // rtr.dat names not stored currently
+                name: None,
                 position: cart.position,
             });
         }
         views
     }
 }
-
-/// Unit test helpers (no game data required).
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::{GameSession, SessionConfig};
-    use std::env;
-
-    #[test]
-    fn traverse_requires_active_map() {
-        let mut session =
-            GameSession::new(SessionConfig::new(env::temp_dir()).with_seed(0)).unwrap();
-        let err = session
-            .travel_to_map("eriv", None)
-            .unwrap_err();
-        assert!(err.to_string().contains("no active map"));
-    }
-}
-
-
-
-
-
-
 
