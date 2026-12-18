@@ -855,6 +855,7 @@ impl GameSession {
                 }
                 self.player_model = Some(args[0].clone());
                 self.presentation.player_model = Some(args[0].clone());
+                self.animations.set_player_model(Some(args[0].as_str()));
                 return Ok(ActionOutcome::Continue);
             }
             "addmacroentry" | "addmacroentryloop" => {
@@ -1268,6 +1269,8 @@ impl GameSession {
             .captures
             .insert(character.to_ascii_lowercase(), animation.to_owned());
         self.presentation.last_capture = Some(record);
+        self.animations
+            .start_capture(character, animation, duration_ticks);
         for notification in notifications {
             let due_ms = self
                 .clock_ms()
@@ -1825,6 +1828,8 @@ impl GameSession {
                         mode: args[3].clone(),
                     },
                 );
+                self.animations
+                    .set_mcap(&args[0], &args[1], value, &args[3]);
                 continue_outcome(ActionOutcome::Continue)
             }
             "setgoodbad" => {
