@@ -1393,9 +1393,7 @@ impl TerrainView {
                             .insert(key, (marker.state, marker.closed_ratio));
                     }
                     Some((state, ratio)) => {
-                        if state != marker.state
-                            || (ratio - marker.closed_ratio).abs() > 1e-6
-                        {
+                        if state != marker.state || (ratio - marker.closed_ratio).abs() > 1e-6 {
                             door_markers.push(marker);
                         }
                     }
@@ -1414,10 +1412,11 @@ impl TerrainView {
         }
 
         // Character sprite billboards. Static/replay mode keeps the original
-        // single fixed placeholder composition byte-identical; follow mode
-        // projects each living character's `.ty7` profile from its world
-        // position with the animation snapshot pose. Missing/failed profiles
-        // use the documented fallback marker and warning.
+        // single fixed placeholder composition byte-identical; follow/script
+        // mode projects each character's `.ty7` profile from its world
+        // position with the session animation snapshot skeleton pose. Dead
+        // profiled characters draw their final death pose; missing/failed
+        // profiles use the documented fallback marker and warning.
         if matches!(
             self.camera_source,
             CameraSource::Follow | CameraSource::Script
@@ -1636,24 +1635,17 @@ impl TerrainView {
             folder: String,
             anchor: [f32; 2],
             drawn: usize,
+            dead: bool,
         }
         let world = session.map();
         let mut fallback_markers: Vec<(String, [f32; 2])> = Vec::new();
         let mut pending_characters: Vec<PendingCharacter> = Vec::new();
         let mut draw_items: Vec<(usize, PathBuf, SpriteQuad)> = Vec::new();
 
-        for character in session
-            .entities()
-            .characters()
-            .filter(|character| character.is_alive())
-            .cloned()
-        {
-            if session
-                .character_animation(&character.script_id)
-                .is_some_and(|animation| animation.dead)
-            {
-                continue;
-            }
+        for character in session.entities().characters().cloned() {
+            let animation = session.character_animation(&character.script_id);
+            let dead =
+                !character.is_alive() || animation.as_ref().is_some_and(|animation| animation.dead);
             let position = match world {
                 Some(world) => character_world_position(world, character.position),
                 None => [
@@ -1680,7 +1672,7 @@ impl TerrainView {
                 .as_ref()
                 .and_then(|index| resolve_profile_for_character(index, session, &character));
             let Some(location) = location else {
-                if projected_anchor_visible(self.size, anchor_output) {
+                if !dead && projected_anchor_visible(self.size, anchor_output) {
                     let message = format!(
                         "render3d character profile missing for '{}' (profile='{}'); using fallback marker",
                         character.script_id, character.profile
@@ -1691,24 +1683,39 @@ impl TerrainView {
                 continue;
             };
             if !self.ensure_follow_profile(&location) || !self.ensure_follow_pages(&location) {
-                if projected_anchor_visible(self.size, anchor_output) {
+                if !dead && projected_anchor_visible(self.size, anchor_output) {
                     fallback_markers.push((character.script_id.clone(), anchor));
                 }
                 continue;
             }
 
-            let animation = session.character_animation(&character.script_id);
             let pose = match animation.as_ref() {
-                Some(snapshot) => CharacterAnimationPose::from_snapshot(
-                    snapshot,
-                    character.facing,
-                    FOLLOW_CHARACTER_ELEVATION,
-                ),
-                None => CharacterAnimationPose::idle(character.facing, FOLLOW_CHARACTER_ELEVATION),
+                Some(snapshot) => {
+                    let mut pose = CharacterAnimationPose::from_snapshot(
+                        snapshot,
+                        character.facing,
+                        FOLLOW_CHARACTER_ELEVATION,
+                    );
+                    if dead && pose.clip_kind != crate::animation::AnimationClipKind::Death {
+                        pose.clip_kind = crate::animation::AnimationClipKind::Death;
+                        pose.frame_index = pose.frame_count.saturating_sub(1);
+                    }
+                    pose
+                }
+                None => {
+                    let mut pose =
+                        CharacterAnimationPose::idle(character.facing, FOLLOW_CHARACTER_ELEVATION);
+                    if dead {
+                        pose.clip_kind = crate::animation::AnimationClipKind::Death;
+                        pose.frame_index = 0;
+                        pose.frame_count = 1;
+                    }
+                    pose
+                }
             };
             let quads = {
                 let Some(Ok(profile)) = self.follow_profile_cache.get(&location.dir) else {
-                    if projected_anchor_visible(self.size, anchor_output) {
+                    if !dead && projected_anchor_visible(self.size, anchor_output) {
                         fallback_markers.push((character.script_id.clone(), anchor));
                     }
                     continue;
@@ -1731,6 +1738,7 @@ impl TerrainView {
                 folder: location.folder.clone(),
                 anchor,
                 drawn: 0,
+                dead,
             });
             for quad in visible_quads {
                 draw_items.push((character_index, location.pages_dir.clone(), quad));
@@ -1762,7 +1770,7 @@ impl TerrainView {
             }
         }
         for character in pending_characters {
-            if character.drawn == 0 {
+            if character.drawn == 0 && !character.dead {
                 let message = format!(
                     "render3d character profile '{}' produced no drawable sprite for '{}'; using fallback marker",
                     character.folder, character.script_id

@@ -1007,6 +1007,200 @@ fn test_sprite_quad(
     }
 }
 
+fn full_humanoid_test_profile() -> CharacterProfile {
+    let part = Ty7Part::parse_text(std::path::Path::new("PART.ty7"), TY7_BODY).expect("ty7");
+    let mut parts = BTreeMap::new();
+    for name in [
+        "body", "head", "uleg", "lleg", "foot", "uarm", "larm", "ruleg", "rlleg", "rfoot", "ruarm",
+        "rlarm",
+    ] {
+        parts.insert(name.to_owned(), part.clone());
+    }
+    CharacterProfile {
+        dir: std::path::PathBuf::from("profile"),
+        parts,
+        proportions: Vec::new(),
+        scaling: Vec::new(),
+    }
+}
+
+#[test]
+fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
+    use opensoulbringer::animation::AnimationClipKind;
+
+    let profile = full_humanoid_test_profile();
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let rest = CharacterSkeleton::rest();
+    let base = CharacterAnimationPose::idle(0.0, 1.9635);
+    let cases = [
+        (AnimationClipKind::Idle, 4u32, None),
+        (AnimationClipKind::Walk, 6, None),
+        (AnimationClipKind::Run, 6, None),
+        (AnimationClipKind::Attack, 4, None),
+        (AnimationClipKind::Hurt, 2, None),
+        (AnimationClipKind::Death, 5, None),
+        (AnimationClipKind::Capture, 4, Some("cM_RING_BELL2")),
+    ];
+    for (kind, frame_count, pose_name) in cases {
+        let mut pose = base.clone();
+        pose.clip_kind = kind;
+        pose.frame_count = frame_count;
+        pose.pose = pose_name.map(str::to_owned);
+        let mut skeletons = Vec::new();
+        let mut quads = Vec::new();
+        for frame_index in 0..frame_count {
+            pose.frame_index = frame_index;
+            let skeleton = CharacterSkeleton::for_animation_pose(&pose);
+            let composed = compose_character_sprites_animated(
+                &profile,
+                &pose,
+                [0.0, 0.0, 0.0],
+                camera,
+                (640, 480),
+            );
+            assert_eq!(composed.len(), 12, "{kind:?} frame {frame_index}");
+            assert_eq!(
+                skeleton,
+                CharacterSkeleton::for_animation_pose(&pose),
+                "{kind:?} frame {frame_index} must be deterministic"
+            );
+            assert_eq!(
+                composed,
+                compose_character_sprites_animated(
+                    &profile,
+                    &pose,
+                    [0.0, 0.0, 0.0],
+                    camera,
+                    (640, 480),
+                ),
+                "{kind:?} frame {frame_index} quads must be deterministic"
+            );
+            skeletons.push(skeleton);
+            quads.push(composed);
+        }
+        for window in skeletons.windows(2) {
+            assert_ne!(
+                window[0], window[1],
+                "{kind:?} adjacent frames must change the skeleton"
+            );
+        }
+        for window in quads.windows(2) {
+            assert_ne!(
+                window[0], window[1],
+                "{kind:?} adjacent frames must change rendered quads"
+            );
+        }
+        let middle = (frame_count / 2) as usize;
+        assert_ne!(skeletons[0], skeletons[middle], "{kind:?} first vs middle");
+        assert_ne!(quads[0], quads[middle], "{kind:?} quad first vs middle");
+    }
+
+    // Hurt holds a visible recoil on both frames, not rest-to-rest.
+    let mut hurt = base.clone();
+    hurt.clip_kind = AnimationClipKind::Hurt;
+    hurt.frame_count = 2;
+    for frame_index in 0..2 {
+        hurt.frame_index = frame_index;
+        assert_ne!(
+            CharacterSkeleton::for_animation_pose(&hurt),
+            rest,
+            "hurt frame {frame_index} must not be the rest pose"
+        );
+    }
+
+    // Death collapses the torso and head toward the ground, while keeping
+    // feet anchored near the ground instead of translating below it.
+    let mut death = base.clone();
+    death.clip_kind = AnimationClipKind::Death;
+    death.frame_count = 5;
+    death.frame_index = 4;
+    let fallen = CharacterSkeleton::for_animation_pose(&death);
+    assert!(fallen.head_top[2] < rest.head_top[2] * 0.5);
+    assert!(fallen.pelvis[2] < rest.pelvis[2] * 0.5);
+    assert!(fallen.ground_right[2].abs() < 1.0);
+
+    // Run uses a wider stride and forward lean than walk.
+    let mut walk = base.clone();
+    walk.clip_kind = AnimationClipKind::Walk;
+    walk.frame_count = 6;
+    walk.frame_index = 0;
+    let mut run = walk.clone();
+    run.clip_kind = AnimationClipKind::Run;
+    assert_ne!(
+        CharacterSkeleton::for_animation_pose(&walk),
+        CharacterSkeleton::for_animation_pose(&run)
+    );
+}
+
+#[test]
+fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
+    use opensoulbringer::animation::AnimationClipKind;
+
+    let profile = full_humanoid_test_profile();
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let idle = CharacterAnimationPose::idle(0.0, 1.9635);
+    // Static single-frame idle is the exact rest skeleton: no hidden
+    // frame-parity jitter on the default capture/replay path.
+    assert_eq!(
+        CharacterSkeleton::for_animation_pose(&idle),
+        CharacterSkeleton::rest()
+    );
+
+    let mut walk = idle.clone();
+    walk.clip_kind = AnimationClipKind::Walk;
+    walk.frame_count = 6;
+    let mut skeletons = Vec::new();
+    let mut quads = Vec::new();
+    for frame_index in 0..3 {
+        walk.frame_index = frame_index;
+        skeletons.push(CharacterSkeleton::for_animation_pose(&walk));
+        quads.push(compose_character_sprites_animated(
+            &profile,
+            &walk,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480),
+        ));
+    }
+    // Three consecutive frames are pairwise distinct, so motion is not a
+    // two-state frame-parity wiggle.
+    assert_ne!(skeletons[0], skeletons[1]);
+    assert_ne!(skeletons[1], skeletons[2]);
+    assert_ne!(skeletons[0], skeletons[2]);
+    assert_ne!(quads[0], quads[1]);
+    assert_ne!(quads[1], quads[2]);
+
+    // Limbs rotate around fixed hip joints: the hip stays planted while the
+    // lower bone direction changes between stride phases.
+    let rest = CharacterSkeleton::rest();
+    assert_eq!(skeletons[0].hip_left, rest.hip_left);
+    assert_eq!(skeletons[1].hip_left, rest.hip_left);
+    let bone_direction = |skeleton: &CharacterSkeleton, part: &str| {
+        let (p3, p2) = skeleton.part_bone(part).expect("part bone");
+        let vector = [p2[0] - p3[0], p2[1] - p3[1], p2[2] - p3[2]];
+        let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
+        [vector[0] / length, vector[1] / length, vector[2] / length]
+    };
+    let thigh_a = bone_direction(&skeletons[0], "uleg");
+    let thigh_b = bone_direction(&skeletons[1], "uleg");
+    let dot = thigh_a[0] * thigh_b[0] + thigh_a[1] * thigh_b[1] + thigh_a[2] * thigh_b[2];
+    assert!(dot < 0.99, "thigh bone must rotate between walk frames");
+
+    // Non-capture pose names must not influence the pose; only the capture
+    // table consumes the script pose name.
+    let mut renamed = walk.clone();
+    renamed.frame_index = 0;
+    renamed.pose = Some("unrelated_pose_name".to_owned());
+    assert_eq!(
+        CharacterSkeleton::for_animation_pose(&renamed),
+        skeletons[0]
+    );
+    assert_eq!(
+        compose_character_sprites_animated(&profile, &renamed, [0.0, 0.0, 0.0], camera, (640, 480),),
+        quads[0]
+    );
+}
+
 #[test]
 fn character_sprite_draw_state_depth_tests_and_back_to_front_sort() {
     assert_eq!(

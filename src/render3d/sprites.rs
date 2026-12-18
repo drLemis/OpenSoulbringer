@@ -21,13 +21,14 @@
 //! the original high-word `1/256` rule). Character page slots are the
 //! `ER1`/`ER2` `b16s.b16` container pages (`34..=50` for `ER1`).
 //!
-//! Profile assembly (exact part offsets, per-part scaling, and animation pose
-//! selection in `0x004f98xx`) is not fully traced in the research notes. This
-//! module implements the evidenced parts: profile directory loading,
-//! `proportions.dat`/`scaling.dat` parsing, nearest `(rotation, elevation)`
-//! frame selection, and a documented upright part-stack layout so a visible
-//! character billboard can be composed and tested. Remaining work: exact
-//! skeleton transforms, actor animation frame state, and per-part shading.
+//! Profile assembly follows the verified `.ty7` pipeline in
+//! `docs/notes/character-rendering-research.md`: profile directory loading,
+//! `proportions.dat`/`scaling.dat` parsing, world-space skeleton endpoints,
+//! nearest `(rotation, elevation)` frame selection, and depth-tested part
+//! quads. `.ty7` files contain view sprites, not clips, so animation comes
+//! from the deterministic skeleton pose model driven by the session
+//! `ActorAnimationSnapshot` (idle, walk, run, attack, hurt, death, capture).
+//! Remaining work: `.ty9` skirt/wing meshes and exact AI point-buffer decode.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -870,94 +871,150 @@ impl CharacterSkeleton {
         use crate::animation::AnimationClipKind;
         let frame_count = pose.frame_count.max(1);
         let frame = pose.frame_index % frame_count;
-        let loop_phase = frame as f32 / frame_count as f32 * std::f32::consts::TAU;
+        let phase = frame as f32 / frame_count as f32 * std::f32::consts::TAU;
+        // One-shot clips start at progress 0 and finish at progress 1.
         let progress = if frame_count > 1 {
             frame as f32 / (frame_count - 1) as f32
         } else {
-            0.0
-        };
-        let envelope = if frame_count > 1 {
-            if progress <= 0.0 || progress >= 1.0 {
-                0.0
-            } else {
-                (progress * std::f32::consts::PI).sin()
-            }
-        } else {
-            1.0
+            0.5
         };
         match pose.clip_kind {
             AnimationClipKind::Idle => {
-                let breath = loop_phase.sin() * 1.0;
-                let sway = loop_phase.sin() * 0.35;
-                for point in [
-                    &mut self.pelvis,
-                    &mut self.chest,
-                    &mut self.neck,
-                    &mut self.head_top,
-                    &mut self.shoulder_left,
-                    &mut self.shoulder_right,
-                    &mut self.elbow_left,
-                    &mut self.elbow_right,
-                    &mut self.hand_left,
-                    &mut self.hand_right,
-                ] {
-                    point[2] += breath;
+                // Single-frame static idle is the rest skeleton used by the
+                // parity capture path. Animated idle loops breathing bob and
+                // lateral chest sway with feet planted.
+                if frame_count > 1 {
+                    let breath = phase.sin() * 1.4;
+                    let sway = phase.cos() * 0.45;
+                    for point in [
+                        &mut self.pelvis,
+                        &mut self.chest,
+                        &mut self.neck,
+                        &mut self.head_top,
+                        &mut self.shoulder_left,
+                        &mut self.shoulder_right,
+                        &mut self.elbow_left,
+                        &mut self.elbow_right,
+                        &mut self.hand_left,
+                        &mut self.hand_right,
+                    ] {
+                        point[2] += breath;
+                    }
+                    for point in [
+                        &mut self.chest,
+                        &mut self.neck,
+                        &mut self.head_top,
+                        &mut self.shoulder_left,
+                        &mut self.shoulder_right,
+                        &mut self.elbow_left,
+                        &mut self.elbow_right,
+                        &mut self.hand_left,
+                        &mut self.hand_right,
+                    ] {
+                        point[0] += sway;
+                    }
                 }
-                self.chest[0] += sway;
-                self.neck[0] += sway;
-                self.head_top[0] += sway;
-                self.shoulder_left[0] += sway;
-                self.shoulder_right[0] += sway;
-                self.elbow_left[0] += sway;
-                self.elbow_right[0] += sway;
-                self.hand_left[0] += sway;
-                self.hand_right[0] += sway;
             }
             AnimationClipKind::Walk | AnimationClipKind::Run => {
                 let run = pose.clip_kind == AnimationClipKind::Run;
                 let amp = if run { 0.85 } else { 0.55 };
-                let swing = loop_phase.cos() * amp;
-                let arm_amplitude = if run { 0.75 } else { 0.45 };
-                let arm_swing = loop_phase.cos() * arm_amplitude;
-                let knee_bend = if run { 0.65 } else { 0.40 };
-                self.pose_leg_left(swing, (-loop_phase.sin()).max(0.0) * knee_bend);
-                self.pose_leg_right(-swing, loop_phase.sin().max(0.0) * knee_bend);
-                self.pose_arm_left(-arm_swing, if run { 0.55 } else { 0.25 });
-                self.pose_arm_right(arm_swing, if run { 0.55 } else { 0.25 });
-                let bob = 2.0 * loop_phase.sin().abs() * if run { 1.5 } else { 1.0 };
-                let lean = if run { 0.10 } else { 0.05 };
+                let swing = phase.cos() * amp;
+                let arm_amplitude = if run { 0.80 } else { 0.45 };
+                let arm_swing = phase.cos() * arm_amplitude;
+                let knee_bend = if run { 0.75 } else { 0.42 };
+                // Positive rotation swings the thigh forward (+y). Knee
+                // flexion folds the lower leg backward (-y) on the swing leg.
+                self.pose_leg_left(swing, -(-phase.sin()).max(0.0) * knee_bend);
+                self.pose_leg_right(-swing, -phase.sin().max(0.0) * knee_bend);
+                let elbow = if run { 0.70 } else { 0.28 };
+                self.pose_arm_left(-arm_swing, elbow);
+                self.pose_arm_right(arm_swing, elbow);
+                let bob = 2.0 * phase.sin().abs() * if run { 2.0 } else { 1.2 };
+                // Negative torso X rotation leans the chest forward (+y).
+                let lean = if run { -0.14 } else { -0.06 };
                 self.rotate_torso_about_pelvis(lean, bob);
             }
             AnimationClipKind::Attack => {
-                let raise = 1.9 * envelope;
-                let extend = 0.55 * envelope;
-                let counter = -0.35 * envelope;
-                self.pose_arm_right(raise, extend);
-                self.pose_arm_left(counter, 0.15 * envelope);
-                self.rotate_torso_about_pelvis(0.10 * envelope, 0.0);
+                // Keyframes: rest -> backswing windup -> forward strike ->
+                // return. Progress comes from session clip timing.
+                let shoulder_right = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, -0.55), (0.62, 1.85), (1.0, 0.0)],
+                );
+                let elbow_right = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 1.15), (0.62, 0.08), (1.0, 0.0)],
+                );
+                let shoulder_left = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 0.25), (0.62, -0.45), (1.0, 0.0)],
+                );
+                let elbow_left = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 0.30), (0.62, 0.45), (1.0, 0.0)],
+                );
+                let twist = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 0.30), (0.62, -0.35), (1.0, 0.0)],
+                );
+                let lean = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 0.12), (0.62, -0.22), (1.0, 0.0)],
+                );
+                let bob = keyframe(
+                    progress,
+                    &[(0.0, 0.0), (0.30, 2.0), (0.62, -3.0), (1.0, 0.0)],
+                );
+                self.pose_arm_right(shoulder_right, elbow_right);
+                self.pose_arm_left(shoulder_left, elbow_left);
+                self.rotate_torso_yaw_about_pelvis(twist);
+                self.rotate_torso_about_pelvis(lean, bob);
             }
             AnimationClipKind::Hurt => {
-                let lean = 0.32 * envelope;
-                let bend = 0.32 * envelope;
-                self.pose_leg_left(-0.12 * envelope, bend);
-                self.pose_leg_right(-0.12 * envelope, bend);
-                self.pose_arm_left(-0.20 * envelope, 0.25 * envelope);
-                self.pose_arm_right(-0.20 * envelope, 0.25 * envelope);
-                self.rotate_torso_about_pelvis(lean, -2.0 * envelope);
+                // Hit reaction ramps from a partial recoil on the first frame
+                // to full backward lean and knee buckle. The default 2-frame
+                // clip therefore changes pose across both of its ticks.
+                let amount = if frame_count > 1 {
+                    0.55 + 0.45 * progress
+                } else {
+                    1.0
+                };
+                let lean = 0.32 * amount;
+                let bend = 0.30 * amount;
+                self.pose_leg_left(-0.12 * amount, -bend);
+                self.pose_leg_right(-0.12 * amount, -bend);
+                self.pose_arm_left(-0.20 * amount, 0.25 * amount);
+                self.pose_arm_right(-0.20 * amount, 0.25 * amount);
+                self.rotate_torso_about_pelvis(lean, -2.5 * amount);
             }
             AnimationClipKind::Death => {
-                let t = ((frame + 1) as f32 / frame_count as f32).clamp(0.0, 1.0);
-                let drop = 130.0 * t;
-                self.rotate_torso_about_pelvis(1.35 * t, 0.0);
-                self.pose_arm_left(-0.45 * t, 0.35 * t);
-                self.pose_arm_right(-0.45 * t, 0.35 * t);
-                self.translate_all([0.0, 0.0, -drop]);
+                // Frame 0 already starts the fall; the final frame lies on the
+                // ground around the feet instead of sinking through it.
+                let t = if frame_count > 1 {
+                    ((frame + 1) as f32 / frame_count as f32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                self.pose_arm_left(-0.35 * t, 0.25 * t);
+                self.pose_arm_right(-0.35 * t, 0.25 * t);
+                self.rotate_torso_about_pelvis(-0.20 * t, 0.0);
+                self.rotate_all_about_ground(1.45 * t);
             }
             AnimationClipKind::Capture => {
+                // Named capture gesture table, scaled by a deterministic
+                // keyframe blend over the capture clip duration.
+                let blend = if frame_count <= 1 {
+                    1.0
+                } else {
+                    keyframe(
+                        progress,
+                        &[(0.0, 0.40), (0.45, 1.0), (0.75, 0.85), (1.0, 0.65)],
+                    )
+                };
                 let gesture = capture_gesture(pose.pose.as_deref());
-                self.rotate_torso_about_pelvis(gesture.torso_lean, gesture.bob);
-                self.pose_arm_right(gesture.right_shoulder, gesture.right_elbow);
-                self.pose_arm_left(gesture.left_shoulder, gesture.left_elbow);
+                self.rotate_torso_about_pelvis(gesture.torso_lean * blend, gesture.bob * blend);
+                self.pose_arm_right(gesture.right_shoulder * blend, gesture.right_elbow * blend);
+                self.pose_arm_left(gesture.left_shoulder * blend, gesture.left_elbow * blend);
             }
         }
     }
@@ -1051,9 +1108,32 @@ impl CharacterSkeleton {
         }
     }
 
-    fn translate_all(&mut self, offset: [f32; 3]) {
+    fn rotate_torso_yaw_about_pelvis(&mut self, angle: f32) {
+        if angle == 0.0 || !angle.is_finite() {
+            return;
+        }
+        let pivot = self.pelvis;
         for point in [
-            &mut self.ground,
+            &mut self.chest,
+            &mut self.neck,
+            &mut self.head_top,
+            &mut self.shoulder_left,
+            &mut self.shoulder_right,
+            &mut self.elbow_left,
+            &mut self.elbow_right,
+            &mut self.hand_left,
+            &mut self.hand_right,
+        ] {
+            *point = rotate_z(*point, pivot, angle);
+        }
+    }
+
+    fn rotate_all_about_ground(&mut self, angle: f32) {
+        if angle == 0.0 || !angle.is_finite() {
+            return;
+        }
+        let pivot = self.ground;
+        for point in [
             &mut self.ground_left,
             &mut self.ground_right,
             &mut self.pelvis,
@@ -1075,9 +1155,7 @@ impl CharacterSkeleton {
             &mut self.hand_left,
             &mut self.hand_right,
         ] {
-            point[0] += offset[0];
-            point[1] += offset[1];
-            point[2] += offset[2];
+            *point = rotate_x(*point, pivot, angle);
         }
     }
 }
@@ -1094,6 +1172,50 @@ fn rotate_x(point: [f32; 3], pivot: [f32; 3], angle: f32) -> [f32; 3] {
         pivot[1] + dy * cos - dz * sin,
         pivot[2] + dy * sin + dz * cos,
     ]
+}
+
+fn rotate_z(point: [f32; 3], pivot: [f32; 3], angle: f32) -> [f32; 3] {
+    if angle == 0.0 || !angle.is_finite() {
+        return point;
+    }
+    let (sin, cos) = angle.sin_cos();
+    let dx = point[0] - pivot[0];
+    let dy = point[1] - pivot[1];
+    [
+        pivot[0] + dx * cos - dy * sin,
+        pivot[1] + dx * sin + dy * cos,
+        point[2],
+    ]
+}
+
+/// Deterministic piecewise-linear pose keyframe evaluation. Keys are
+/// `(progress, value)` sorted by ascending progress in `0.0..=1.0`.
+fn keyframe(progress: f32, keys: &[(f32, f32)]) -> f32 {
+    let progress = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let Some(&(first_progress, first_value)) = keys.first() else {
+        return 0.0;
+    };
+    if progress <= first_progress {
+        return first_value;
+    }
+    for pair in keys.windows(2) {
+        let (p0, v0) = pair[0];
+        let (p1, v1) = pair[1];
+        if progress <= p1 {
+            let span = p1 - p0;
+            let t = if span.abs() > 1e-6 {
+                ((progress - p0) / span).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            return v0 + (v1 - v0) * t;
+        }
+    }
+    keys[keys.len() - 1].1
 }
 
 /// Named capture gesture parameters. Unknown capture names use the documented
