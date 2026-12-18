@@ -196,6 +196,10 @@ O=0,X=14848,Y=30464,H=1728,RX=0.000000,SX=0.500000,SY=1.000000,SZ=1.000000,DF=0,
 - The first `W * H` bytes form one byte per map cell in row-major order.
 - Values are only `0` or `1`.
 - `0` means passable or no hard collision. `1` means blocked or hard collision.
+- For actor movement, `hcoll == 0` is walkable except flat `.spt` shape type
+  `0` cells (solid wall/roof geometry). Shape-9 special cells with
+  `hcoll != 0` stay walkable as floor/pier platforms. Step-height rules reject
+  upward changes above `256` world units (one cell height).
 - Indexing is the same as the map: `hcoll[y * W + x]`. **Verified** in player height/collision logic and renderer logic (`0058f810`, `00612b5c`).
 - Bytes after `W * H` are stale buffer content for maps smaller than 128x128 or 256x128. Ignore them. For example, `misc1` (`64x64`) has 746 nonzero bytes after offset 4096.
 - Loader `004c2a00` reads the whole file into a fixed 64 KB buffer. On missing file, it zeroes the buffer.
@@ -287,6 +291,24 @@ These files are loaded by `data\ai.dll`, not by the main EXE. The main EXE does 
 - The rest is variable binary data with small u16-heavy records.
 - Exact layout is open. Treat `pathfind.tyy` and `pathfind.tyz` as a precomputed AI navigation graph and do not use them as the primary walkability source until decoded.
 
+### `<model>.col` object collision resources
+
+- Optional ASCII collision files sit beside `.ob` models in the level folder.
+  A placement model `smithdr.ob` resolves to `smithdr.col` case-insensitively.
+- Sections are `AXIS_RECTS: <count>`, `POLYS: <count>`, and `CIRCLES: <count>`
+  headers, then body blocks with the same names.
+- `AXIS_RECTS` body has four integers per rectangle (`x1, y1, x2, y2`).
+- `POLYS` body repeats a vertex count followed by `x,y` points.
+- `CIRCLES` body repeats a radius line followed by a center `x,y` line.
+- `FLAGS` contains `CAN_COLLIDE`, `IS_DOOR`, and sometimes `CAN_MOVE`.
+  `CAN_COLLIDE` means the model blocks actors. `IS_DOOR` models are blocked
+  only through live `doors.dat` door state and pose.
+- Local coordinates use the `.ob` horizontal axes `x` (width) and `y`
+  (depth). Placement rotation and horizontal scale follow the object model
+  transform.
+- The loader reads `.col` files best-effort. Missing or malformed files leave
+  the object without a collider. See `docs/notes/collision-doors.md`.
+
 ### Text placement and marker files
 
 These files use text lines. They are optional in the sense that some levels omit them or write a zero-byte file.
@@ -376,7 +398,7 @@ m_TP_MAIN_OUT
 6. Read `areas.dat`, verify `len % 296 == 0`, and parse each record as 32 rectangles, a count, and a NUL-terminated name.
 7. Parse `<code>.spg` and `<code>.spt` for special cell height and render geometry.
 8. Read `invis.dat` only if present. Require `len == W * H * 4`. Apply overrides only when byte 0 is nonzero.
-9. Parse `<code>.dat` text for object instances and `doors.dat`, `spos.dat`, `tele.dat`, `cam.dat`, `hexstone.dat`, `rtr.dat` as needed.
+9. Parse `<code>.dat` text for object instances and `doors.dat`, `spos.dat`, `tele.dat`, `cam.dat`, `hexstone.dat`, `rtr.dat` as needed. Load optional sibling `<model>.col` files for `CAN_COLLIDE` collision shapes.
 10. Leave `pathfind.tyy` / `pathfind.tyz` for a later pass until the full AI graph format is decoded.
 
 ## Open questions

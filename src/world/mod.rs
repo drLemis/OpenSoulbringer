@@ -16,6 +16,7 @@
 
 pub mod assets;
 pub mod cells;
+pub mod col;
 pub mod error;
 pub mod hed;
 pub mod height;
@@ -26,15 +27,18 @@ pub mod render;
 
 pub use assets::{Area, AreaRect, InvisOverride, SpgRecord, SptRecord};
 pub use cells::{CELL_RECORD_BYTES, FIXED_POINT_ONE, HIDDEN_CELL_FLAG, MapCell};
+pub use col::{
+    ColAxisRect, ColCircle, ColFile, ColPolygon, ColShape, ObjectCollider, parse_col_text,
+};
 pub use error::WorldError;
 pub use hed::{MapHeader, select_header};
 pub use height::{
     WORLD_CELL_SHIFT, WORLD_CELL_SIZE, sample_height, spt_region_contains, uv_to_float,
 };
 pub use map::{
-    PlayerStart, ReferenceIssue, RoomSummary, SnapshotCell, StartSource, SurfaceInfo, World,
-    WorldMap, WorldSnapshot, area_contains, cell_coords, fixed_uv, is_walkable_surface,
-    within_distance_tiles,
+    MAX_ACTOR_STEP_HEIGHT, PlayerStart, ReferenceIssue, RoomSummary, SnapshotCell, StartSource,
+    SurfaceInfo, World, WorldMap, WorldSnapshot, area_contains, cell_coords, fixed_uv,
+    is_walkable_surface, within_distance_tiles,
 };
 pub use maps::{MapEntry, MapsTable};
 pub use objects::{

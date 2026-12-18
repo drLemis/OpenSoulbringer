@@ -459,14 +459,17 @@ impl GameSession {
             .map(|d| (d.id, d.name.clone(), d.map.clone(), d.state, d.keys.clone()))
             .collect();
 
-        let range_sq = (range as f32 / 256.0).powi(2);
+        let range_sq = (range as f32).powi(2);
         let Some((door_id, name, map, old_state, keys)) = door_ids
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].ground_position_world();
-                    let dx = pos[0] - (player.position.x as f32 / 256.0);
-                    let dy = pos[1] - (player.position.y as f32 / 256.0);
+                    let pos = door.nearest_ground_position(
+                        f32::from(player.position.x),
+                        f32::from(player.position.y),
+                    )?;
+                    let dx = pos[0] - f32::from(player.position.x);
+                    let dy = pos[1] - f32::from(player.position.y);
                     let dist_sq = dx * dx + dy * dy;
                     if dist_sq <= range_sq {
                         Some((id, name, map, state, keys, dist_sq))
@@ -569,14 +572,17 @@ impl GameSession {
             .map(|d| (d.id, d.name.clone(), d.map.clone(), d.state, d.keys.clone()))
             .collect();
 
-        let range_sq = (range as f32 / 256.0).powi(2);
+        let range_sq = (range as f32).powi(2);
         let Some((door_id, name, map, old_state, keys)) = door_ids
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].ground_position_world();
-                    let dx = pos[0] - (player.position.x as f32 / 256.0);
-                    let dy = pos[1] - (player.position.y as f32 / 256.0);
+                    let pos = door.nearest_ground_position(
+                        f32::from(player.position.x),
+                        f32::from(player.position.y),
+                    )?;
+                    let dx = pos[0] - f32::from(player.position.x);
+                    let dy = pos[1] - f32::from(player.position.y);
                     let dist_sq = dx * dx + dy * dy;
                     if dist_sq <= range_sq {
                         Some((id, name, map, state, keys, dist_sq))
@@ -654,17 +660,36 @@ impl GameSession {
         let level = world.entry().level.clone();
         let start = [from.0 as f32, from.1 as f32];
         let end = [to.0 as f32, to.1 as f32];
+        let radius = crate::combat::CHARACTER_COLLISION_RADIUS;
         for door in self.entities.doors() {
             if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
                 continue;
             }
-            if door.closed_ratio <= 0.5 {
+            if door.closed_ratio <= 0.05 {
                 continue;
             }
+            let ratio = door.closed_ratio.clamp(0.0, 1.0);
             for component in door.components.iter().filter(|c| c.is_present()) {
-                let position = component.interpolated_position(door.closed_ratio);
+                // Raw `doors.dat` component tokens are `(x, height, y)`;
+                // `interpolated_position` returns ground order `(x, y, z)`.
+                let position = component.interpolated_position(ratio);
+                let angle = component.interpolated_angle(ratio);
+                if let Some(collider) = world.collider_for_object(component.object_index as usize)
+                {
+                    if collider.blocked_by_segment_with_pose(
+                        start,
+                        end,
+                        radius,
+                        position[0],
+                        position[1],
+                        angle,
+                    ) {
+                        return true;
+                    }
+                    continue;
+                }
                 if point_to_segment_distance_squared(position, start, end)
-                    <= DOOR_BLOCK_RADIUS * DOOR_BLOCK_RADIUS
+                    <= (DOOR_BLOCK_RADIUS + radius).powi(2)
                 {
                     return true;
                 }
@@ -782,8 +807,9 @@ pub(crate) fn cart_name(cart_id: i32) -> String {
     format!("cart{cart_id}")
 }
 
-/// World-unit radius used for basic closed-door blocking in `move_player`.
-pub(crate) const DOOR_BLOCK_RADIUS: f32 = 64.0;
+/// World-unit radius used for fallback closed-door center blocking in
+/// `move_player` when no `.col` door shape is available.
+pub(crate) const DOOR_BLOCK_RADIUS: f32 = 32.0;
 
 /// Squared distance from world `point` to segment `start..end` in the X/Y plane.
 fn point_to_segment_distance_squared(point: [f32; 3], start: [f32; 2], end: [f32; 2]) -> f32 {

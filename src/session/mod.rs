@@ -1651,7 +1651,8 @@ impl GameSession {
             {
                 return None;
             }
-            if !world.walkable_for_actor_at(target_x, target_y) || door_blocked(target_x, target_y)
+            if !world.walkable_for_actor_segment((cx, cy), (target_x, target_y))
+                || door_blocked(target_x, target_y)
             {
                 return None;
             }
@@ -1965,7 +1966,12 @@ impl GameSession {
             } else {
                 crate::entity::DEFAULT_DOOR_SPEED
             };
-            spawn.closed_ratio = Some(if door.field_c != 0 { 1.0 } else { 0.0 });
+            spawn.closed_ratio = Some(match spawn.state {
+                DoorState::Open | DoorState::Opening => 0.0,
+                DoorState::Closed | DoorState::Closing | DoorState::Locked | DoorState::Locking => {
+                    1.0
+                }
+            });
             spawn.flags = 0;
             spawn.components = door
                 .entries

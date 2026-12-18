@@ -11,9 +11,10 @@ use super::assets::{
     parse_spg, parse_spt,
 };
 use super::cells::{HIDDEN_CELL_FLAG, MapCell, parse_map_cells};
+use super::col::{ObjectCollider, load_model_col};
 use super::error::WorldError;
 use super::hed::{MapHeader, find_file_ci, resolve_level_dir, select_header};
-use super::height::{sample_height, uv_to_float};
+use super::height::{WORLD_CELL_SIZE, sample_height, uv_to_float};
 use super::maps::{MapEntry, MapsTable};
 use super::objects::{
     DatFile, NamedPoint, ObjectPlacement, Placement, TextData, parse_dat_file, placements_for_map,
@@ -21,6 +22,13 @@ use super::objects::{
 
 /// Alias kept for callers that use the shorter name.
 pub type World = WorldMap;
+
+/// Maximum upward height change in one actor move step or cell transition.
+///
+/// World heights use 1/256-tile units. A cell is 256 units, and ordinary
+/// stairs/curbs/ramps stay below this limit; roof and wall jumps (typically
+/// 400+ units) are rejected.
+pub const MAX_ACTOR_STEP_HEIGHT: i32 = 256;
 
 /// One diagnostic for a non-fatal reference discrepancy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +182,7 @@ pub struct WorldMap {
     spt: Vec<SptRecord>,
     dat: DatFile,
     objects: Vec<ObjectPlacement>,
+    colliders: Vec<ObjectCollider>,
     placements: Vec<Placement>,
     text: TextData,
     room_summaries: Vec<RoomSummary>,
@@ -303,6 +312,7 @@ impl WorldMap {
         let player_start = resolve_player_start(&text).or_else(|| entry_start.clone());
         let room_summaries = summarize_rooms(&rooms, &hcoll, width, height);
         let objects = dat.objects.clone();
+        let colliders = load_colliders(&level_dir, &objects);
 
         Ok(Self {
             entry,
@@ -318,6 +328,7 @@ impl WorldMap {
             spt,
             dat,
             objects,
+            colliders,
             placements,
             text,
             room_summaries,
@@ -445,12 +456,16 @@ impl WorldMap {
     }
 
     /// Player/actor walkability for cell `(x, y)`: in bounds and either
-    /// `hcoll == 0`, or a `.spt` special cell whose shape type is `9`.
+    /// `hcoll == 0` on a walkable surface, or a `.spt` special cell whose shape
+    /// type is `9` (floor/pier platform).
     ///
     /// `ghidra/notes/world-load.md` section 3.1 gives special cells with
     /// `hcoll != 0` AI surface category 9 (floor). On `eriv` the pier ramp
     /// cells are `has_spt != 0`, `shape_type == 9`, and `hcoll == 1`; the old
     /// `hcoll == 0` rule blocked them and trapped the player on the boat.
+    /// Flat `.spt` shape type `0` with `hcoll == 0` is solid wall/roof
+    /// geometry (the original loader passes raw category `0`, same as hard
+    /// collision), so it is not walkable.
     pub fn walkable_for_actor(&self, x: u32, y: u32) -> bool {
         let Some(cell) = self.cell(x, y) else {
             return false;
@@ -474,6 +489,149 @@ impl WorldMap {
             return false;
         }
         self.walkable_for_actor(x as u32, y as u32)
+    }
+
+    /// Representative actor surface height for cell `(x, y)`.
+    ///
+    /// Normal cells use their base cell height; flat special types `0`/`9`
+    /// use `cell.height + corner_dy[0]`; partial special shapes sample the
+    /// cell center height.
+    pub fn cell_surface_height(&self, x: u32, y: u32) -> Option<i32> {
+        let cell = self.cell(x, y)?;
+        if cell.has_spt != 0 {
+            if let Some(spt) = self.spt_record(cell.spt_id as usize) {
+                match spt.shape_type {
+                    0 | 9 => return Some(cell.height.saturating_add(i32::from(spt.corner_dy[0]))),
+                    1..=8 => {}
+                    _ => return Some(cell.height),
+                }
+            }
+        } else {
+            return Some(cell.height);
+        }
+        let center_x = (x as i32)
+            .checked_mul(WORLD_CELL_SIZE)?
+            .saturating_add(WORLD_CELL_SIZE / 2);
+        let center_y = (y as i32)
+            .checked_mul(WORLD_CELL_SIZE)?
+            .saturating_add(WORLD_CELL_SIZE / 2);
+        self.height_at(center_x, center_y)
+    }
+
+    /// True when moving from `from` to `to` does not climb more than
+    /// [`MAX_ACTOR_STEP_HEIGHT`]. Drops are allowed.
+    ///
+    /// Normal terrain cells use their cell base height for cell transitions;
+    /// local interpolation inside a normal cell is not a step, so natural
+    /// slopes stay traversable. Special cells also check the sampled height
+    /// at the endpoint to catch clipped `.spt` wall/step regions.
+    pub fn step_allowed(&self, from: (i32, i32), to: (i32, i32)) -> bool {
+        let (from_x, from_y) = cell_coords(from.0, from.1);
+        let (to_x, to_y) = cell_coords(to.0, to.1);
+        if from_x < 0
+            || from_y < 0
+            || to_x < 0
+            || to_y < 0
+            || to_x >= self.width() as i32
+            || to_y >= self.height() as i32
+        {
+            return false;
+        }
+        let (from_x, from_y, to_x, to_y) = (from_x as u32, from_y as u32, to_x as u32, to_y as u32);
+        let (Some(from_cell), Some(to_cell)) = (self.cell(from_x, from_y), self.cell(to_x, to_y))
+        else {
+            return false;
+        };
+        if (from_x, from_y) == (to_x, to_y) {
+            if from_cell.has_spt == 0 {
+                return true;
+            }
+            let (Some(from_h), Some(to_h)) = (
+                self.height_at(from.0, from.1),
+                self.height_at(to.0, to.1),
+            ) else {
+                return false;
+            };
+            return to_h.saturating_sub(from_h) <= MAX_ACTOR_STEP_HEIGHT;
+        }
+        let (Some(from_cell_h), Some(to_cell_h)) = (
+            self.cell_surface_height(from_x, from_y),
+            self.cell_surface_height(to_x, to_y),
+        ) else {
+            return false;
+        };
+        if to_cell_h.saturating_sub(from_cell_h) > MAX_ACTOR_STEP_HEIGHT {
+            return false;
+        }
+        if from_cell.has_spt != 0 || to_cell.has_spt != 0 {
+            let (Some(from_h), Some(to_h)) = (
+                self.height_at(from.0, from.1),
+                self.height_at(to.0, to.1),
+            ) else {
+                return false;
+            };
+            if to_h.saturating_sub(from_h) > MAX_ACTOR_STEP_HEIGHT {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Walkability and step-height sweep for an actor move segment.
+    ///
+    /// Every traversed target cell must pass [`WorldMap::walkable_for_actor`]
+    /// and every cell-to-cell transition must pass the vertical step rule.
+    /// The source cell is not revalidated so a character can always leave a
+    /// scripted/edge position; intermediate and destination cells are.
+    pub fn walkable_for_actor_segment(&self, from: (i32, i32), to: (i32, i32)) -> bool {
+        if !self.step_allowed(from, to) {
+            return false;
+        }
+        let (from_x, from_y) = cell_coords(from.0, from.1);
+        let (to_x, to_y) = cell_coords(to.0, to.1);
+        if from_x < 0
+            || from_y < 0
+            || to_x < 0
+            || to_y < 0
+            || to_x >= self.width() as i32
+            || to_y >= self.height() as i32
+        {
+            return false;
+        }
+        let cells = segment_cells(from, to, (from_x, from_y), (to_x, to_y));
+        let Some(cells) = cells else {
+            return false;
+        };
+        for (index, &(x, y)) in cells.iter().enumerate() {
+            if index > 0 && !self.walkable_for_actor(x as u32, y as u32) {
+                return false;
+            }
+            if index > 0 {
+                let prev = cells[index - 1];
+                if let (Some(prev_h), Some(next_h)) = (
+                    self.cell_surface_height(prev.0 as u32, prev.1 as u32),
+                    self.cell_surface_height(x as u32, y as u32),
+                ) {
+                    if next_h.saturating_sub(prev_h) > MAX_ACTOR_STEP_HEIGHT {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Collision resources loaded from sibling `.col` files for `<code>.dat`
+    /// object placements.
+    pub fn colliders(&self) -> &[ObjectCollider] {
+        &self.colliders
+    }
+
+    /// Collider attached to one `<code>.dat` object index, if any.
+    pub fn collider_for_object(&self, object_index: usize) -> Option<&ObjectCollider> {
+        self.colliders
+            .iter()
+            .find(|collider| collider.object_index == object_index)
     }
 
     /// Active invisible override for cell `(x, y)`, if any.
@@ -800,12 +958,137 @@ pub fn cell_coords(world_x: i32, world_y: i32) -> (i32, i32) {
 
 /// Pure actor-walkability predicate for one map cell.
 ///
-/// A cell is walkable when `hcoll == 0`, or when it carries a `.spt` special
+/// A cell is walkable when `hcoll == 0` except for flat `.spt` shape type `0`
+/// solid geometry (wall/roof cells), or when it carries a `.spt` special
 /// record (`has_spt != 0`) with `shape_type == 9`. Special cells with
 /// `hcoll != 0` get AI surface category 9 (floor) in the original load pass
 /// (`ghidra/notes/world-load.md` section 3.1).
 pub fn is_walkable_surface(hcoll: u8, has_spt: u8, shape_type: Option<u8>) -> bool {
-    hcoll == 0 || (has_spt != 0 && shape_type == Some(9))
+    if hcoll == 0 {
+        !(has_spt != 0 && shape_type == Some(0))
+    } else {
+        has_spt != 0 && shape_type == Some(9)
+    }
+}
+
+/// Deterministic supercover cell list from `from` to `to`.
+fn segment_cells(
+    from: (i32, i32),
+    to: (i32, i32),
+    start: (i32, i32),
+    goal: (i32, i32),
+) -> Option<Vec<(i32, i32)>> {
+    let mut cells = vec![start];
+    if start == goal {
+        return Some(cells);
+    }
+    let cell_size = f64::from(WORLD_CELL_SIZE);
+    let dx = f64::from(to.0) - f64::from(from.0);
+    let dy = f64::from(to.1) - f64::from(from.1);
+    let mut cx = start.0 as i64;
+    let mut cy = start.1 as i64;
+    let gx = goal.0 as i64;
+    let gy = goal.1 as i64;
+    let step_x = if dx > 0.0 {
+        1
+    } else if dx < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let step_y = if dy > 0.0 {
+        1
+    } else if dy < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let mut t_max_x = if step_x > 0 {
+        ((cx + 1) as f64 * cell_size - f64::from(from.0)) / dx
+    } else if step_x < 0 {
+        (cx as f64 * cell_size - f64::from(from.0)) / dx
+    } else {
+        f64::INFINITY
+    };
+    let mut t_max_y = if step_y > 0 {
+        ((cy + 1) as f64 * cell_size - f64::from(from.1)) / dy
+    } else if step_y < 0 {
+        (cy as f64 * cell_size - f64::from(from.1)) / dy
+    } else {
+        f64::INFINITY
+    };
+    let t_delta_x = if step_x == 0 {
+        f64::INFINITY
+    } else {
+        cell_size / dx.abs()
+    };
+    let t_delta_y = if step_y == 0 {
+        f64::INFINITY
+    } else {
+        cell_size / dy.abs()
+    };
+    let max_steps = (gx - start.0 as i64).unsigned_abs() + (gy - start.1 as i64).unsigned_abs() + 4;
+    for _ in 0..max_steps {
+        if cx == gx && cy == gy {
+            return Some(cells);
+        }
+        if (t_max_x - t_max_y).abs() <= f64::EPSILON {
+            let nx = cx + step_x;
+            let ny = cy + step_y;
+            if step_x != 0 {
+                cells.push((nx as i32, cy as i32));
+            }
+            if step_y != 0 {
+                cells.push((cx as i32, ny as i32));
+            }
+            cells.push((nx as i32, ny as i32));
+            cx = nx;
+            cy = ny;
+            t_max_x += t_delta_x;
+            t_max_y += t_delta_y;
+        } else if t_max_x < t_max_y {
+            cx += step_x;
+            cells.push((cx as i32, cy as i32));
+            t_max_x += t_delta_x;
+        } else {
+            cy += step_y;
+            cells.push((cx as i32, cy as i32));
+            t_max_y += t_delta_y;
+        }
+        if cx < 0 || cy < 0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Build collision resources for all `<code>.dat` placements whose sibling
+/// `.col` file has `CAN_COLLIDE` and at least one shape.
+fn load_colliders(level_dir: &Path, objects: &[ObjectPlacement]) -> Vec<ObjectCollider> {
+    let mut cache: BTreeMap<String, Option<super::col::ColFile>> = BTreeMap::new();
+    let mut colliders = Vec::new();
+    for object in objects {
+        let stem = super::col::model_stem(&object.model).to_ascii_lowercase();
+        let col = cache
+            .entry(stem.clone())
+            .or_insert_with(|| load_model_col(level_dir, &object.model));
+        let Some(col) = col.as_ref() else {
+            continue;
+        };
+        if let Some(collider) = ObjectCollider::from_col(
+            object.index,
+            &object.model,
+            object.x,
+            object.y,
+            object.rotation,
+            object.scale_x,
+            object.scale_z,
+            col,
+        ) {
+            colliders.push(collider);
+        }
+    }
+    colliders
 }
 
 /// True when any rectangle of `area` contains `(x, y)`.

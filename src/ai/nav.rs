@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, BinaryHeap, VecDeque};
 use std::fmt;
 
 use super::geometry::angle_to;
-use super::geometry::{GridCoord, WORLD_UNITS_PER_CELL, WorldPoint, normalize_angle};
+use super::geometry::{normalize_angle, GridCoord, WorldPoint, WORLD_UNITS_PER_CELL};
 
 /// Original `AI+0x24` surface-category remap table at `0x1007c0e0`
 /// (`[9, 1, 2, 3, 4, 8, 5, 6, 7, 0]`).
@@ -131,6 +131,11 @@ pub trait AiMapSource {
     fn surface_at(&self, x: u32, y: u32) -> Option<AiSurface>;
     /// Passability for `(x, y)`.
     fn passable_at(&self, x: u32, y: u32) -> bool;
+    /// Representative actor surface height for `(x, y)`, when the source has
+    /// terrain heights. `None` disables vertical step checks for a source.
+    fn height_at(&self, _x: u32, _y: u32) -> Option<i32> {
+        None
+    }
 }
 
 /// Owned navigation grid with per-cell surfaces and passability.
@@ -141,6 +146,7 @@ pub struct NavGrid {
     width: u32,
     height: u32,
     cells: Vec<NavCell>,
+    heights: Option<Vec<i32>>,
 }
 
 impl NavGrid {
@@ -159,6 +165,7 @@ impl NavGrid {
             width,
             height,
             cells,
+            heights: None,
         })
     }
 
@@ -193,6 +200,7 @@ impl NavGrid {
             width,
             height,
             cells,
+            heights: None,
         })
     }
 
@@ -221,6 +229,7 @@ impl NavGrid {
             width,
             height,
             cells,
+            heights: None,
         })
     }
 
@@ -228,7 +237,10 @@ impl NavGrid {
     pub fn from_map_source(source: &dyn AiMapSource) -> Result<Self, PathError> {
         let width = source.width();
         let height = source.height();
-        let mut cells = Vec::with_capacity(cell_count(width, height)?);
+        let expected = cell_count(width, height)?;
+        let mut cells = Vec::with_capacity(expected);
+        let mut heights = Vec::with_capacity(expected);
+        let mut all_heights = true;
         for y in 0..height {
             for x in 0..width {
                 let Some(surface) = source.surface_at(x, y) else {
@@ -242,12 +254,18 @@ impl NavGrid {
                     surface,
                     passable: source.passable_at(x, y),
                 });
+                if let Some(height) = source.height_at(x, y) {
+                    heights.push(height);
+                } else {
+                    all_heights = false;
+                }
             }
         }
         Ok(Self {
             width,
             height,
             cells,
+            heights: all_heights.then_some(heights),
         })
     }
 
@@ -310,6 +328,7 @@ impl NavGrid {
             width,
             height,
             cells,
+            heights: None,
         })
     }
 
@@ -355,6 +374,27 @@ impl NavGrid {
     /// Surface category and parameters at `(x, y)`.
     pub fn surface_at(&self, x: u32, y: u32) -> Option<AiSurface> {
         self.cell(x, y).map(|cell| cell.surface)
+    }
+
+    /// Representative terrain height at `(x, y)`, when the source provided
+    /// heights.
+    pub fn height_at(&self, x: u32, y: u32) -> Option<i32> {
+        self.index(x, y).and_then(|index| {
+            self.heights
+                .as_ref()
+                .and_then(|heights| heights.get(index).copied())
+        })
+    }
+
+    /// True when the height change from `from` to `to` is within the actor
+    /// step limit. Grids without heights always allow the transition.
+    pub fn step_allowed(&self, from: GridCoord, to: GridCoord) -> bool {
+        let (Some(from_h), Some(to_h)) =
+            (self.height_at(from.x, from.y), self.height_at(to.x, to.y))
+        else {
+            return true;
+        };
+        to_h.saturating_sub(from_h) <= crate::world::MAX_ACTOR_STEP_HEIGHT
     }
 
     /// Surface at a [`GridCoord`].
@@ -486,7 +526,11 @@ impl NavGrid {
             return None;
         }
         let cells = supercover_cells(from, to, start, goal)?;
-        if cells.iter().all(|cell| self.walkable_coord(*cell)) {
+        if cells.iter().all(|cell| self.walkable_coord(*cell))
+            && cells
+                .windows(2)
+                .all(|pair| self.step_allowed(pair[0], pair[1]))
+        {
             Some(cells)
         } else {
             None
@@ -596,6 +640,12 @@ impl NavGrid {
                 if !self.walkable(nx_u, ny_u) {
                     continue;
                 }
+                if !self.step_allowed(
+                    GridCoord::new(cx as u32, cy as u32),
+                    GridCoord::new(nx_u, ny_u),
+                ) {
+                    continue;
+                }
                 let next = ny as usize * self.width as usize + nx as usize;
                 if closed[next] {
                     continue;
@@ -644,6 +694,12 @@ impl NavGrid {
                 let nx_u = nx as u32;
                 let ny_u = ny as u32;
                 if !self.walkable(nx_u, ny_u) {
+                    continue;
+                }
+                if !self.step_allowed(
+                    GridCoord::new(cx as u32, cy as u32),
+                    GridCoord::new(nx_u, ny_u),
+                ) {
                     continue;
                 }
                 let next = ny as usize * self.width as usize + nx as usize;
@@ -835,6 +891,30 @@ impl PathProvider for NavGrid {
         NavGrid::direct_segment_clear(self, from, to)
     }
 
+    fn step_allowed(&self, from: WorldPoint, to: WorldPoint) -> bool {
+        if self.heights.is_none() {
+            return true;
+        }
+        if !from.is_finite() || !to.is_finite() {
+            return false;
+        }
+        let (Some(start), Some(goal)) = (from.to_cell(), to.to_cell()) else {
+            return false;
+        };
+        if !self.in_bounds(start.x, start.y) || !self.in_bounds(goal.x, goal.y) {
+            return false;
+        }
+        if start == goal {
+            return true;
+        }
+        let Some(cells) = supercover_cells(from, to, start, goal) else {
+            return false;
+        };
+        cells
+            .windows(2)
+            .all(|pair| self.step_allowed(pair[0], pair[1]))
+    }
+
     fn is_walkable_cell(&self, cell: GridCoord) -> bool {
         self.walkable_coord(cell)
     }
@@ -845,6 +925,22 @@ impl PathProvider for NavGrid {
 
     fn grid_bounds(&self) -> Option<(u32, u32)> {
         Some((self.width, self.height))
+    }
+
+    fn find_path_ignoring_steps(
+        &self,
+        from: WorldPoint,
+        to: WorldPoint,
+    ) -> Result<Path, PathError> {
+        let mut grid = self.clone();
+        grid.heights = None;
+        grid.find_path(from, to)
+    }
+
+    fn find_direct_path_ignoring_steps(&self, from: WorldPoint, to: WorldPoint) -> Option<Path> {
+        let mut grid = self.clone();
+        grid.heights = None;
+        grid.find_direct_path(from, to)
     }
 }
 
@@ -978,6 +1074,27 @@ pub trait PathProvider {
     /// Grid dimensions when the provider has finite bounds.
     fn grid_bounds(&self) -> Option<(u32, u32)> {
         None
+    }
+
+    /// True when moving from `from` to `to` respects the provider's vertical
+    /// step limits. Providers without height data allow all steps.
+    fn step_allowed(&self, _from: WorldPoint, _to: WorldPoint) -> bool {
+        true
+    }
+
+    /// Path request variant used by scripted `MoveC`/`MoveCDir` controllers
+    /// that preserves cutscene traversal across terrain steps.
+    fn find_path_ignoring_steps(
+        &self,
+        from: WorldPoint,
+        to: WorldPoint,
+    ) -> Result<Path, PathError> {
+        self.find_path(from, to)
+    }
+
+    /// Direct-segment path variant used by scripted cutscene movement.
+    fn find_direct_path_ignoring_steps(&self, from: WorldPoint, to: WorldPoint) -> Option<Path> {
+        self.find_direct_path(from, to)
     }
 }
 

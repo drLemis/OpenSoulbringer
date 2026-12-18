@@ -530,7 +530,7 @@ impl GameSession {
             if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
                 continue;
             }
-            let Some(position) = door_world_position(door) else {
+            let Some(position) = door_world_position(door, player_pos) else {
                 continue;
             };
             let dist_sq = raw_distance_sq(player_pos, position);
@@ -1723,7 +1723,7 @@ impl GameSession {
             .doors()
             .filter(|door| door.map.eq_ignore_ascii_case(&level) && !door.is_not_a_door())
             .filter_map(|door| {
-                let position = door_world_position(door)?;
+                let position = door_world_position(door, player_pos)?;
                 let dist_sq = raw_distance_sq(player_pos, position);
                 if (dist_sq as f64) > max_sq {
                     return None;
@@ -1803,7 +1803,7 @@ impl GameSession {
                         .any(|key| key.eq_ignore_ascii_case(key_object_id))
             })
             .filter_map(|door| {
-                let position = door_world_position(door)?;
+                let position = door_world_position(door, player_pos)?;
                 let dist_sq = raw_distance_sq(player_pos, position);
                 ((dist_sq as f64) <= max_sq).then_some((dist_sq, door.id))
             })
@@ -1833,7 +1833,12 @@ impl GameSession {
                 range: WORLD_INTERACT_RANGE,
             };
         }
-        if let Some(position) = door_world_position(&door) {
+        let player_pos = self
+            .entities
+            .find_character_by_name("P")
+            .map(|player| player.position)
+            .unwrap_or_default();
+        if let Some(position) = door_world_position(&door, player_pos) {
             if let Some(outcome) = self.player_distance_outcome(&door.name, position) {
                 return outcome;
             }
@@ -2178,19 +2183,15 @@ fn distance_from_sq(dist_sq: i64) -> f32 {
     (dist_sq as f64).sqrt() as f32
 }
 
-/// Ground position of a door: component token order is `x, z(height), y` in
-/// the observed retail `doors.dat` data.
-fn door_world_position(door: &Door) -> Option<WorldPosition> {
-    for component in &door.components {
-        if !component.is_present() || component.closed_position == [0, 0, 0] {
-            continue;
-        }
-        let x = component.closed_position[0].min(u32::from(u16::MAX)) as u16;
-        let y = component.closed_position[2].min(u32::from(u16::MAX)) as u16;
-        let z = component.closed_position[1].min(i32::MAX as u32) as i32;
-        return Some(WorldPosition::new(x, y, z));
-    }
-    None
+/// Nearest present component ground position of a door in raw world units
+/// from the serialized `(x, height, y)` token order.
+fn door_world_position(door: &Door, player: WorldPosition) -> Option<WorldPosition> {
+    let position = door.nearest_ground_position(f32::from(player.x), f32::from(player.y))?;
+    Some(WorldPosition::new(
+        position[0].round().clamp(0.0, f32::from(u16::MAX)) as u16,
+        position[1].round().clamp(0.0, f32::from(u16::MAX)) as u16,
+        position[2].round().clamp(i32::MIN as f32, i32::MAX as f32) as i32,
+    ))
 }
 
 fn collect_inventory_refs(

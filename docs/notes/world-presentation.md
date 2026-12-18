@@ -25,11 +25,16 @@ tick. Script and session state now changes the rendered scene.
   `justinside`; explicit `ext`/`outside` zones win if rectangles overlap. When
   indoors, all precipitation is suppressed regardless of outdoor cues.
 - **Doors:** `door_visual_states` exposes the active-map door state, closed
-  ratio, matched object placement indices, and interpolated center. Matched
-  door objects use `closed_ratio` to interpolate position and rotation through
-  `build_objects_with_placements`. Doors without a loaded model use a small
-  projected panel marker. Closed doors block `move_player` within 64 world
-  units of a component center. Open doors do not block movement.
+  ratio, matched object placement indices, and interpolated center. Component
+  triples use serialized order `(x, height, y)` and ground order
+  `(x, y, height)`. Matched door objects use `closed_ratio` to interpolate
+  position and rotation through `build_objects_with_placements` (shortest
+  wrapped angle). This fixes `eriv` `smithdr.ob` smithy leaves and `door1.ob`
+  placement. Doors without a loaded model use a small projected panel marker.
+  Closed and locked doors block `move_player` and line of sight with their
+  oriented `.col` leaf shape, with a 32-unit center fallback. Open doors do not
+  block. Multi-component doors use the nearest component for interaction
+  range. See `docs/notes/collision-doors.md`.
 - **Carts:** `cart_visual_states` exposes cart id, position, direction, and
   move count. A cart that matches a `.dat` placement moves that object model.
   Other carts use a projected crate marker. `MoveCart` changes the visible
@@ -101,5 +106,7 @@ tick. Script and session state now changes the rendered scene.
   outdoor weather.
 - FX markers show record position and timing classes only. Exact original
   effect sprites and durations remain open research.
-- Door blocking uses a simple 64-unit radius per component center. It is not
-  a full swept collision solver.
+- Door blocking uses the `.col` leaf rectangle with a 32-unit center fallback
+  when no `.col` shape exists. It is not a full solved collision response for
+  every rotated corner. See `docs/notes/collision-doors.md` for movement
+  collision, roof/wall step limits, and `.col` blocking.

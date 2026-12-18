@@ -227,8 +227,9 @@ fn opening_door_changes_closed_ratio_visible_state_and_frame() {
     spawn.closed_ratio = Some(1.0);
     spawn.components = vec![DoorComponent {
         object_index: 0,
-        closed_position: [300, 200, 120],
-        open_position: [360, 200, 120],
+        // Serialized door component order is (x, height, y).
+        closed_position: [300, 120, 200],
+        open_position: [360, 120, 200],
         angle_1: 0.0,
         angle_2: 1.0,
     }];

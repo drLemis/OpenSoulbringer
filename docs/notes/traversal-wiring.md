@@ -119,7 +119,9 @@ refresh. Keep that call order when #85 changes the precedence.
   stay covered by existing P1 tests.
 - Cart state still resets from `rtr.dat` on save load; cart persistence is not
   part of this task.
-- There is no door collision blocking yet. Door state and `closed_ratio` are
-  coherent for the presentation layer.
-- `MoveC_1tel` keeps its existing same-map named placement behavior. Map travel
-  from the window comes from `tele.dat` trigger rectangles through `session.tick`.
+- Closed and locked doors block movement through their `.col` leaf shapes.
+  `move_player` checks closed doors with the shared collision sweep.
+- Movement now rejects wall/roof cells (shape-0 `.spt` cells and excessive
+  step-ups) and static `.col` objects. See `docs/notes/collision-doors.md`.
+- `MoveCart` keeps its existing cart riding behavior; cart collision uses the
+  existing circle fallback.
