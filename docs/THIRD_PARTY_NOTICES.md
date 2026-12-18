@@ -1,6 +1,8 @@
 # OpenSoulbringer Third-Party Notices
 
-Status: release notice, 2026-12-17.
+Status: release notice, 2026-12-18.
+
+OpenSoulbringer is licensed under the **MIT License** (see `LICENSE`).
 
 OpenSoulbringer uses third-party Rust crates. The table lists direct
 dependencies declared in `Cargo.toml` plus the `egui` and `glow` crates that
@@ -26,6 +28,4 @@ columns come from `Cargo.lock` and `cargo metadata --format-version 1 --locked
 
 `Cargo.lock` records the full locked transitive dependency graph. The release
 candidate must include the full license texts required by the selected license
-for each distributed crate before a public release. The project license
-decision is pending, and the repository has no `LICENSE` file as of
-2026-12-17. See `DATA_POLICY.md`.
+for each distributed crate before a public release. See `DATA_POLICY.md`.

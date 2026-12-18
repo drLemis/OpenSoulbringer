@@ -19,6 +19,7 @@ mod presentation;
 mod script_state;
 mod snapshot;
 mod state;
+mod traversal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -74,6 +75,7 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
+pub use traversal::{CartView, DoorOutcome, TraversalOutcome};\npub use crate::entity::{DoorState, DoorId};\npub use crate::entity::{DoorState, DoorId};
 
 use audio_state::SessionAudio;
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
@@ -2277,3 +2279,8 @@ fn _keep_imports(
     _: &VoicePartMap,
 ) {
 }
+
+
+
+
+
