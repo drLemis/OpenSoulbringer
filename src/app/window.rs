@@ -13,6 +13,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::config::{CliOverrides, DisplayMode};
+use crate::config::SaveOptions;
+use crate::dialogue::TimingModel;
 use crate::entity::CharacterId;
 use crate::inventory::ItemCategory;
 use crate::render3d::{CURSOR_DEST, Camera, quantize_rgb565_buffer};
@@ -56,10 +58,11 @@ use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
 };
 use super::inventory_view::InventoryViewOptions;
+use super::parity::OptionsValues;
 use super::play_model::WindowMapModel;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
-    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
+    Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
     credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
     examine_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
     journal_view_from_session, list_save_slots, load_save_slot, message_popup_view,
@@ -88,6 +91,17 @@ const WINDOWED_START_MAP: &str = "eriv";
 /// priority over arrow movement. This matches the interaction/awareness range
 /// approximation until the original target-key context rule is captured.
 const TARGET_CONTEXT_RANGE: f32 = 1200.0;
+
+/// Map the original Text Display control to the deterministic dialogue timing
+/// model. Medium keeps the original default model.
+fn dialogue_timing_for_text_display(setting: crate::config::TextDisplaySetting) -> TimingModel {
+    match setting {
+        crate::config::TextDisplaySetting::Fast => TimingModel::new(0, 0, 1),
+        crate::config::TextDisplaySetting::Medium => TimingModel::default(),
+        crate::config::TextDisplaySetting::Slow => TimingModel::new(2, 0, 1),
+        crate::config::TextDisplaySetting::Click => TimingModel::new(6, 0, 1),
+    }
+}
 
 /// Convert held movement input into a rounded fixed-step world delta.
 ///
@@ -324,13 +338,18 @@ impl GameWindowApp {
     fn new(
         args: &PlayArgs,
         ctx: AppContext,
-        session: GameSession,
+        mut session: GameSession,
         audio: AudioRuntime,
         render_config: RenderConfig,
         window_width: u32,
         window_height: u32,
     ) -> Self {
         let qol = &ctx.resolved.effective.qol;
+        session
+            .dialogue_mut()
+            .set_timing(dialogue_timing_for_text_display(
+                ctx.resolved.effective.options.text_display,
+            ));
         let number_choices = qol.number_choices;
         let (mut bindings, binding_warnings) = BindingMap::from_qol(qol);
         bindings.apply_target_arrow_policy(TargetArrowPolicy::DEFAULT);
@@ -342,7 +361,7 @@ impl GameWindowApp {
         let dialogue_render_options = dialogue_render_options_from_qol(qol);
         let dialogue_log_enabled = qol.dialogue_log;
         let inventory_options = InventoryViewOptions::from_qol(qol);
-        let inventory_tooltips = qol.item_tooltips;
+        let inventory_tooltips = qol.item_tooltips && ctx.resolved.effective.options.tooltips;
         let quicksave_enabled = ctx.resolved.effective.save.quicksave;
         let present_options = present_options_from_display(&ctx.resolved.effective.display);
         let config_path = ctx.resolved.config_path.path.clone();
@@ -892,6 +911,7 @@ impl GameWindowApp {
         self.in_game = true;
         self.transition = None;
         self.transition_accumulated = Duration::ZERO;
+        self.apply_runtime_options();
         self.screens.clear();
         self.hovered_dialogue_row = None;
         self.hovered_target = None;
@@ -1060,6 +1080,80 @@ impl GameWindowApp {
             )));
     }
 
+    /// Apply effective options that have live consumers (audio buses,
+    /// inventory tooltip gate, dialogue text timing).
+    fn apply_runtime_options(&mut self) {
+        let effective = self.ctx.resolved.effective.clone();
+        let volumes = effective.to_audio_volumes();
+        self.audio.apply_base_volumes(volumes);
+        self.session.audio_mut().set_volumes(volumes);
+        self.inventory_tooltips = effective.qol.item_tooltips && effective.options.tooltips;
+        self.session
+            .dialogue_mut()
+            .set_timing(dialogue_timing_for_text_display(
+                effective.options.text_display,
+            ));
+    }
+
+    /// Commit edited options through the profile-aware config path and apply
+    /// them live. Writes the config atomically with the existing save helper.
+    fn apply_options_values(&mut self, values: &OptionsValues) -> Result<(), String> {
+        let previous = self.ctx.resolved.effective.clone();
+        let mut edited = previous.clone();
+        values.apply_to_effective(&mut edited);
+        if edited == previous {
+            return Ok(());
+        }
+        edited
+            .validate_with_source("options")
+            .map_err(|error| error.to_string())?;
+        let path = self.ctx.resolved.config_path.path.clone();
+        let mut base = self.ctx.resolved.base_config.clone();
+        base.commit_effective_changes(&edited.profile, &previous, &edited)
+            .map_err(|error| error.to_string())?;
+        base.save_file(&path, &SaveOptions::default())
+            .map_err(|error| error.to_string())?;
+        self.ctx.resolved.base_config = base;
+        self.ctx.resolved.effective = edited.clone();
+        self.ctx.resolved.parity_affecting = edited.parity_affecting();
+        self.ctx.resolved.config_exists = true;
+        self.ctx.resolved.config_sha256 = crate::config::sha256_file_or_empty(&path);
+        self.apply_runtime_options();
+        Ok(())
+    }
+
+    /// Persist/apply an options edit if the Options screen changed values
+    /// during the last input dispatch.
+    fn sync_options_after_change(&mut self, before: Option<OptionsValues>) {
+        let Some(before) = before else {
+            return;
+        };
+        let Some(after) = self.screens.options_values() else {
+            return;
+        };
+        if after == before {
+            return;
+        }
+        if let Err(error) = self.apply_options_values(&after) {
+            self.screens
+                .push_message("Error saving options!", error);
+        }
+    }
+
+    fn dispatch_screen_input(&mut self, input: ScreenInput, event_loop: &ActiveEventLoop) {
+        let before = self.screens.options_values();
+        let outcome = self.screens.handle_input(input);
+        self.sync_options_after_change(before);
+        self.handle_screen_outcome(outcome, event_loop);
+    }
+
+    fn dispatch_screen_click(&mut self, x: f32, y: f32, event_loop: &ActiveEventLoop) {
+        let before = self.screens.options_values();
+        let outcome = self.screens.pointer_click(x, y);
+        self.sync_options_after_change(before);
+        self.handle_screen_outcome(outcome, event_loop);
+    }
+
     fn open_credits_screen(&mut self) {
         self.status = None;
         let state = CreditsState::from_context(&self.ctx.resolved.effective, &self.ctx.game_root);
@@ -1164,7 +1258,14 @@ impl GameWindowApp {
     }
 
     fn save_slot_from_screen(&mut self, slot: i32) {
-        match save_menu_slot(&self.ctx, &mut self.session, slot, None, None) {
+        let name = self.screens.take_pending_save_name();
+        match save_menu_slot(
+            &self.ctx,
+            &mut self.session,
+            slot,
+            name.as_deref(),
+            None,
+        ) {
             Ok(dir) => {
                 let slots = list_save_slots(&self.ctx, SlotListPurpose::SaveGame);
                 if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
@@ -1546,6 +1647,30 @@ impl GameWindowApp {
         if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
             return;
         }
+        if self.screens.name_entry_active() {
+            match code {
+                KeyCode::Escape => {
+                    self.screens.cancel_name_entry();
+                    return;
+                }
+                KeyCode::Backspace => {
+                    self.screens.backspace_name();
+                    return;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.dispatch_screen_input(ScreenInput::Confirm, event_loop);
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(text) = event.text.as_deref() {
+                let printable: String = text.chars().filter(|ch| !ch.is_control()).collect();
+                if !printable.is_empty() {
+                    self.screens.type_name_text(&printable);
+                }
+            }
+            return;
+        }
         let actions = self.bindings.actions_for_key(code);
         let target_action = actions.iter().copied().find(|action| {
             matches!(
@@ -1599,8 +1724,7 @@ impl GameWindowApp {
         if !self.in_game {
             if !self.screens.is_empty() {
                 if let Some(input) = screen_input_for_actions(&actions) {
-                    let outcome = self.screens.handle_input(input);
-                    self.handle_screen_outcome(outcome, event_loop);
+                    self.dispatch_screen_input(input, event_loop);
                 }
                 return;
             }
@@ -1659,8 +1783,7 @@ impl GameWindowApp {
                     self.perform_inventory_action(action);
                     return;
                 }
-                let outcome = self.screens.handle_input(input);
-                self.handle_screen_outcome(outcome, event_loop);
+                self.dispatch_screen_input(input, event_loop);
             }
             return;
         }
@@ -1780,8 +1903,7 @@ impl GameWindowApp {
                 self.perform_inventory_action(action);
                 return;
             }
-            let outcome = self.screens.pointer_click(cx, cy);
-            self.handle_screen_outcome(outcome, event_loop);
+            self.dispatch_screen_click(cx, cy, event_loop);
             return;
         }
         if !self.in_game {

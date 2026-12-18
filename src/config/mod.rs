@@ -298,6 +298,111 @@ impl InventorySort {
     }
 }
 
+/// Blood effect setting from the original in-game Options screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BloodSetting {
+    /// Full blood and limb effects.
+    Gore,
+    /// Reduced blood and no limb removal (original default).
+    #[default]
+    Normal,
+    /// No blood; hit effects remain.
+    Off,
+}
+
+impl BloodSetting {
+    /// All values in manual order.
+    pub const ALL: [Self; 3] = [Self::Gore, Self::Normal, Self::Off];
+
+    /// Stable lowercase name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gore => "gore",
+            Self::Normal => "normal",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parse a case-insensitive name.
+    pub fn parse_name(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.as_str() == value.trim().to_ascii_lowercase())
+    }
+}
+
+/// Visual effect density setting from the original in-game Options screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EffectsSetting {
+    /// Highest effect density.
+    High,
+    /// Default effect density (original default).
+    #[default]
+    Normal,
+    /// Reduced effect density.
+    Low,
+}
+
+impl EffectsSetting {
+    /// All values in manual order.
+    pub const ALL: [Self; 3] = [Self::High, Self::Normal, Self::Low];
+
+    /// Stable lowercase name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    /// Parse a case-insensitive name.
+    pub fn parse_name(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.as_str() == value.trim().to_ascii_lowercase())
+    }
+}
+
+/// Dialogue text timing setting from the original in-game Options screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TextDisplaySetting {
+    /// Fast text advance.
+    Fast,
+    /// Text follows the default speech duration (original default).
+    #[default]
+    Medium,
+    /// Longer text display.
+    Slow,
+    /// Text remains until a click.
+    Click,
+}
+
+impl TextDisplaySetting {
+    /// All values in manual order.
+    pub const ALL: [Self; 4] = [Self::Fast, Self::Medium, Self::Slow, Self::Click];
+
+    /// Stable lowercase name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Medium => "medium",
+            Self::Slow => "slow",
+            Self::Click => "click",
+        }
+    }
+
+    /// Parse a case-insensitive name.
+    pub fn parse_name(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.as_str() == value.trim().to_ascii_lowercase())
+    }
+}
+
 fn is_empty_map(map: &BTreeMap<String, toml::Value>) -> bool {
     map.is_empty()
 }
@@ -622,6 +727,64 @@ pub struct AudioOverride {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
+/// `[options]` section for the original in-game Options controls.
+///
+/// Audio gains for the Music, Sfx, and Speech sliders live in `[audio]`
+/// (`music`, `sfx`, `voice`). Defaults preserve original behavior.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OptionsSection {
+    /// Blood effect setting (default `normal`).
+    pub blood: BloodSetting,
+    /// Visual effect density (default `normal`).
+    pub effects: EffectsSetting,
+    /// Interface tooltips enabled (default `true`).
+    pub tooltips: bool,
+    /// Dialogue text timing (default `medium`).
+    pub text_display: TextDisplaySetting,
+    /// Run whenever possible without holding Shift or double-clicking (default `false`).
+    pub always_run: bool,
+    /// Unknown keys preserved.
+    #[serde(flatten, skip_serializing_if = "is_empty_map")]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+impl Default for OptionsSection {
+    fn default() -> Self {
+        Self {
+            blood: BloodSetting::Normal,
+            effects: EffectsSetting::Normal,
+            tooltips: true,
+            text_display: TextDisplaySetting::Medium,
+            always_run: false,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Partial `[profiles.<name>.options]` override.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OptionsOverride {
+    /// Blood setting override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blood: Option<BloodSetting>,
+    /// Effects setting override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<EffectsSetting>,
+    /// Tooltips override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltips: Option<bool>,
+    /// Text display override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_display: Option<TextDisplaySetting>,
+    /// Always-run override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_run: Option<bool>,
+    /// Unknown keys preserved.
+    #[serde(flatten, skip_serializing_if = "is_empty_map")]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
 /// Partial `[profiles.<name>.save]` override.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SaveOverride {
@@ -718,6 +881,9 @@ pub struct Profile {
     /// Partial qol section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qol: Option<QolOverride>,
+    /// Partial options section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<OptionsOverride>,
     /// Unknown profile keys preserved.
     #[serde(flatten, skip_serializing_if = "is_empty_map")]
     pub extra: BTreeMap<String, toml::Value>,
@@ -752,6 +918,9 @@ pub struct Config {
     /// `[qol]` section.
     #[serde(default)]
     pub qol: QolSection,
+    /// `[options]` section (original in-game Options controls).
+    #[serde(default)]
+    pub options: OptionsSection,
     /// Optional partial profile overrides.
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
@@ -772,6 +941,7 @@ impl Default for Config {
             save: SaveSection::default(),
             language: LanguageSection::default(),
             qol: QolSection::default(),
+            options: OptionsSection::default(),
             profiles: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -799,6 +969,8 @@ pub struct EffectiveSettings {
     pub language: LanguageSection,
     /// Effective qol section.
     pub qol: QolSection,
+    /// Effective options section.
+    pub options: OptionsSection,
 }
 
 impl EffectiveSettings {
@@ -881,6 +1053,7 @@ impl EffectiveSettings {
             save: self.save.clone(),
             language: self.language.clone(),
             qol: self.qol.clone(),
+            options: self.options.clone(),
             profiles: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -1104,6 +1277,7 @@ impl Config {
             save: self.save.clone(),
             language: self.language.clone(),
             qol: self.qol.clone(),
+            options: self.options.clone(),
         }
     }
 
@@ -1398,6 +1572,23 @@ fn apply_profile(effective: &mut EffectiveSettings, profile: &Profile) {
         }
         if let Some(value) = qol.item_tooltips {
             effective.qol.item_tooltips = value;
+        }
+    }
+    if let Some(options) = &profile.options {
+        if let Some(value) = options.blood {
+            effective.options.blood = value;
+        }
+        if let Some(value) = options.effects {
+            effective.options.effects = value;
+        }
+        if let Some(value) = options.tooltips {
+            effective.options.tooltips = value;
+        }
+        if let Some(value) = options.text_display {
+            effective.options.text_display = value;
+        }
+        if let Some(value) = options.always_run {
+            effective.options.always_run = value;
         }
     }
 }
@@ -1805,6 +1996,36 @@ pub fn apply_set(
         "qol.item_tooltips" => {
             effective.qol.item_tooltips = parse_set_bool(key, value)?;
         }
+        "options.blood" => {
+            effective.options.blood = parse_set_enum(
+                key,
+                value,
+                "gore, normal, off",
+                BloodSetting::parse_name,
+            )?;
+        }
+        "options.effects" => {
+            effective.options.effects = parse_set_enum(
+                key,
+                value,
+                "high, normal, low",
+                EffectsSetting::parse_name,
+            )?;
+        }
+        "options.tooltips" => {
+            effective.options.tooltips = parse_set_bool(key, value)?;
+        }
+        "options.text_display" => {
+            effective.options.text_display = parse_set_enum(
+                key,
+                value,
+                "fast, medium, slow, click",
+                TextDisplaySetting::parse_name,
+            )?;
+        }
+        "options.always_run" => {
+            effective.options.always_run = parse_set_bool(key, value)?;
+        }
         "data.recent" => {
             return Err(set_error(
                 key,
@@ -1833,6 +2054,7 @@ fn commit_sections_base(
     commit_save_base(&mut config.save, previous, edited);
     commit_language_base(&mut config.language, previous, edited);
     commit_qol_base(&mut config.qol, previous, edited);
+    commit_options_base(&mut config.options, previous, edited);
 }
 
 fn commit_render_base(
@@ -1979,6 +2201,28 @@ fn commit_qol_base(
     }
 }
 
+fn commit_options_base(
+    target: &mut OptionsSection,
+    previous: &EffectiveSettings,
+    edited: &EffectiveSettings,
+) {
+    if previous.options.blood != edited.options.blood {
+        target.blood = edited.options.blood;
+    }
+    if previous.options.effects != edited.options.effects {
+        target.effects = edited.options.effects;
+    }
+    if previous.options.tooltips != edited.options.tooltips {
+        target.tooltips = edited.options.tooltips;
+    }
+    if previous.options.text_display != edited.options.text_display {
+        target.text_display = edited.options.text_display;
+    }
+    if previous.options.always_run != edited.options.always_run {
+        target.always_run = edited.options.always_run;
+    }
+}
+
 fn commit_sections_profile(
     profile: &mut Profile,
     previous: &EffectiveSettings,
@@ -2110,6 +2354,26 @@ fn commit_sections_profile(
         }
         if previous.qol.item_tooltips != edited.qol.item_tooltips {
             target.item_tooltips = Some(edited.qol.item_tooltips);
+        }
+    }
+    if previous.options != edited.options {
+        let target = profile
+            .options
+            .get_or_insert_with(OptionsOverride::default);
+        if previous.options.blood != edited.options.blood {
+            target.blood = Some(edited.options.blood);
+        }
+        if previous.options.effects != edited.options.effects {
+            target.effects = Some(edited.options.effects);
+        }
+        if previous.options.tooltips != edited.options.tooltips {
+            target.tooltips = Some(edited.options.tooltips);
+        }
+        if previous.options.text_display != edited.options.text_display {
+            target.text_display = Some(edited.options.text_display);
+        }
+        if previous.options.always_run != edited.options.always_run {
+            target.always_run = Some(edited.options.always_run);
         }
     }
 }

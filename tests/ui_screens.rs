@@ -351,7 +351,7 @@ fn screen_input_mapping_and_pause_message_transitions_are_deterministic() {
 }
 
 #[test]
-fn slot_list_navigation_hit_testing_and_overwrite_confirmation() {
+fn slot_list_navigation_hit_testing_and_confirmation_flow() {
     let slots = vec![
         slot_info(0, false, "Hero", SlotStatus::Valid, true),
         slot_info(1, false, "(empty)", SlotStatus::Empty, false),
@@ -376,7 +376,7 @@ fn slot_list_navigation_hit_testing_and_overwrite_confirmation() {
 
     let mut stack = ScreenStack::new();
     stack.push(Screen::LoadGame(state));
-    // Empty slot shows the hardened error popup instead of loading.
+    // Invalid rows still show the hardened error popup instead of a prompt.
     let row1 = slot_row_rect(1);
     stack.pointer_move(row1.x + 4.0, row1.y + 4.0);
     let Some(Screen::LoadGame(state)) = stack.top() else {
@@ -399,7 +399,6 @@ fn slot_list_navigation_hit_testing_and_overwrite_confirmation() {
     );
     assert!(matches!(stack.top(), Some(Screen::LoadGame(_))));
 
-    // Corrupt slot also shows an error message.
     let row2 = slot_row_rect(2);
     assert_eq!(
         stack.pointer_click(row2.x + 4.0, row2.y + 4.0),
@@ -413,86 +412,119 @@ fn slot_list_navigation_hit_testing_and_overwrite_confirmation() {
     stack.pointer_click(MESSAGE_OK_RECT.x + 1.0, MESSAGE_OK_RECT.y + 1.0);
     assert!(matches!(stack.top(), Some(Screen::LoadGame(_))));
 
-    // Valid slot activates through keyboard and number keys.
+    // Load needs Yes/No confirmation: No/Back returns, Yes loads.
     assert_eq!(
         stack.handle_input(ScreenInput::Digit(1)),
+        ScreenOutcome::None
+    );
+    {
+        let Some(Screen::LoadGame(state)) = stack.top() else {
+            panic!("load prompt");
+        };
+        assert_eq!(state.overwrite.as_ref().map(|o| o.slot), Some(0));
+        assert!(state.overwrite.as_ref().unwrap().yes_selected);
+        let view = slot_list_screen_view(state, SlotListPurpose::LoadGame);
+        assert!(view.overwrite.is_some());
+    }
+    assert_eq!(stack.handle_input(ScreenInput::Left), ScreenOutcome::None);
+    {
+        let Some(Screen::LoadGame(state)) = stack.top() else {
+            panic!("load prompt");
+        };
+        assert!(!state.overwrite.as_ref().unwrap().yes_selected);
+    }
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert!(matches!(stack.top(), Some(Screen::LoadGame(state)) if state.overwrite.is_none()));
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::None);
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Yes),
         ScreenOutcome::LoadSlot(0)
     );
     assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::Closed);
     assert!(stack.is_empty());
 
-    // Save screen starts on the first empty slot and asks before overwriting.
+    // Save starts on the first empty slot; select the occupied slot to test
+    // the overwrite wording/prompt path for slot -> typed name -> Yes/No.
     let mut save_state = SlotListState::for_save(slots);
     assert_eq!(save_state.selected, 1);
     save_state.move_selection(-1);
     assert_eq!(save_state.selected, 0);
     stack.push(Screen::SaveGame(save_state));
-    assert_eq!(
-        stack.handle_input(ScreenInput::Confirm),
-        ScreenOutcome::None
-    );
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
     let Some(Screen::SaveGame(state)) = stack.top() else {
-        panic!("save screen");
+        panic!("save name entry");
     };
-    let overwrite = state.overwrite.as_ref().expect("overwrite confirm");
-    assert_eq!(overwrite.slot, 0);
-    assert!(overwrite.yes_selected);
-    // Back cancels the overwrite prompt without closing the save screen.
-    assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::None);
+    assert!(state.name_entry.is_some());
+    // Blank name stays in entry.
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert!(stack.top().is_some_and(
+        |screen| matches!(screen, Screen::SaveGame(state) if state.name_entry.is_some())
+    ));
+    assert!(stack.type_name_text("Tower Run"));
+    assert!(stack.backspace_name());
+    assert!(stack.type_name_text("2"));
+    {
+        let Some(Screen::SaveGame(state)) = stack.top() else {
+            panic!("save name entry");
+        };
+        let view = slot_list_screen_view(state, SlotListPurpose::SaveGame);
+        assert!(view.name_entry.is_some());
+        assert_eq!(view.name_entry.as_ref().unwrap().name, "Tower Ru2");
+    }
+    // Submitting opens Yes/No save confirmation; No cancels without outcome.
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    {
+        let Some(Screen::SaveGame(state)) = stack.top() else {
+            panic!("save confirm");
+        };
+        assert!(state.overwrite.is_some());
+        assert_eq!(state.pending_name.as_deref(), Some("Tower Ru2"));
+    }
+    assert_eq!(stack.handle_input(ScreenInput::Left), ScreenOutcome::None);
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
     let Some(Screen::SaveGame(state)) = stack.top() else {
         panic!("save screen");
     };
     assert!(state.overwrite.is_none());
-    assert_eq!(
-        stack.handle_input(ScreenInput::Confirm),
-        ScreenOutcome::None
-    );
-    // No keeps the prompt closed; Yes returns the save slot outcome.
-    assert_eq!(stack.handle_input(ScreenInput::Left), ScreenOutcome::None);
-    assert_eq!(
-        stack.handle_input(ScreenInput::Confirm),
-        ScreenOutcome::None
-    );
-    assert_eq!(
-        stack.handle_input(ScreenInput::Confirm),
-        ScreenOutcome::None
-    );
+    assert!(state.pending_name.is_none());
+    // Enter again, type Final, confirm Yes -> SaveSlot with pending name.
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert!(stack.type_name_text("Final"));
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
     assert_eq!(
         stack.handle_input(ScreenInput::Confirm),
         ScreenOutcome::SaveSlot(0)
     );
-    // Empty slot saves directly without confirmation.
+    assert_eq!(stack.take_pending_save_name().as_deref(), Some("Final"));
+
+    // Pointer flow: row click -> name entry -> confirm -> No/Yes buttons.
     let row1 = slot_row_rect(1);
     assert_eq!(
         stack.pointer_click(row1.x + 4.0, row1.y + 4.0),
-        ScreenOutcome::SaveSlot(1)
+        ScreenOutcome::None
     );
-
-    // Overwrite popup mouse yes/no and Back button.
-    let Some(Screen::SaveGame(state)) = stack.top_mut() else {
-        panic!("save screen");
-    };
-    state.overwrite = Some(opensoulbringer::app::screens::OverwriteState {
-        slot: 0,
-        yes_selected: true,
-    });
+    assert!(stack.name_entry_active());
+    assert!(stack.type_name_text("Pointer"));
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
     assert_eq!(
         stack.pointer_click(OVERWRITE_NO_RECT.x + 2.0, OVERWRITE_NO_RECT.y + 2.0),
         ScreenOutcome::None
     );
-    let Some(Screen::SaveGame(state)) = stack.top_mut() else {
-        panic!("save screen");
-    };
-    assert!(state.overwrite.is_none());
-    state.overwrite = Some(opensoulbringer::app::screens::OverwriteState {
-        slot: 0,
-        yes_selected: true,
-    });
+    assert_eq!(
+        stack.pointer_click(row1.x + 4.0, row1.y + 4.0),
+        ScreenOutcome::None
+    );
+    assert!(stack.type_name_text("Pointer"));
+    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
     assert_eq!(
         stack.pointer_click(OVERWRITE_YES_RECT.x + 2.0, OVERWRITE_YES_RECT.y + 2.0),
-        ScreenOutcome::SaveSlot(0)
+        ScreenOutcome::SaveSlot(1)
     );
-    assert!(stack.top_mut().is_some());
+    assert_eq!(stack.take_pending_save_name().as_deref(), Some("Pointer"));
+
+    // Back button closes the slot list when no prompt/name entry is open.
     assert_eq!(
         stack.pointer_click(BACK_BUTTON_RECT.x + 2.0, BACK_BUTTON_RECT.y + 2.0),
         ScreenOutcome::Closed
@@ -526,52 +558,99 @@ item_tooltips = true
 "#,
     );
     let mut options = OptionsState::from_settings(&ctx.resolved.effective);
-    assert_eq!(options.selected_label(), Some("Profile"));
-    let option_value = |state: &OptionsState, wanted: &str| {
-        state.lines.iter().find_map(|line| match line {
-            opensoulbringer::app::screens::OptionsLine::Item { label, value }
-                if label == wanted =>
-            {
-                Some(value.clone())
-            }
-            _ => None,
-        })
-    };
-    assert_eq!(option_value(&options, "Invert X").as_deref(), Some("on"));
-    assert_eq!(option_value(&options, "Invert Y").as_deref(), Some("off"));
-    options.move_selection(1);
-    assert_eq!(options.selected_label(), Some("Schema version"));
-    // Headings are skipped.
-    let line = options.selected_line + 1;
-    assert!(matches!(
-        options.lines[line],
-        opensoulbringer::app::screens::OptionsLine::Heading(_)
-    ));
-    options.move_selection(1);
-    assert_eq!(options.selected_label(), Some("Window mode"));
+    assert_eq!(options.selected_label(), Some("Blood"));
+    assert_eq!(options.selected_value(), "Normal");
     let view = options_screen_view(&options);
-    assert!(view.lines.iter().any(|line| line.label == "Audio"
-        || line.label == "Display"
-        || line.value == "borderless"));
-    assert!(view.footer.contains("launcher"));
+    assert_eq!(view.lines.len(), 8);
+    let option_value = |state: &OptionsState, wanted: &str| {
+        options_screen_view(state)
+            .lines
+            .into_iter()
+            .find(|line| line.label == wanted)
+            .map(|line| line.value)
+    };
+    assert_eq!(option_value(&options, "Blood").as_deref(), Some("Normal"));
+    assert_eq!(option_value(&options, "Effects").as_deref(), Some("Normal"));
+    assert_eq!(option_value(&options, "Tooltips").as_deref(), Some("On"));
+    assert_eq!(
+        option_value(&options, "Text Display").as_deref(),
+        Some("Medium")
+    );
+    assert_eq!(
+        option_value(&options, "Always Run").as_deref(),
+        Some("Off")
+    );
+    assert_eq!(option_value(&options, "Music").as_deref(), Some("25%"));
+    assert_eq!(option_value(&options, "Sfx").as_deref(), Some("100%"));
+    assert_eq!(option_value(&options, "Speech").as_deref(), Some("75%"));
+    assert!(view.footer.contains("Left/Right"));
+    assert!(!view.footer.contains("launcher"));
+    assert!(!view.footer.contains("read-only"));
+
+    // Every control is editable and writes back to typed effective fields.
+    let before_edit = ctx.resolved.effective.clone();
+    let mut all = OptionsState::from_settings(&before_edit);
+    for index in 0..8 {
+        let label = all.selected_label().expect("control label").to_owned();
+        let before = all.selected_value();
+        let changed = all.adjust_left() || all.activate();
+        assert!(changed, "{label} must be editable");
+        assert_ne!(all.selected_value(), before, "{label} value changed");
+        if index < 7 {
+            all.move_selection(1);
+        }
+    }
+    let mut edited = before_edit.clone();
+    assert!(all.apply_to_effective(&mut edited));
+    assert_eq!(edited.options.blood, opensoulbringer::config::BloodSetting::Gore);
+    assert_eq!(edited.options.effects, opensoulbringer::config::EffectsSetting::High);
+    assert!(!edited.options.tooltips);
+    assert_eq!(
+        edited.options.text_display,
+        opensoulbringer::config::TextDisplaySetting::Fast
+    );
+    assert!(edited.options.always_run);
+    assert!(edited.audio.music < before_edit.audio.music);
+    assert!(edited.audio.sfx < before_edit.audio.sfx);
+    assert!(edited.audio.voice < before_edit.audio.voice);
+
+    options.move_selection(1);
+    assert_eq!(options.selected_label(), Some("Effects"));
+    assert!(options.adjust_left());
+    assert_eq!(option_value(&options, "Effects").as_deref(), Some("High"));
+    assert!(options.adjust_right());
+    assert_eq!(options.selected_label(), Some("Effects"));
 
     let mut stack = ScreenStack::new();
     stack.push(Screen::Options(options));
-    let profile_row = options_line_rect(1);
-    stack.pointer_move(profile_row.x + 1.0, profile_row.y + 1.0);
-    stack.pointer_click(profile_row.x + 1.0, profile_row.y + 1.0);
+    let effects_row = options_line_rect(1);
+    stack.pointer_move(effects_row.x + 1.0, effects_row.y + 1.0);
     let Some(Screen::Options(state)) = stack.top() else {
         panic!("options");
     };
-    assert_eq!(state.selected_label(), Some("Profile"));
-    // Selecting the last item scrolls the visible window.
-    for _ in 0..80 {
+    assert_eq!(state.hovered, Some(1));
+    // Clicking a control row selects it and steps it right.
+    let Some(Screen::Options(state)) = stack.top() else {
+        panic!("options");
+    };
+    assert_eq!(state.hovered, Some(1));
+    // Clicking a control row selects it and steps it right.
+    stack.pointer_click(effects_row.x + 1.0, effects_row.y + 1.0);
+    {
+        let Some(Screen::Options(state)) = stack.top() else {
+            panic!("options");
+        };
+        assert_eq!(state.selected_label(), Some("Effects"));
+        assert_eq!(state.selected_value(), "Low");
+    }
+    // Keyboard navigation wraps across all eight controls.
+    for _ in 0..8 {
         stack.handle_input(ScreenInput::Down);
     }
     let Some(Screen::Options(state)) = stack.top() else {
         panic!("options");
     };
-    assert!(state.scroll_top > 0);
+    assert_eq!(state.selected_label(), Some("Effects"));
     let view = options_screen_view(state);
     assert!(view.lines.iter().any(|line| line.selected));
     assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::Closed);
@@ -946,6 +1025,35 @@ fn inventory_and_journal_views_are_read_only_and_render_deterministically() {
             .chunks_exact(4)
             .any(|p| p[0] > 40 || p[1] > 40)
     );
+
+    // Name-entry and load confirmation prompts render deterministically.
+    let mut name_state = SlotListState::for_save(load_slots.clone());
+    name_state.name_entry = Some(opensoulbringer::app::screens::SlotNameEntryState {
+        slot: 1,
+        name: "Tower Run".to_owned(),
+    });
+    let name_view = slot_list_screen_view(&name_state, SlotListPurpose::SaveGame);
+    assert!(name_view.name_entry.is_some());
+    let name_frame = render_screen_once(&mut renderer, &assets, |r, a| {
+        draw_slot_list_screen(r, a, &name_view)
+    });
+    assert_eq!(
+        name_frame,
+        render_screen_once(&mut renderer, &assets, |r, a| {
+            draw_slot_list_screen(r, a, &name_view)
+        })
+    );
+    let mut load_prompt = SlotListState::for_load(load_slots.clone());
+    load_prompt.overwrite = Some(opensoulbringer::app::screens::OverwriteState {
+        slot: 0,
+        yes_selected: true,
+    });
+    let load_prompt_view = slot_list_screen_view(&load_prompt, SlotListPurpose::LoadGame);
+    assert!(load_prompt_view.overwrite.is_some());
+    let load_prompt_frame = render_screen_once(&mut renderer, &assets, |r, a| {
+        draw_slot_list_screen(r, a, &load_prompt_view)
+    });
+    assert_ne!(load_prompt_frame, load_frame);
 
     // Overwrite confirmation and message popup render deterministically.
     let mut save_state = SlotListState::for_save(load_slots.clone());

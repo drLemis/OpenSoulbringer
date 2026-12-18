@@ -297,9 +297,101 @@ fn percent_to_gain(percent: u8) -> f32 {
     f32::from(percent.min(100)) / 100.0
 }
 
+impl From<crate::config::BloodSetting> for BloodSetting {
+    fn from(value: crate::config::BloodSetting) -> Self {
+        match value {
+            crate::config::BloodSetting::Gore => Self::Gore,
+            crate::config::BloodSetting::Normal => Self::Normal,
+            crate::config::BloodSetting::Off => Self::Off,
+        }
+    }
+}
+
+impl From<BloodSetting> for crate::config::BloodSetting {
+    fn from(value: BloodSetting) -> Self {
+        match value {
+            BloodSetting::Gore => Self::Gore,
+            BloodSetting::Normal => Self::Normal,
+            BloodSetting::Off => Self::Off,
+        }
+    }
+}
+
+impl From<crate::config::EffectsSetting> for EffectsSetting {
+    fn from(value: crate::config::EffectsSetting) -> Self {
+        match value {
+            crate::config::EffectsSetting::High => Self::High,
+            crate::config::EffectsSetting::Normal => Self::Normal,
+            crate::config::EffectsSetting::Low => Self::Low,
+        }
+    }
+}
+
+impl From<EffectsSetting> for crate::config::EffectsSetting {
+    fn from(value: EffectsSetting) -> Self {
+        match value {
+            EffectsSetting::High => Self::High,
+            EffectsSetting::Normal => Self::Normal,
+            EffectsSetting::Low => Self::Low,
+        }
+    }
+}
+
+impl From<crate::config::TextDisplaySetting> for TextDisplaySetting {
+    fn from(value: crate::config::TextDisplaySetting) -> Self {
+        match value {
+            crate::config::TextDisplaySetting::Fast => Self::Fast,
+            crate::config::TextDisplaySetting::Medium => Self::Medium,
+            crate::config::TextDisplaySetting::Slow => Self::Slow,
+            crate::config::TextDisplaySetting::Click => Self::Click,
+        }
+    }
+}
+
+impl From<TextDisplaySetting> for crate::config::TextDisplaySetting {
+    fn from(value: TextDisplaySetting) -> Self {
+        match value {
+            TextDisplaySetting::Fast => Self::Fast,
+            TextDisplaySetting::Medium => Self::Medium,
+            TextDisplaySetting::Slow => Self::Slow,
+            TextDisplaySetting::Click => Self::Click,
+        }
+    }
+}
+
 impl OptionsValues {
+    /// Build values from the resolved config (`[options]` and `[audio]`).
+    pub fn from_settings(effective: &crate::config::EffectiveSettings) -> Self {
+        Self {
+            blood: effective.options.blood.into(),
+            effects: effective.options.effects.into(),
+            tooltips_on: effective.options.tooltips,
+            text_display: effective.options.text_display.into(),
+            always_run: effective.options.always_run,
+            music: gain_to_percent(effective.audio.music),
+            sfx: gain_to_percent(effective.audio.sfx),
+            speech: gain_to_percent(effective.audio.voice),
+        }
+    }
+
+    /// Write all eight controls back into effective settings.
+    ///
+    /// Returns `true` when any field differed before the write.
+    pub fn apply_to_effective(&self, effective: &mut crate::config::EffectiveSettings) -> bool {
+        let before = effective.clone();
+        effective.options.blood = self.blood.into();
+        effective.options.effects = self.effects.into();
+        effective.options.tooltips = self.tooltips_on;
+        effective.options.text_display = self.text_display.into();
+        effective.options.always_run = self.always_run;
+        effective.audio.music = percent_to_gain(self.music);
+        effective.audio.sfx = percent_to_gain(self.sfx);
+        effective.audio.voice = percent_to_gain(self.speech);
+        *effective != before
+    }
+
     /// Build values from the existing audio config; non-audio controls keep
-    /// synthetic defaults because the manual gives no config mapping for them.
+    /// their defaults.
     pub fn from_audio(audio: &AudioSection) -> Self {
         Self {
             music: gain_to_percent(audio.music),

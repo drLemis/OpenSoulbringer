@@ -562,8 +562,9 @@ fn draw_menu_glyphs(
     Ok(())
 }
 
-/// Draw the main menu: tile background, five localized button labels,
-/// copyright line, and the Quit confirmation prompt when open.
+/// Draw the main menu: tile background, five localized button labels with
+/// selected/hovered highlights, copyright line, and the Quit confirmation
+/// prompt when open.
 pub fn draw_main_menu_screen(
     renderer: &mut Renderer,
     assets: &TextUiAssets,
@@ -574,6 +575,24 @@ pub fn draw_main_menu_screen(
     let screen_width = 640u32;
     if let Some(font) = assets.fonts.role(FontRole::MainMenu, screen_width) {
         for item in menu_layout.items() {
+            let selected = state.selected_index() == Some(item.index);
+            let hovered = state.hovered_index() == Some(item.index);
+            if selected || hovered {
+                draw_box(
+                    renderer,
+                    item.rect,
+                    if selected {
+                        Color::rgba(86, 70, 28, 220)
+                    } else {
+                        Color::rgba(52, 44, 30, 190)
+                    },
+                    Some(if selected {
+                        UI_TEXT_SELECTED
+                    } else {
+                        UI_PLACEHOLDER_BORDER
+                    }),
+                )?;
+            }
             let text = assets.localizer.resolve(item.key);
             let text_rect = vcenter_rect(item.rect, font.line_height);
             let text_layout = layout_text(font, &text, text_rect, &TextStyle::centered());

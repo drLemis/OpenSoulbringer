@@ -56,8 +56,10 @@ pub const SLOT_LIST_FOOTER_RECT: Rect = Rect::new(40.0, 430.0, 560.0, 30.0);
 pub const OVERWRITE_PANEL_RECT: Rect = Rect::new(180.0, 170.0, 280.0, 140.0);
 /// Overwrite confirmation "Yes" button.
 pub const OVERWRITE_YES_RECT: Rect = Rect::new(215.0, 260.0, 95.0, 34.0);
-/// Overwrite confirmation "No" button.
+/// Overwrite/load/save confirmation "No" button.
 pub const OVERWRITE_NO_RECT: Rect = Rect::new(330.0, 260.0, 95.0, 34.0);
+/// Editable save-name entry panel on the save screen.
+pub const NAME_ENTRY_PANEL_RECT: Rect = Rect::new(160.0, 150.0, 320.0, 180.0);
 
 /// Visible option lines on the options screen.
 pub const OPTIONS_VISIBLE_LINES: usize = 19;
@@ -163,11 +165,19 @@ pub struct SlotListRowView {
     pub hovered: bool,
 }
 
-/// Overwrite confirmation prompt drawn over the save screen.
+/// Overwrite/load/save confirmation prompt drawn over the slot screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverwriteConfirmView {
     pub prompt: String,
     pub yes_selected: bool,
+}
+
+/// Editable save-name entry prompt drawn over the save screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotNameEntryView {
+    pub slot_label: String,
+    pub name: String,
+    pub max_len: usize,
 }
 
 /// View for the load/save slot list screen.
@@ -179,6 +189,7 @@ pub struct SlotListScreenView {
     pub footer: String,
     pub footer_warning: bool,
     pub overwrite: Option<OverwriteConfirmView>,
+    pub name_entry: Option<SlotNameEntryView>,
 }
 
 /// One options screen line (heading or label/value pair).
@@ -191,7 +202,7 @@ pub struct OptionsLineView {
     pub hovered: bool,
 }
 
-/// View for the options summary screen.
+/// View for the editable options screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionsScreenView {
     pub title: String,
@@ -570,6 +581,9 @@ pub fn draw_slot_list_screen(
             UI_TEXT_NORMAL
         }),
     )?;
+    if let Some(entry) = &view.name_entry {
+        draw_name_entry_popup(renderer, assets, entry)?;
+    }
     if let Some(confirm) = &view.overwrite {
         draw_confirm_popup(
             renderer,
@@ -584,7 +598,92 @@ pub fn draw_slot_list_screen(
     Ok(())
 }
 
-/// Draw the options summary screen.
+/// Draw the editable save-name entry prompt.
+fn draw_name_entry_popup(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    entry: &SlotNameEntryView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 160))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        NAME_ENTRY_PANEL_RECT,
+        Color::rgba(14, 12, 18, 248),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        "Save name",
+        Rect::new(
+            NAME_ENTRY_PANEL_RECT.x + 12.0,
+            NAME_ENTRY_PANEL_RECT.y + 12.0,
+            NAME_ENTRY_PANEL_RECT.width - 24.0,
+            28.0,
+        ),
+        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &entry.slot_label,
+        Rect::new(
+            NAME_ENTRY_PANEL_RECT.x + 16.0,
+            NAME_ENTRY_PANEL_RECT.y + 44.0,
+            NAME_ENTRY_PANEL_RECT.width - 32.0,
+            20.0,
+        ),
+        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
+    )?;
+    let field = Rect::new(
+        NAME_ENTRY_PANEL_RECT.x + 20.0,
+        NAME_ENTRY_PANEL_RECT.y + 70.0,
+        NAME_ENTRY_PANEL_RECT.width - 40.0,
+        28.0,
+    );
+    draw_box(
+        renderer,
+        field,
+        Color::rgb(24, 22, 30),
+        Some(UI_TEXT_SELECTED),
+    )?;
+    let shown = if entry.name.is_empty() {
+        "_".to_owned()
+    } else {
+        format!("{}_", entry.name)
+    };
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &shown,
+        Rect::new(field.x + 6.0, field.y, field.width - 12.0, field.height),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    let hint = format!(
+        "Type a name ({} max), Enter: confirm, Backspace: delete, Esc: cancel",
+        entry.max_len
+    );
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &hint,
+        Rect::new(
+            NAME_ENTRY_PANEL_RECT.x + 16.0,
+            NAME_ENTRY_PANEL_RECT.y + 108.0,
+            NAME_ENTRY_PANEL_RECT.width - 32.0,
+            58.0,
+        ),
+        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the editable options screen.
 pub fn draw_options_screen(
     renderer: &mut Renderer,
     assets: &TextUiAssets,

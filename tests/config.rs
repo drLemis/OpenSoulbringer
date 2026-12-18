@@ -115,6 +115,17 @@ fn defaults_match_original_behavior() {
     assert_eq!(config.qol.inventory_sort, InventorySort::Original);
     assert!(!config.qol.inventory_filter);
     assert!(!config.qol.item_tooltips);
+    assert_eq!(config.options.blood, opensoulbringer::config::BloodSetting::Normal);
+    assert_eq!(
+        config.options.effects,
+        opensoulbringer::config::EffectsSetting::Normal
+    );
+    assert!(config.options.tooltips);
+    assert_eq!(
+        config.options.text_display,
+        opensoulbringer::config::TextDisplaySetting::Medium
+    );
+    assert!(!config.options.always_run);
     assert!(config.profiles.is_empty());
 
     let effective = config
@@ -602,6 +613,15 @@ fn parity_registry_and_guard_derived_from_metadata() {
         ("qol.inventory_sort", "name", "qol.inventory_sort=name"),
         ("qol.inventory_filter", "true", "qol.inventory_filter=true"),
         ("qol.item_tooltips", "true", "qol.item_tooltips=true"),
+        ("options.blood", "gore", "options.blood=gore"),
+        ("options.effects", "low", "options.effects=low"),
+        ("options.tooltips", "false", "options.tooltips=false"),
+        (
+            "options.text_display",
+            "slow",
+            "options.text_display=slow",
+        ),
+        ("options.always_run", "true", "options.always_run=true"),
         ("language.current", "french", "language.current=french"),
     ];
     for (key, value, expected) in cases {
@@ -626,6 +646,9 @@ fn parity_registry_and_guard_derived_from_metadata() {
         ("display.window_persist", "true"),
         ("qol.pointer_capture", "true"),
         ("audio.mute_on_focus_loss", "true"),
+        ("audio.music", "0.5"),
+        ("audio.sfx", "0.8"),
+        ("audio.voice", "0.6"),
         ("save.atomic", "false"),
         ("save.backups", "false"),
         ("save.quicksave", "true"),
@@ -845,6 +868,9 @@ fn commit_effective_changes_targets_base_or_profile() {
     edited.qol.dialogue_log = true;
     edited.qol.invert_x = true;
     edited.qol.invert_y = false; // unchanged
+    edited.options.blood = opensoulbringer::config::BloodSetting::Off;
+    edited.options.always_run = true;
+    edited.audio.music = 0.4;
     config
         .commit_effective_changes("run", &before, &edited)
         .expect("commit profile");
@@ -855,6 +881,12 @@ fn commit_effective_changes_targets_base_or_profile() {
     assert_eq!(run.qol.as_ref().unwrap().invert_x, Some(true));
     assert_eq!(run.qol.as_ref().unwrap().invert_y, None);
     assert_eq!(
+        run.options.as_ref().unwrap().blood,
+        Some(opensoulbringer::config::BloodSetting::Off)
+    );
+    assert_eq!(run.options.as_ref().unwrap().always_run, Some(true));
+    assert_eq!(run.audio.as_ref().unwrap().music, Some(0.4));
+    assert_eq!(
         config.effective_for_profile("run").unwrap().render.width,
         1024
     );
@@ -863,12 +895,26 @@ fn commit_effective_changes_targets_base_or_profile() {
     let mut edited_default = before_default.clone();
     edited_default.audio.music = 0.5;
     edited_default.qol.invert_x = true;
+    edited_default.options.tooltips = false;
+    edited_default.options.text_display = opensoulbringer::config::TextDisplaySetting::Fast;
     config
         .commit_effective_changes("default", &before_default, &edited_default)
         .expect("commit base");
     assert_eq!(config.audio.music, 0.5);
     assert_eq!(config.render.width, 800);
     assert!(config.qol.invert_x);
+    assert!(!config.options.tooltips);
+    let round_trip = Config::parse_toml(&config.to_toml_string().expect("toml"))
+        .expect("reparse")
+        .config
+        .effective_for_profile("default")
+        .expect("effective");
+    assert_eq!(round_trip.audio.music, 0.5);
+    assert!(!round_trip.options.tooltips);
+    assert_eq!(
+        round_trip.options.text_display,
+        opensoulbringer::config::TextDisplaySetting::Fast
+    );
 }
 
 #[test]

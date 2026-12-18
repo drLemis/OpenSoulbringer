@@ -220,6 +220,8 @@ tick 6 screen_back
 tick 7 screen_yes
 tick 8 screen_no
 tick 9 screen_toggle
+tick 9 screen_type "Tower Run"
+tick 9 screen_backspace
 tick 10 open_inventory
 tick 11 open_journal
 tick 12 open_options
@@ -239,7 +241,7 @@ tick 25 quit
 "#,
     )
     .expect("parse new events");
-    assert_eq!(script.event_count(), 26);
+    assert_eq!(script.event_count(), 28);
     assert_eq!(script.quit_tick, Some(25));
     let at = |tick: u64| &script.by_tick[&tick][0].event;
     assert_eq!(at(0), &ReplayEvent::OpenScreen(ScreenName::Options));
@@ -252,6 +254,11 @@ tick 25 quit
     assert_eq!(at(7), &ReplayEvent::ScreenYes);
     assert_eq!(at(8), &ReplayEvent::ScreenNo);
     assert_eq!(at(9), &ReplayEvent::ScreenToggle);
+    assert_eq!(
+        &script.by_tick[&9][1].event,
+        &ReplayEvent::ScreenType("Tower Run".to_owned())
+    );
+    assert_eq!(&script.by_tick[&9][2].event, &ReplayEvent::ScreenBackspace);
     assert_eq!(at(10), &ReplayEvent::OpenScreen(ScreenName::Inventory));
     assert_eq!(at(11), &ReplayEvent::OpenScreen(ScreenName::Journal));
     assert_eq!(at(12), &ReplayEvent::OpenScreen(ScreenName::Options));
@@ -339,7 +346,7 @@ fn screen_transitions_and_session_item_apis_are_deterministic() {
     })
     .expect("ctx");
 
-    // Screen stack navigation and close through public screen input.
+    // Screen stack navigation and editable options through public screen input.
     let options = OptionsState::from_settings(&menu_ctx.resolved.effective);
     let mut stack = ScreenStack::new();
     stack.push(Screen::Options(options));
@@ -347,7 +354,12 @@ fn screen_transitions_and_session_item_apis_are_deterministic() {
     let Some(Screen::Options(state)) = stack.top() else {
         panic!("options top");
     };
-    assert_eq!(state.selected_label(), Some("Schema version"));
+    assert_eq!(state.selected_label(), Some("Effects"));
+    assert_eq!(stack.handle_input(ScreenInput::Right), ScreenOutcome::None);
+    let Some(Screen::Options(state)) = stack.top() else {
+        panic!("options top");
+    };
+    assert_eq!(state.selected_value(), "Low");
     assert_eq!(stack.handle_input(ScreenInput::Up), ScreenOutcome::None);
     assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::Closed);
     assert!(stack.is_empty());
@@ -497,7 +509,7 @@ fn menu_mode_replay_is_deterministic_and_renders_screens() {
     );
     let tick1 = read_json(&nav_dir.join("checkpoint_1.json"));
     assert_eq!(tick1["screens"]["open_screens"][0], "options");
-    assert_eq!(tick1["screens"]["top_selection"], 1);
+    assert_eq!(tick1["screens"]["top_selection"], 0);
     let tick2 = read_json(&nav_dir.join("checkpoint_2.json"));
     assert!(
         tick2["screens"]["open_screens"]
@@ -553,6 +565,36 @@ fn menu_mode_replay_is_deterministic_and_renders_screens() {
     assert_eq!(opts_checkpoint["tick"], 10);
     assert_eq!(opts_checkpoint["screens"]["open_screens"][0], "options");
     assert_eq!(read_json(&opts_a.join("meta.json"))["profile"], "default");
+
+    // Options editing is wired through screen_move/screen_confirm in replay.
+    let opt_edit = write_inputs(
+        &fixture,
+        "opt_edit.txt",
+        "tick 0 open_options\ntick 1 screen_move 1 0\ntick 2 screen_confirm\n",
+    );
+    let opt_edit_dir = fixture.path("opt_edit_out");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--menu",
+            "--seed",
+            "0",
+            "--ticks",
+            "2",
+            "--checkpoint-ticks",
+            "2",
+            "--checkpoint-dir",
+            opt_edit_dir.to_str().unwrap(),
+            "--inputs",
+            opt_edit.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "options edit failed: {}",
+        stderr(&output)
+    );
 
     // Confirming New Game in menu replay enters the --map target game.
     let new_game_input = write_inputs(&fixture, "new_game.txt", "tick 0 menu_confirm\n");
@@ -818,8 +860,12 @@ fn save_and_load_slot_events_use_scratch_save_dir_and_load_screen() {
         stderr(&output)
     );
 
-    // Load screen confirms the valid slot and enters the game.
-    let load_input = write_inputs(&fixture, "load_screen.txt", "tick 0 screen_confirm\n");
+    // Load screen: Confirm/Yes opens the confirmation prompt then loads.
+    let load_input = write_inputs(
+        &fixture,
+        "load_screen.txt",
+        "tick 0 screen_confirm\ntick 0 screen_yes\n",
+    );
     let load_a = fixture.path("load_a");
     let load_b = fixture.path("load_b");
     for dir in [&load_a, &load_b] {
@@ -901,4 +947,171 @@ fn save_and_load_slot_events_use_scratch_save_dir_and_load_screen() {
     let c0 = read_json(&direct_dir.join("checkpoint_0.json"));
     assert_eq!(c0["map"], "demo");
     assert_eq!(c0["screens"]["in_game"], true);
+}
+
+#[test]
+fn manual_save_screen_types_custom_name_and_confirms_before_writing() {
+    let fixture = synthetic_fixture();
+    let save_dir = fixture.path("manual_saves");
+    let declined_inputs = write_inputs(
+        &fixture,
+        "manual_save_declined.txt",
+        concat!(
+            "tick 0 open_save\n",
+            "tick 1 screen_confirm\n",
+            "tick 2 screen_type \"Tower Run\"\n",
+            "tick 3 screen_backspace\n",
+            "tick 4 screen_type 2\n",
+            "tick 5 screen_confirm\n",
+            "tick 6 screen_no\n",
+        ),
+    );
+    let inputs = write_inputs(
+        &fixture,
+        "manual_save.txt",
+        concat!(
+            "tick 0 open_save\n",
+            "tick 1 screen_confirm\n",
+            "tick 2 screen_type \"Tower Run\"\n",
+            "tick 3 screen_backspace\n",
+            "tick 4 screen_type 2\n",
+            "tick 5 screen_confirm\n",
+            "tick 6 screen_no\n",
+            "tick 7 screen_confirm\n",
+            "tick 8 screen_type \"Final Name\"\n",
+            "tick 9 screen_confirm\n",
+            "tick 10 screen_yes\n",
+        ),
+    );
+    // Stop after the first No confirmation: nothing is written yet.
+    let declined_out = fixture.path("manual_save_declined");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--menu",
+            "--seed",
+            "0",
+            "--ticks",
+            "7",
+            "--checkpoint-ticks",
+            "7",
+            "--checkpoint-dir",
+            declined_out.to_str().unwrap(),
+            "--inputs",
+            declined_inputs.to_str().unwrap(),
+            "--save-dir",
+            save_dir.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "declined save failed: {}",
+        stderr(&output)
+    );
+    assert!(
+        !save_dir.join("save").join("save0").exists(),
+        "No must not write before the second confirmation"
+    );
+    let declined = read_json(&declined_out.join("checkpoint_7.json"));
+    assert_eq!(declined["screens"]["open_screens"][0], "save");
+
+    let out_dir = fixture.path("manual_save_out");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--menu",
+            "--seed",
+            "0",
+            "--ticks",
+            "11",
+            "--checkpoint-ticks",
+            "11",
+            "--checkpoint-dir",
+            out_dir.to_str().unwrap(),
+            "--inputs",
+            inputs.to_str().unwrap(),
+            "--save-dir",
+            save_dir.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "manual save failed: {}",
+        stderr(&output)
+    );
+    for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+        assert!(
+            save_dir.join("save").join("save0").join(file).is_file(),
+            "missing save0/{file}"
+        );
+    }
+    let table = opensoulbringer::save::SaveDat::read(&save_dir.join("save.dat"))
+        .expect("save.dat metadata");
+    assert_eq!(
+        table.record(0).expect("slot 0 metadata").name(),
+        "Final Name"
+    );
+}
+
+#[test]
+fn manual_load_screen_confirmation_declines_and_confirms() {
+    let fixture = synthetic_fixture();
+    let save_dir = fixture.path("manual_load_saves");
+    let save_input = write_inputs(&fixture, "manual_base_save.txt", "tick 0 save_slot 0\n");
+    let base_out = fixture.path("manual_base_out");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--map",
+            "demo",
+            "--seed",
+            "1",
+            "--ticks",
+            "1",
+            "--checkpoint-dir",
+            base_out.to_str().unwrap(),
+            "--inputs",
+            save_input.to_str().unwrap(),
+            "--save-dir",
+            save_dir.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(output.status.success(), "base save failed: {}", stderr(&output));
+
+    let inputs = write_inputs(
+        &fixture,
+        "manual_load.txt",
+        "tick 0 screen_confirm\ntick 1 screen_no\ntick 2 screen_confirm\ntick 3 screen_yes\n",
+    );
+    let out_dir = fixture.path("manual_load_out");
+    let output = run_replay(
+        &fixture,
+        &[
+            "--menu-screen",
+            "load",
+            "--save-dir",
+            save_dir.to_str().unwrap(),
+            "--seed",
+            "1",
+            "--ticks",
+            "4",
+            "--checkpoint-ticks",
+            "1,2,4",
+            "--checkpoint-dir",
+            out_dir.to_str().unwrap(),
+            "--inputs",
+            inputs.to_str().unwrap(),
+            "--quiet",
+        ],
+    );
+    assert!(output.status.success(), "manual load failed: {}", stderr(&output));
+    let declined = read_json(&out_dir.join("checkpoint_2.json"));
+    assert_eq!(declined["screens"]["open_screens"][0], "load");
+    assert_eq!(declined["screens"]["in_game"], false);
+    let loaded = read_json(&out_dir.join("checkpoint_4.json"));
+    assert_eq!(loaded["map"], "demo");
+    assert_eq!(loaded["screens"]["in_game"], true);
 }
