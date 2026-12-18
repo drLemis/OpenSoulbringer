@@ -389,13 +389,28 @@ fn rain_liquid_fire_and_effects_change_scene_frames() {
 
     let mut liquid_session = session_with_demo(&fixture.root);
     liquid_session
-        .execute_action("SetLiquid", &["ALL", "80", "20", "5"])
+        .execute_action("SetLiquid", &["ALL", "1200", "20", "5"])
         .expect("SetLiquid");
     liquid_session
         .execute_action("SetWaterType", &["2"])
         .expect("SetWaterType");
     let liquid_frame = render_scene(&mut renderer, &mut view, &liquid_session);
-    assert_ne!(baseline, liquid_frame, "liquid state must draw an overlay");
+    let liquid_changed: Vec<(usize, usize)> = baseline
+        .chunks_exact(4)
+        .zip(liquid_frame.chunks_exact(4))
+        .enumerate()
+        .filter_map(|(index, (before, after))| {
+            (before != after).then_some((index % 640, index / 640))
+        })
+        .collect();
+    assert!(
+        !liquid_changed.is_empty(),
+        "liquid state must draw world-space water geometry"
+    );
+    assert!(
+        liquid_changed.iter().any(|&(_, y)| y < 480 - 40),
+        "liquid water must render in the world region, not only a bottom band"
+    );
 
     let mut fire_session = session_with_demo(&fixture.root);
     fire_session

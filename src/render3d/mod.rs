@@ -17,6 +17,7 @@ pub mod objects;
 pub mod pages;
 pub mod sprites;
 pub mod terrain;
+pub mod water;
 
 pub use camera::{
     CAPTURE_CAMERA_EYE, CAPTURE_CAMERA_TARGET, Camera, ProjectedPoint, Projection, SCREEN_HEIGHT,
@@ -55,6 +56,14 @@ pub use terrain::{
     ShadeOptions, TerrainCoverage, TerrainMesh, TerrainRenderOptions, TerrainRenderStats,
     TerrainVertex, VisibleBounds, build_terrain, render_terrain, render_terrain_frame,
     terrain_triangles,
+};
+pub use water::{
+    WATER_DRAW_STATE, WATER_FALLBACK_COLOR, WATER_FILTER, WATER_FRAME_COUNT,
+    WATER_LAVA_FALLBACK_COLOR, WATER_PAGE, WATER_PHASE_WRAP, WATER_TEXTURED_COLOR,
+    WaterBatch, WaterGrid, WaterMesh, WaterRenderStats, build_water_grid, build_water_mesh,
+    liquid_record_phase, resolve_liquid_rectangles, synthetic_all_rect, water_anim_rate,
+    water_corner_height, water_frame_at, water_frame_uvs, water_spatial_phase, water_time_at,
+    water_vertex_color,
 };
 
 use std::fmt;
