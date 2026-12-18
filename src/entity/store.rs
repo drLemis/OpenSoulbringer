@@ -595,6 +595,32 @@ impl EntityStore {
         Ok(spawned)
     }
 
+    /// Spawn every top-level object placement for a map, including placements
+    /// whose `visible`/reveal flag is still false. Used by the session world
+    /// interaction layer so NWOBJ containers and loose items are available
+    /// without requiring an unavailable script `Reveal`.
+    pub fn spawn_all_map_objects(
+        &mut self,
+        map: &str,
+        ctx: &mut dyn EntityContext,
+    ) -> Result<Vec<ObjectId>, EntityError> {
+        let indices: Vec<usize> = self
+            .object_placements
+            .iter()
+            .enumerate()
+            .filter(|(_, def)| def.map.eq_ignore_ascii_case(map) && !def.placed)
+            .map(|(index, _)| index)
+            .collect();
+        let mut spawned = Vec::new();
+        for index in indices {
+            let def = self.object_placements[index].clone();
+            let ids = self.spawn_from_object_placement(&def, map, ctx)?;
+            self.object_placements[index].placed = true;
+            spawned.extend(ids);
+        }
+        Ok(spawned)
+    }
+
     fn spawn_from_object_placement(
         &mut self,
         def: &ObjectPlacementDef,

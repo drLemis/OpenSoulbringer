@@ -768,6 +768,7 @@ impl TerrainView {
         // projects the player and visible entities from their world positions.
         if self.camera_source == CameraSource::Follow {
             self.draw_follow_characters(renderer, session)?;
+            self.draw_follow_target_marker(renderer, session)?;
         } else if let Some(cache) = self.character_cache.as_mut() {
             cache
                 .draw_quads(renderer, &self.character_quads)
@@ -815,6 +816,54 @@ impl TerrainView {
             let state = hud_state_from_session(session, cursor);
             draw_hud(renderer, assets, &state)
                 .map_err(|error| format!("HUD draw failed: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn draw_follow_target_marker(
+        &self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+    ) -> Result<(), String> {
+        let Some(target) = session.world_target() else {
+            return Ok(());
+        };
+        let position = target.position();
+        let world_z = session
+            .map()
+            .and_then(|world| world.height_at(i32::from(position.x), i32::from(position.y)))
+            .unwrap_or(position.z);
+        let Some(anchor) = project_world_position(
+            self.camera,
+            self.size,
+            [f32::from(position.x), f32::from(position.y), world_z as f32],
+        ) else {
+            return Ok(());
+        };
+        if !projected_anchor_visible(self.size, anchor) {
+            return Ok(());
+        }
+        let [sx, sy] = anchor;
+        let color = match target.kind() {
+            crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+            crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
+            crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
+            _ => Color::rgb(255, 238, 176),
+        };
+        let outline = Color::rgb(18, 16, 22);
+        for (x, y, w, h, paint) in [
+            (sx - 10.0, sy - 10.0, 20.0, 2.5, outline),
+            (sx - 10.0, sy + 7.5, 20.0, 2.5, outline),
+            (sx - 10.0, sy - 10.0, 2.5, 20.0, outline),
+            (sx + 7.5, sy - 10.0, 2.5, 20.0, outline),
+            (sx - 8.0, sy - 8.0, 16.0, 2.0, color),
+            (sx - 8.0, sy + 6.0, 16.0, 2.0, color),
+            (sx - 8.0, sy - 8.0, 2.0, 16.0, color),
+            (sx + 6.0, sy - 8.0, 2.0, 16.0, color),
+        ] {
+            renderer
+                .draw_screen_rect(Rect::new(x, y, w, h), paint)
+                .map_err(|error| format!("target marker draw failed: {error}"))?;
         }
         Ok(())
     }

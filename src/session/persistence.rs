@@ -448,7 +448,11 @@ impl GameSession {
                 facing: character.facing,
             })
             .collect();
-        LiveState::new(self.player_model.clone(), characters)
+        let mut state = LiveState::new(self.player_model.clone(), characters);
+        state.world = crate::save::LiveWorldState {
+            removed_objects: self.world_removed_objects.clone(),
+        };
+        state
     }
 
     fn reconstructed_baseline_live_state(&self, baseline: &SaveData) -> LiveState {
@@ -695,6 +699,11 @@ impl GameSession {
         self.presentation.reset_for_map();
         self.presentation.player_model = live.and_then(|state| state.player_model.clone());
         self.player_model = live.and_then(|state| state.player_model.clone());
+        self.world_target = None;
+        self.open_container = None;
+        self.world_removed_objects = live
+            .map(|state| state.world.removed_objects.clone())
+            .unwrap_or_default();
         self.reset_dialogue_transient();
 
         // Items.
@@ -976,6 +985,29 @@ fn live_state_equivalent(left: &LiveState, right: &LiveState) -> bool {
     if left.player_model != right.player_model || left.characters.len() != right.characters.len() {
         return false;
     }
+    let world_key = |state: &LiveState| {
+        let mut entries: Vec<(String, String, String, u16, u16, String)> = state
+            .world
+            .removed_objects
+            .iter()
+            .map(|entry| {
+                (
+                    entry.map.to_ascii_lowercase(),
+                    entry.name.to_ascii_lowercase(),
+                    entry.item_type.to_ascii_lowercase(),
+                    entry.x,
+                    entry.y,
+                    entry.parent.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        entries.sort();
+        entries.dedup();
+        entries
+    };
+    if world_key(left) != world_key(right) {
+        return false;
+    }
     let mut left_chars: Vec<&LiveCharacterState> = left.characters.iter().collect();
     let mut right_chars: Vec<&LiveCharacterState> = right.characters.iter().collect();
     let key = |entry: &LiveCharacterState| entry.name.to_ascii_lowercase();
@@ -1253,10 +1285,12 @@ impl GameSession {
         let (result, events) = {
             let world = self.world.as_ref();
             let mut ctx = super::host::SessionEntityContext::new(world, None);
-            let result = self.entities.spawn_visible_map_objects(&level, &mut ctx);
+            let result = self.entities.spawn_all_map_objects(&level, &mut ctx);
             (result, ctx.events)
         };
         self.pending_events.extend(events);
-        Ok(result?)
+        let spawned = result?;
+        self.apply_world_removals_for_active_map();
+        Ok(spawned)
     }
 }
