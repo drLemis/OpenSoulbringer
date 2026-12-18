@@ -48,15 +48,17 @@ The parity report's staged replay capture has not been refreshed with the latest
 ```powershell
 $env:SOULBRINGER_GAME_DIR = 'C:\path\to\Soulbringer'
 
-# Default suite: last recorded run 605 passed, 0 failed, 56 ignored.
+# Default suite: last recorded run 796 passed, 0 failed, 11 ignored.
 cargo test --lib --tests
+cargo test --lib --tests -- --test-threads=1
 
-# Original-data suites are #[ignore]d; run targeted suites with --ignored.
-# Examples: replay_real_data, render3d_real_data, save_original_data,
-# session_closure_p1_real_data, audio_real_data, inventory_real_data,
-# dialogue_real_data, session_fidelity, session_ai_combat, ai_nav,
-# inventory_wave1_real_data, config_root, launcher, text_real_data.
-cargo test --test replay_real_data -- --ignored --nocapture
+# Original-data tests compile only with the real-data feature and stay ignored.
+# real_data has 78 tests. research_audit has 4 slow all-map/audit diagnostics.
+cargo test --features real-data --test real_data -- --ignored --nocapture
+cargo test --features real-data --test research_audit -- --ignored --nocapture
+
+# Manual window and real-device smoke tests stay in one ignored target.
+cargo test --test manual -- --ignored --nocapture
 
 # Parity tool tests.
 python tools/test_frame_diff.py     # 20 tests
@@ -69,7 +71,7 @@ python tools/parity_run.py --list
 cargo run -- replay --data-root $env:SOULBRINGER_GAME_DIR --map eriv --seed 0 --ticks 60 --checkpoint-ticks 1,30,60 --frames-dir captures\game_loop\check --parity
 ```
 
-Test counts drift as tests are added; the ~605 total and 56 ignored count are from the last recorded full default run in `docs/notes/gameplay-fidelity-wave1.md`. The default suite opens no window, no audio device, and needs no original data. Ignored suites also include manual window and real-device smoke tests; run them intentionally.
+Test counts drift as tests are added; the 796 passed and 11 ignored counts are from the cleanup run recorded in `docs/notes/test-cleanup-audit.md`. The default build has seven test executables: the library unit tests plus six grouped suite targets (`core_data`, `core_session`, `render_gpu`, `ui_text_cli`, `media_runtime`, `manual`). The default suite opens no window, no audio device, and needs no original data. The 11 ignored default tests are ten manual window/device smokes plus one library GPU smoke. The `real_data` and `research_audit` targets require `--features real-data`; they contain the ignored original-data tests and manual audits.
 
 ## Known limitations and next steps
 
