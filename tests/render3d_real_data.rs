@@ -435,3 +435,259 @@ fn tpalace_l_shaped_cells_emit_clipped_polygons() {
     assert!(stats.special_walls >= 150);
     assert!(nonblack_pixels(&frame) > 150_000);
 }
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn source_capture_files_and_exact_local_corners_validate() {
+    use opensoulbringer::render3d::camera::Camera;
+    use opensoulbringer::render3d::skeleton::{Cc0Capture, MpbCapture, RftCapture, TrkCapture};
+    use opensoulbringer::render3d::sprites::{
+        CharacterAnimationPose, CharacterProfile, compose_character_sprites_animated,
+    };
+    use opensoulbringer::animation::AnimationClipKind;
+
+    let root = game_root();
+    let hammer = root.join("levels").join("eriv").join("ER1").join("Hammer");
+    let profile = CharacterProfile::load(&hammer).expect("load Hammer profile");
+    assert_eq!(profile.parts.len(), 12);
+    assert_eq!(profile.part_scaling("head"), (1.14, 0.40));
+    let props = profile.proportions();
+    assert_eq!(props.upper_body, 1.0);
+    assert_eq!(props.left_arm, 1.0);
+    assert_eq!(props.right_arm, 1.0);
+    assert!((props.shoulder_width_offset - 0.26).abs() < 1e-6);
+    assert_eq!(props.scale, 1.0);
+    let motion = profile.motion.as_ref().expect("Hammer mcap motion");
+    assert_eq!(motion.ctype, 0);
+    assert_eq!(motion.rig.limbs.len(), 14);
+    assert_eq!(motion.rig.limb("head").expect("head limb").points, [0, 3, 2]);
+    assert_eq!(motion.rig.limb("body").expect("body limb").points, [3, 4, 1]);
+
+    // Exact local corners from 0x00552640 for BODY record 0.
+    let body = profile.part("body").expect("body part");
+    let record = &body.records[0];
+    let expected = [
+        [-0.5366342, 0.41027305],
+        [0.53651094, 0.41027305],
+        [0.53651094, -0.37883687],
+        [-0.5366342, -0.37883687],
+    ];
+    for (actual, expected) in record.local_corners.iter().zip(expected) {
+        assert!((actual[0] - expected[0]).abs() < 1e-4, "{actual:?}");
+        assert!((actual[1] - expected[1]).abs() < 1e-4, "{actual:?}");
+    }
+    for part in profile.parts.values() {
+        for record in &part.records {
+            assert!(record.local_corners.iter().flatten().all(|v| v.is_finite()));
+            let xs: Vec<f32> = record.original_corners.iter().map(|p| p[0]).collect();
+            let ys: Vec<f32> = record.original_corners.iter().map(|p| p[1]).collect();
+            let w = xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+                - xs.iter().cloned().fold(f32::INFINITY, f32::min);
+            let h = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+                - ys.iter().cloned().fold(f32::INFINITY, f32::min);
+            assert!((w - 99.0).abs() < 1e-4 && (h - 99.0).abs() < 1e-4);
+        }
+    }
+
+    let mcap = root.join("mcap");
+    let startl = Cc0Capture::parse(
+        &fs::read(mcap.join("MALE").join("NORM").join("startl.cc0")).expect("startl.cc0"),
+    )
+    .expect("parse startl");
+    assert_eq!(startl.frame_count, 68);
+    let mut point = [0.0f32; 3];
+    startl.sample_point(0, 0, &mut point);
+    assert!((point[0] - 20.7217).abs() < 0.01);
+    assert!((point[1] - 286.1423).abs() < 0.01);
+    let root_last = startl.sample_root(67);
+    assert!((root_last[0] - 65.5915).abs() < 0.02);
+    assert!((root_last[2] - 1.7674).abs() < 0.02);
+
+    let walkl = MpbCapture::parse(
+        &fs::read(mcap.join("MALE").join("NORM").join("walkl.mpb")).expect("walkl.mpb"),
+        35,
+    )
+    .expect("parse walkl.mpb");
+    assert_eq!(walkl.frame_count, 60);
+    let mut walk_point = [0.0f32; 3];
+    walkl.sample_point(0, 0, &mut walk_point);
+    assert!((walk_point[0] - 36.9208).abs() < 0.01);
+    assert!((walk_point[1] - 275.3221).abs() < 0.01);
+    let trk = TrkCapture::parse(
+        &fs::read(mcap.join("MALE").join("NORM").join("walkl.trk")).expect("walkl.trk"),
+    )
+    .expect("parse walkl.trk");
+    assert_eq!(trk.frames.len(), 60);
+    let trk_last = trk.sample_root(59).expect("trk root");
+    assert!((trk_last[0] - 151.1693).abs() < 0.05);
+    assert!((trk_last[2] - 20.9008).abs() < 0.05);
+
+    let rft = RftCapture::parse(
+        &fs::read(mcap.join("MALE").join("NORM").join("startr.rft")).expect("startr.rft"),
+    )
+    .expect("parse startr.rft");
+    assert_eq!((rft.rows, rft.columns), (2, 80));
+    assert_eq!(rft.get(1, 0), Some(0.0));
+    assert!((rft.get(1, 79).unwrap() - 62.71285).abs() < 0.01);
+
+    let fall = Cc0Capture::parse(
+        &fs::read(mcap.join("MALE").join("NORM").join("fall1.cc0")).expect("fall1.cc0"),
+    )
+    .expect("parse fall1");
+    assert_eq!(fall.frame_count, 424);
+    fall.sample_point(423, 0, &mut point);
+    assert!((point[1] - 22.6001).abs() < 0.02);
+    assert!((point[2] + 145.0556).abs() < 0.02);
+
+    let mgc = Cc0Capture::parse(
+        &fs::read(mcap.join("SPECIAL").join("Mgc2.cc0")).expect("Mgc2.cc0"),
+    )
+    .expect("parse Mgc2");
+    assert_eq!(mgc.frame_count, 568);
+    mgc.sample_point(0, 0, &mut point);
+    assert!((point[0] - 11.9800).abs() < 0.01);
+    assert!((point[1] - 285.3370).abs() < 0.01);
+
+    // Hammer idle applies shoulderwidthoffset 0.26 to the raw startl pose
+    // (P5/P6 expanded to 1.52x their separation), while leaving P0 unchanged.
+    let idle = CharacterAnimationPose::idle(0.0, 1.9635);
+    let skeleton = profile.sample_skeleton(&idle);
+    let mut raw_points = [[0.0f32; 3]; 35];
+    for index in 0..35 {
+        startl.sample_point(0, index, &mut raw_points[index]);
+    }
+    assert!((skeleton.points[0][1] - raw_points[0][1]).abs() < 0.05);
+    let raw_span = raw_points[6][2] - raw_points[5][2];
+    let span = skeleton.points[6][2] - skeleton.points[5][2];
+    assert!((span - raw_span * 1.52).abs() < 0.05, "{span} vs {raw_span}");
+
+    // Named cutscene captures resolve through vigmcap.dat to SPECIAL files.
+    let mut ring = CharacterAnimationPose::idle(0.0, 1.9635);
+    ring.clip_kind = AnimationClipKind::Capture;
+    ring.frame_count = 4;
+    ring.pose = Some("cM_RING_BELL2".to_owned());
+    let ring_skeleton = profile.sample_skeleton(&ring);
+    let mut talk = ring.clone();
+    talk.pose = Some("cM_TALK_AGREE1".to_owned());
+    let talk_skeleton = profile.sample_skeleton(&talk);
+    assert_ne!(ring_skeleton, talk_skeleton);
+    // Point 0 is unaffected by shoulderwidthoffset, so the sampled frame must
+    // match SPECIAL/Mgc2.cc0 frame 0 directly.
+    assert!((ring_skeleton.points[0][0] - 11.9800).abs() < 0.02);
+    assert!((ring_skeleton.points[0][1] - 285.3370).abs() < 0.02);
+
+    // Every clip changes the real Hammer skeleton and renders 12 quads.
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    for (kind, frame_count, pose_name) in [
+        (AnimationClipKind::Idle, 4u32, None),
+        (AnimationClipKind::Walk, 6, None),
+        (AnimationClipKind::Run, 6, None),
+        (AnimationClipKind::Attack, 4, None),
+        (AnimationClipKind::Hurt, 2, None),
+        (AnimationClipKind::Death, 5, None),
+        (AnimationClipKind::Capture, 4, Some("cM_RING_BELL2")),
+    ] {
+        let mut first = idle.clone();
+        first.clip_kind = kind;
+        first.frame_count = frame_count;
+        first.frame_index = 0;
+        first.pose = pose_name.map(str::to_owned);
+        let mut middle = first.clone();
+        middle.frame_index = (frame_count / 2).max(1);
+        let first_quads = compose_character_sprites_animated(
+            &profile,
+            &first,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480),
+        );
+        let middle_quads = compose_character_sprites_animated(
+            &profile,
+            &middle,
+            [0.0, 0.0, 0.0],
+            camera,
+            (640, 480),
+        );
+        assert_eq!(first_quads.len(), 12, "{kind:?} quads");
+        assert_ne!(
+            profile.sample_skeleton(&first),
+            profile.sample_skeleton(&middle),
+            "{kind:?} skeleton frames"
+        );
+        assert_ne!(first_quads, middle_quads, "{kind:?} rendered quads");
+    }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_profiles_render_at_reference_scale_and_bounds() {
+    use opensoulbringer::render3d::camera::{Projection, ScreenMapping};
+    use opensoulbringer::render3d::sprites::{
+        CharacterAnimationPose, CharacterProfile, compose_character_sprites_animated,
+    };
+    use opensoulbringer::render3d::capture_camera;
+
+    let (root, world) = load_eriv();
+    let camera = capture_camera();
+    let projection = Projection::new(camera.rotated(), ScreenMapping::for_size(640, 480));
+    let ground_z = world
+        .height_at(
+            camera.target[0].round() as i32,
+            camera.target[1].round() as i32,
+        )
+        .map(|height| height as f32)
+        .unwrap_or(camera.target[2]);
+    let position = projection
+        .invert_on_height_plane(267.0, 293.0, ground_z)
+        .expect("invert feet anchor");
+
+    let pc = CharacterProfile::load(&root.join("data").join("PCStage1").join("PCStage1"))
+        .expect("load PCStage1");
+    assert!(pc.motion.is_some());
+    let pose = CharacterAnimationPose::idle(0.0, 1.9635);
+    let quads = compose_character_sprites_animated(&pc, &pose, position, camera, (640, 480));
+    assert_eq!(quads.len(), 12);
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for quad in &quads {
+        let b = quad.screen_bounds();
+        assert!(b.x.is_finite() && b.y.is_finite() && b.width.is_finite() && b.height.is_finite());
+        min_x = min_x.min(b.x);
+        max_x = max_x.max(b.right());
+        min_y = min_y.min(b.y);
+        max_y = max_y.max(b.bottom());
+    }
+    let height = max_y - min_y;
+    let width = max_x - min_x;
+    // Reference map-eriv player box: x 255..281, y 232..291 (about 59 px tall).
+    assert!(
+        (height - 59.0).abs() <= 5.0,
+        "PCStage1 projected height {height} not near reference 59 px"
+    );
+    assert!(
+        (width - 27.0).abs() <= 5.0,
+        "PCStage1 projected width {width} not near reference 27 px"
+    );
+    assert!(min_y >= 226.0 && min_y <= 238.0, "top {min_y}");
+    assert!(max_y >= 286.0 && max_y <= 300.0, "bottom {max_y}");
+    assert!(min_x >= 247.0 && min_x <= 261.0, "left {min_x}");
+    assert!(max_x >= 274.0 && max_x <= 288.0, "right {max_x}");
+
+    for profile_name in ["AllisHam", "Brigand1", "FarmerM", "Hammer"] {
+        let dir = root
+            .join("levels")
+            .join("eriv")
+            .join("ER1")
+            .join(profile_name);
+        let profile = CharacterProfile::load(&dir).expect("load NPC profile");
+        assert!(
+            profile.motion.is_some(),
+            "{profile_name} should discover mcap motion"
+        );
+        let quads =
+            compose_character_sprites_animated(&profile, &pose, position, camera, (640, 480));
+        assert_eq!(quads.len(), 12, "{profile_name}");
+    }
+}

@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use crate::dialogue::ProfileRegistry;
 use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
+use crate::render3d::terrain::{fade_distance, signed_faded_shade};
 use crate::render3d::{
     Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudComboButton,
     HudComboEditor, HudComboEditorAction, HudSidebar, HudSidebarAction, HudState, ObModel,
@@ -233,6 +234,36 @@ fn character_world_position(world: &WorldMap, position: WorldPosition) -> [f32; 
         .map(|height| height as f32)
         .unwrap_or(position.z as f32);
     [x, y, z]
+}
+
+/// Signed character shade byte from `0x00543acc`: clamp the faded world-cell
+/// lighting plus the signed ambient byte at `char+0xa9` (`unknown_a8 >> 8`).
+/// `-128` suppresses the whole character in the original renderer.
+fn character_world_shade(
+    world: &WorldMap,
+    camera: Camera,
+    position: [f32; 3],
+    unknown_a8: u32,
+    fade: bool,
+) -> i32 {
+    let cx = (position[0] / 256.0).floor();
+    let cy = (position[1] / 256.0).floor();
+    let world_light = if cx >= 0.0 && cy >= 0.0 {
+        world
+            .cell(cx as u32, cy as u32)
+            .map(|cell| {
+                signed_faded_shade(
+                    cell.lighting,
+                    fade_distance(camera, position[0], position[1]),
+                    fade,
+                )
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let ambient = (((unknown_a8 >> 8) & 0xff) as u8 as i8) as i32;
+    (world_light + ambient).clamp(-128, 127)
 }
 
 /// World position used to center the follow camera for `session`, or `None`
@@ -524,7 +555,6 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
 }
 
 struct CharacterSetup {
-    code: String,
     profile_dir: PathBuf,
     rotation: f32,
     elevation: f32,
@@ -533,12 +563,28 @@ struct CharacterSetup {
     anchor: [f32; 2],
 }
 
-/// Pick the level code/profile for the visible static-camera character.
-/// Prefers the existing Brigand1 placeholder profile, then falls back to the
-/// Hammer profile used by the character-rendering research note. Returns
-/// `None` when no profile exists (for example synthetic fixtures).
+/// Pick the profile for the visible static-camera character. Prefers the
+/// reference capture player model (`data/PCStage1/PCStage1`, matching
+/// `captures/original/map-eriv.png`), then the level's `Brigand1` profile and
+/// finally `Hammer`. Returns `None` when no profile exists (for example
+/// synthetic fixtures).
 fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
     let level_dir = world.level_dir();
+    if let Some(data_dir) = level_dir
+        .ancestors()
+        .map(|ancestor| ancestor.join("data"))
+        .find(|candidate| candidate.is_dir())
+    {
+        let pc_profile = data_dir.join("PCStage1").join("PCStage1");
+        if pc_profile.is_dir() {
+            return Some(CharacterSetup {
+                profile_dir: pc_profile,
+                rotation: 0.0,
+                elevation: 1.9635,
+                anchor: [267.0, 293.0],
+            });
+        }
+    }
     let mut subdirs: Vec<PathBuf> = fs::read_dir(level_dir)
         .ok()?
         .flatten()
@@ -547,16 +593,12 @@ fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
         .collect();
     subdirs.sort();
     for subdir in subdirs {
-        let Some(code) = subdir.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
         for profile in ["Brigand1", "Hammer"] {
             let profile_dir = subdir.join(profile);
             if !profile_dir.is_dir() {
                 continue;
             }
             return Some(CharacterSetup {
-                code: code.to_owned(),
                 profile_dir,
                 rotation: 0.0,
                 elevation: 1.9635,
@@ -1089,7 +1131,8 @@ impl TerrainView {
                     let world_position = projection
                         .invert_on_height_plane(anchor_x, anchor_y, ground_z)
                         .unwrap_or(camera.target);
-                    let pose = CharacterAnimationPose::idle(setup.rotation, setup.elevation);
+                    let mut pose = CharacterAnimationPose::idle(setup.rotation, setup.elevation);
+                    pose.shade = character_world_shade(world, camera, world_position, 0, true);
                     let quads = compose_character_sprites_animated(
                         &profile,
                         &pose,
@@ -1098,7 +1141,7 @@ impl TerrainView {
                         (width, height),
                     );
                     if !quads.is_empty() {
-                        match CharacterPages::load_from_level(world.level_dir(), &setup.code) {
+                        match CharacterPages::load_for_profile(&setup.profile_dir) {
                             Ok(pages) => {
                                 character_quads = quads;
                                 character_cache = Some(SpriteCache::from_pages(pages));
@@ -1763,7 +1806,7 @@ impl TerrainView {
                 continue;
             }
 
-            let pose = match animation.as_ref() {
+            let mut pose = match animation.as_ref() {
                 Some(snapshot) => {
                     let mut pose = CharacterAnimationPose::from_snapshot(
                         snapshot,
@@ -1781,11 +1824,22 @@ impl TerrainView {
                         CharacterAnimationPose::idle(character.facing, FOLLOW_CHARACTER_ELEVATION);
                     if dead {
                         pose.clip_kind = crate::animation::AnimationClipKind::Death;
-                        pose.frame_index = 0;
-                        pose.frame_count = 1;
+                        pose.frame_index = 1;
+                        pose.frame_count = 2;
                     }
                     pose
                 }
+            };
+            pose.shade = match world {
+                Some(world) => character_world_shade(
+                    world,
+                    self.camera,
+                    position,
+                    character.unknown_a8,
+                    true,
+                ),
+                None => ((((character.unknown_a8 >> 8) & 0xff) as u8 as i8) as i32)
+                    .clamp(-128, 127),
             };
             let quads = {
                 let Some(Ok(profile)) = self.follow_profile_cache.get(&location.dir) else {

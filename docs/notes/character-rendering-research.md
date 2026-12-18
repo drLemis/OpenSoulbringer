@@ -9,6 +9,12 @@ Sources: `SoulbringeVCnoeax.exe` (image base `0x400000`), `data/ai.dll`
 `levels/eriv/ER1/`, and the current code in `src/render3d/sprites.rs` and
 `src/app/terrain.rs`.
 
+> **Issue #109 status (2026-12-18):** the source-accurate skeleton, capture
+> animation, proportions, exact local corners, and shade path are now
+> implemented. See **section 9** for the implemented formulas, file formats,
+> evidence tests, and explicitly scoped remaining gaps. Sections 3.4, 4.1,
+> and 6-8 below are the earlier planning notes retained for context.
+
 ## 1. Conclusions first
 
 1. The current rendering problem comes from three separate approximations in
@@ -133,9 +139,17 @@ Unicorn emulation of `0x005952640` with real data gives this mapping:
    corner 3 to `(-0.495, -0.495) * ratio`. This holds for both corner orders
    because the original corners define the basis.
 
-The loader's `FUN_0059528dc` also applies one-texel seam adjustments near the
-original bounds. The simple formula is within about 1 texel. For exact pixel
-parity, port `0x005952640`, `0x0059528dc` and `0x005952960`.
+The loader's `FUN_0059528dc` applies the exact seam adjustment: for each
+corner coordinate, if it is not less than both adjacent corners on that axis,
+subtract `255/256 = 0.99609375`. The center is the truncated integer average of
+the four original corners. Basis vectors are `O1-O0` and `O1-O2`, each
+normalized to `min(dim_x, dim_y) / ratio`, where `dim_x/dim_y` are the side
+differences (`|O1.x-O2.x|`, `|O1.y-O0.y|`, or `|O1.x-O0.x|`, `|O1.y-O2.y|`
+when `O1.x == O2.x`). For a center-relative adjusted corner `d`, local
+coordinates are `dot(d, v0) / |v0|^2` and `dot(d, v1) / |v1|^2`. This is
+ported as `compute_local_corners_exact` and matches Unicorn emulation of
+`0x00552640` to about `5e-8`; all retail original corners are 99x99, so both
+basis lengths equal `99 / ratio`.
 
 Measured examples (Unicorn, `ratio` included):
 
@@ -539,3 +553,173 @@ depth testing.
   structure.
 - **Open**: exact vertex shade/fade calibration for character draws. Current
   fixed tint is not original behavior.
+
+
+## 9. Issue #109 implementation update
+
+Implemented files: `src/render3d/skeleton.rs` (new source data module),
+`src/render3d/sprites.rs`, `src/render3d/compose.rs`, `src/render3d/mod.rs`,
+`src/app/terrain.rs`, and tests `tests/render3d.rs`,
+`tests/render3d_real_data.rs`, `tests/playable_follow.rs`,
+`tests/world_common.rs`.
+
+### 9.1 `.ty7` local corners (exact)
+
+`compute_local_corners_exact` is the port of `0x00552640` + `0x005528dc` +
+`0x00552960`:
+
+1. `center = trunc((O0 + O1 + O2 + O3) / 4)` per axis.
+2. For each corner coordinate, subtract `0.99609375` unless the coordinate is
+   strictly less than both adjacent corners on that axis.
+3. Normalize basis vectors `O1-O0` and `O1-O2` to length `min(side_x, side_y)
+   / ratio` using the same side choice as the binary (`O1.x == O2.x` chooses
+   the `O1-O0` / `O1-O2` other-side differences).
+4. For `d = adjusted_uv - center`, output
+   `lcx = dot(d, v0) / |v0|^2`, `lcy = dot(d, v1) / |v1|^2`.
+
+Measured `Hammer/BODY.ty7` record 0 now matches the emulated output
+`[-0.5366342, 0.41027305, 0.53651094, 0.41027305, 0.53651094, -0.37883687,
+-0.5366342, -0.37883687]` within `1e-4` (test threshold; actual float error is
+`< 1e-6`). Span is `1.073145 x 0.78911` including the seam adjustment.
+
+### 9.2 Source skeleton and animation captures
+
+`mcap/<CTYPE>/SET.TY8` is parsed for the 14 humanoid limbs. For each part,
+`P3 = points[point_b]` and `P2 = points[point_a]`; this matches the endpoint
+order the original `0x0040f2b0` renderer receives from `0x004f9de4` /
+`0x1000a570`.
+
+`mcap` capture formats implemented and validated against retail files:
+
+- `.cc0`: `u32 frame_count`; then 36 records (record 0 = root translation,
+  records 1..=35 = skeleton points 0..=34). Each record is `u32 n`, `n` LE
+  `u16` durations, and `(n + 1)` LE `f32 x,y,z` keyframes. Sample at a frame
+  with cumulative durations; exact boundaries return the next key (matching
+  `0x10044b90`). Example: `MALE/NORM/startl.cc0` has 68 frames and point 0
+  frame 0 = `(20.7217, 286.1423, 0.5689)`.
+- `.mpb` + `.trk`: `.mpb` frames are a leading `f32 point_count` followed by
+  `point_count * 12` bytes of `x,y,z` points; `.trk` is 16 bytes/frame
+  (`1.0, x, y, z` root translation). `walkl.mpb`/`walkl.trk` are 60 frames.
+- `.rft`: `u32 rows, u32 columns` followed by row-major `f32` values
+  (`startr.rft` is 2x80; row 1 column 79 = `62.71285`). It is parsed and
+  covered by real-data tests for format evidence; the renderer does not use
+  `.rft` controller data.
+
+Capture-local coordinates are `(forward, up, right)`. They are transformed to
+world `(X, Y, Zheight)` by:
+
+```text
+forward = (cos facing, sin facing)
+right   = (sin facing, -cos facing)
+world   = position + forward * local.x + right * local.z + (0, 0, local.y)
+```
+
+Clip selection in `CharacterMotion`:
+
+| Clip kind | Source file |
+|---|---|
+| `Idle` | `NORM/startl.cc0` frame 0 (+ source breathing on animated idle snapshots) |
+| `Walk` | `NORM/walkl.mpb` + `walkl.trk`, else `walkl.cc0` / `walkr.cc0` |
+| `Run` | `RUN/walkl.cc0`, else walk source |
+| `Attack` | `COMB1/AHR2.cc0` (or `AHR1`, `COMB2`, `NORM/comb1.cc0`) |
+| `Hurt`, `Death` | `NORM/fall1.cc0` (else `fall2.cc0`) |
+| `Capture` | `data/vigmcap.dat` name -> code -> `mcap/SPECIAL/<code>.cc0` |
+
+The session snapshot's normalized clip progress maps onto the source capture's
+frame range (`Idle` holds frame 0; loops use `floor(progress * frames)`;
+one-shots interpolate `frame_index / (frame_count - 1)` to the last frame).
+Unknown capture names or missing SPECIAL codes fall back to the source `Idle`
+capture, never a string hash. Verified real mappings include
+`cM_RING_BELL2 -> Mgc2.cc0` (568 frames), `cM_TALK_AGREE1 -> MS2Bd1.cc0`
+(288 frames), and `cM_V1_STRIDE_JETTY3_JUMP -> MV1a3.cc0`.
+
+`proportions.dat` has five source fields (`upperbody`, `leftarm`, `rightarm`,
+`shoulderwidthoffset`, `scale`) parsed by `0x00616538`. `Proportions::apply`
+implements the AI modifier chain in wrapper order:
+
+- `scale` multiplies all points.
+- `upperbody` scales flagged points (`0x10084148`) toward `P4`.
+- `leftarm`/`rightarm` scale their flag tables (`0x100841d4`, `0x10084260`)
+  toward `P6` (the source binary uses `P6` as the anchor for both arm classes).
+- `shoulderwidthoffset` computes `d = P6 - P5` and moves branch A points
+  (`5,7,9,21,23,29,30,31`) by `-offset * d`, branch B points
+  (`6,8,10,22,24,32,33,34`) by `+offset * d`.
+- Ctype 3 (`girl`) applies `0x100498c0` foot fixes for points 17..20 from
+  `0x1007e508`.
+- Source idle breathing (`0x10033f40` / `0x100493f0`) uses
+  `sin(x)^2 * 0.0275 + 0.98625` with the 120-tick ramp/hold/ramp triangle and
+  the `0x100495dc` point groups relative to `P3-P4`, `P5-P4`, `P6-P4`.
+
+`scaling.dat` remains per-part anchor/length scale (`0x2c`/`0x28`). All real
+profiles load their own `mcap` captures from disk. Synthetic test fixtures
+without an `mcap` tree use the captured `SOURCE_REST_POINTS` constant
+(`MALE/NORM/startl.cc0` frame 0) as a documented static fallback only.
+
+### 9.3 Shading and static capture
+
+`0x00543acc` computes `clamp(world_light + signed char+0xa9, -128..=127)`.
+`src/app/terrain.rs` implements this as
+`character_world_shade`: faded world-cell lighting via
+`signed_faded_shade(cell.lighting, fade_distance(...), true)` plus the signed
+byte `((character.unknown_a8 >> 8) & 0xff) as i8`. `SpriteQuad` carries the
+signed shade byte; `SpriteCache::draw_quad` maps it through
+`terrain::shade_color(shade, ShadeOptions::retail())` (the `0x034fa31c` ramp).
+A shade of `-128` drops the whole character, matching `0x004f9de4`. The old
+fixed `CHARACTER_SPRITE_TINT` and all hand-authored part layout/pose/keyframe
+tables were removed.
+
+Static camera capture now prefers `data/PCStage1/PCStage1` (the model visible in
+`captures/original/map-eriv.png`) and loads its sibling `tpageNN.b16` pages.
+At `capture_camera`, feet anchor `(267, 293)`, ground height `384`, the
+projected PCStage1 idle bounds are:
+
+```text
+x 254..279, y 231..292 (about 26 x 62 px)
+```
+
+versus the reference player box `x 255..281, y 232..291` (about 59 px tall).
+The pose comes directly from `startl.cc0` and the original skeleton/part math;
+there are no screen-height or screen-layout constants.
+
+### 9.4 Validation and explicitly scoped remaining gaps
+
+Default suite tests added/updated:
+
+- `tests/render3d.rs`: exact local corners vs emulator values; source `.cc0`/
+  `.mpb`/`.ty8` parsing and clip changes through a synthetic `mcap` fixture;
+  proportions/breathing formulas; retail shade ramp and `-128` suppression;
+  existing projection/depth/sort/draw-state coverage.
+- `tests/playable_follow.rs`: follow-mode idle/walk/run/attack/hurt/death/
+  capture frame changes now pass through real `mcap` parsing.
+- Ignored real-data tests (`SOULBRINGER_GAME_DIR`):
+  `source_capture_files_and_exact_local_corners_validate` and
+  `eriv_profiles_render_at_reference_scale_and_bounds` in
+  `tests/render3d_real_data.rs`, plus
+  `real_data_eriv_hammer_profile_animates_all_clips` in
+  `tests/playable_follow.rs`. They validate Hammer `BODY` corners, `.cc0` /
+  `.mpb` / `.trk` / `.rft` samples, SPECIAL capture resolution, real
+  proportions, all ER1 NPC profiles, and PCStage1 reference bounds.
+
+Explicitly scoped gaps (not silent approximations):
+
+- **`.ty9` skirt/wing meshes:** not implemented. `.ty9` files are 35-47 byte
+  procedural configs (`skirt.dat`/`wing.dat` parameters plus `wng0/wng1.ty7`
+  for wings), not `.ty7` views. None of the representative humanoid profiles
+  (`Hammer`, `Brigand1`, `AllisHam`, `FarmerM`, `PCStage1`) contain `.ty9`
+  files; keep this as a follow-up for profiles such as `Gargoyle`/`DragWarrior`.
+- **Root translation tracks (`.cc0` record 0 / `.trk`):** parsed and validated,
+  but not added to skeleton points at draw time. Session actor world position
+  is authoritative; adding loop root motion would double-advance the actor.
+  Controllers that consume these tracks remain separate from rendering.
+- **`.rft`:** parsed and validated, not consumed by the renderer (movement
+  controller data only).
+- **Sword reach modifier (`1007eb10` / kind2):** affects only points 29/30
+  (sword1 limb); no profile `.ty7` set renders sword limbs (the 12 humanoid
+  files use points 0..28), so it is not applied to visible part geometry.
+- **Idle breathing phase:** the source uses actor `+0xc` phase (0..480 ticks);
+  the renderer maps snapshot clip progress onto 0..360 ticks while using the
+  exact source amplitude formula. Static single-frame idle holds the captured
+  rest pose.
+- **Ctype selection:** profile `type.dat` selects ctype; profiles without it
+  default to ctype 0 (`male`), matching the retail files where only nonhumanoid
+  profiles carry `type.dat`.

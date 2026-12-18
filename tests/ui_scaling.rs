@@ -268,6 +268,7 @@ fn sprite_quads_scale_proportionally_with_output_size() {
             screen,
             z,
             depth: 1000.0,
+            shade: 0,
         };
         let expected = quad.screen_bounds();
         renderer.begin_frame().expect("begin frame");
