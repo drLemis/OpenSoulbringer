@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 description = "Clean-room reimplementation of the Soulbringer game engine"
 publish = false
+autobins = false
+autotests = false
 
 [dependencies]
 # Phase 3 renderer. D3D12 is the default backend on Windows; Vulkan is
@@ -30,9 +32,56 @@ rfd = { version = "0.18", optional = true, default-features = false }
 [features]
 default = []
 launcher = ["dep:eframe", "dep:rfd"]
+# Build the ignored original-data integration targets (tests/real_data.rs and
+# tests/research_audit.rs). Default builds skip them to keep links small.
+real-data = []
+
+[[bin]]
+name = "opensoulbringer"
+path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "opensoulbringer-launcher"
+path = "src/bin/opensoulbringer-launcher.rs"
+test = false
+
+[[test]]
+name = "core_data"
+path = "tests/core_data.rs"
+
+[[test]]
+name = "core_session"
+path = "tests/core_session.rs"
+
+[[test]]
+name = "render_gpu"
+path = "tests/render_gpu.rs"
+
+[[test]]
+name = "ui_text_cli"
+path = "tests/ui_text_cli.rs"
+
+[[test]]
+name = "media_runtime"
+path = "tests/media_runtime.rs"
+
+[[test]]
+name = "manual"
+path = "tests/manual.rs"
+
+[[test]]
+name = "real_data"
+path = "tests/real_data.rs"
+required-features = ["real-data"]
 
 [profile.dev]
 # Fast local rebuilds. See docs/notes/build-speed.md for measurements and
 # alternatives when line-level debug info is needed.
 debug = 0
 codegen-units = 16
+
+[[test]]
+name = "research_audit"
+path = "tests/research_audit.rs"
+required-features = ["real-data"]

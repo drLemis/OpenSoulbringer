@@ -1,0 +1,468 @@
+use std::path::Path;
+
+use crate::common::{Fixture, render_scene, session_with_demo, write_synthetic_terrain_assets};
+use opensoulbringer::app::camera::{
+    CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, camera_movement_basis,
+    camera_relative_movement, movement_in_basis, script_camera_active,
+};
+use opensoulbringer::app::terrain::{
+    CameraDecision, CameraPreference, CameraSource, TerrainView, select_camera,
+};
+use opensoulbringer::render3d::{Camera, default_camera, quantize_rgb565_buffer};
+use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use opensoulbringer::save::CameraSection;
+use opensoulbringer::session::{GameSession, PendingWaitSnapshot, SessionConfig};
+
+const TEST_CAM_DAT: &str = "640,640,1400,640,640,100,pos01\r\n900,900,1500,900,900,100,pos02\r\n";
+
+fn camera_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write_text("config.toml", "schema_version = 1\n");
+    write_synthetic_terrain_assets(&fixture);
+    fixture.write_text("levels/demo/cam.dat", TEST_CAM_DAT);
+    fixture
+}
+
+fn sample_save_camera() -> CameraSection {
+    let mut tail = [0u8; 32];
+    tail[0..4].copy_from_slice(&0.25f32.to_le_bytes());
+    CameraSection {
+        triples: [
+            [20102.0, 6512.0, 1340.0],
+            [0.0, 0.0, 0.0],
+            [20102.0, 4464.0, 340.0],
+            [0.0, 0.0, 0.0],
+        ],
+        tail,
+    }
+}
+
+fn arbiter_for(session: &GameSession, preference: CameraPreference) -> CameraArbiter {
+    let world = session.map().expect("world");
+    CameraArbiter::new(world, None, preference, cam_presets_from_world(world))
+}
+
+fn resolve(session: &GameSession, arbiter: &mut CameraArbiter) -> CameraDecision {
+    let world = session.map().expect("world");
+    arbiter.resolve(world, &session)
+}
+
+fn preset(session: &GameSession, name: &str) -> Camera {
+    let world = session.map().expect("world");
+    cam_presets_from_world(world)
+        .into_iter()
+        .find(|(preset_name, _)| preset_name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("missing preset {name}"))
+        .1
+}
+
+fn assert_camera_close(actual: Camera, expected: Camera) {
+    for (a, e) in actual.eye.iter().zip(expected.eye.iter()) {
+        assert!(
+            (a - e).abs() < 0.05,
+            "eye {:?} != {:?}",
+            actual.eye,
+            expected.eye
+        );
+    }
+    for (a, e) in actual.target.iter().zip(expected.target.iter()) {
+        assert!(
+            (a - e).abs() < 0.05,
+            "target {:?} != {:?}",
+            actual.target,
+            expected.target
+        );
+    }
+    assert!((actual.roll - expected.roll).abs() < 1e-4);
+    assert!((actual.zoom - expected.zoom).abs() < 1e-4);
+    assert!((actual.yaw - expected.yaw).abs() < 1e-4);
+    assert!((actual.pitch - expected.pitch).abs() < 1e-4);
+}
+
+fn render_with_decision(
+    renderer: &mut Renderer,
+    view: &mut TerrainView,
+    session: &GameSession,
+    decision: CameraDecision,
+) -> Vec<u8> {
+    let world = session.map().expect("world");
+    let _ = view.apply_camera(renderer, world, decision.camera, decision.source);
+    render_scene(renderer, view, session)
+}
+
+#[test]
+fn synthetic_script_cut_pan_centre_modes_and_camera_complete() {
+    let fixture = camera_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    let pos01 = preset(&session, "pos01");
+    let pos02 = preset(&session, "pos02");
+    let mut arbiter = arbiter_for(&session, CameraPreference::Follow);
+
+    let initial = resolve(&session, &mut arbiter);
+    assert_eq!(initial.source, CameraSource::Follow);
+    assert!(!script_camera_active(&session.presentation().camera));
+
+    // CamCut selects the cam.dat preset immediately.
+    session
+        .execute_action("CamCut", &["pos01"])
+        .expect("CamCut pos01");
+    let cut = resolve(&session, &mut arbiter);
+    assert_eq!(cut.source, CameraSource::Script);
+    assert_eq!(cut.camera, pos01);
+
+    // CamPan interpolates over the move constant ticks and UUCameraComplete
+    // waits for the same completion boundary.
+    session
+        .execute_action("SetCamMoveConstant", &["3"])
+        .expect("SetCamMoveConstant");
+    session
+        .execute_action("CamPan", &["pos02"])
+        .expect("CamPan pos02");
+    session
+        .execute_action("UUCameraComplete", &[])
+        .expect("UUCameraComplete");
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Camera)
+    );
+    assert!(session.presentation().camera.moving);
+    assert_eq!(session.presentation().camera.move_remaining_ticks, 3);
+
+    let start = resolve(&session, &mut arbiter);
+    assert_eq!(start.source, CameraSource::Script);
+    assert_eq!(start.camera, pos01);
+
+    session.tick();
+    let first = resolve(&session, &mut arbiter);
+    assert_eq!(session.presentation().camera.move_remaining_ticks, 2);
+    assert_eq!(
+        session.game_snapshot().scripts.pending_wait,
+        Some(PendingWaitSnapshot::Camera)
+    );
+    assert!(first.camera.eye[0] > pos01.eye[0] && first.camera.eye[0] < pos02.eye[0]);
+    assert!(
+        (first.camera.eye[0] - (pos01.eye[0] + (pos02.eye[0] - pos01.eye[0]) / 3.0)).abs() < 0.1
+    );
+
+    session.tick();
+    let second = resolve(&session, &mut arbiter);
+    assert!(
+        (second.camera.eye[0] - (pos01.eye[0] + (pos02.eye[0] - pos01.eye[0]) * 2.0 / 3.0)).abs()
+            < 0.1
+    );
+
+    session.tick();
+    assert!(!session.presentation().camera.moving);
+    assert_eq!(
+        session.presentation().camera.current_preset.as_deref(),
+        Some("pos02")
+    );
+    assert_eq!(session.game_snapshot().scripts.pending_wait, None);
+    let completed = resolve(&session, &mut arbiter);
+    assert_eq!(completed.source, CameraSource::Script);
+    assert_eq!(completed.camera, pos02);
+
+    // CamCut P with an angle follows the player with locked yaw.
+    session
+        .execute_action("CamCut", &["p", "90"])
+        .expect("CamCut p 90");
+    let player_cut = resolve(&session, &mut arbiter).camera;
+    let (player_position, expected_player) = {
+        let world = session.map().expect("world");
+        let player = session
+            .entities()
+            .find_character_by_name("P")
+            .expect("player P")
+            .position;
+        let expected = [
+            f32::from(player.x),
+            f32::from(player.y),
+            world
+                .height_at(i32::from(player.x), i32::from(player.y))
+                .map(|height| height as f32)
+                .unwrap_or(player.z as f32),
+        ];
+        (player, expected)
+    };
+    assert!((player_cut.target[0] - f32::from(player_position.x)).abs() < 1.0);
+    assert!((player_cut.target[1] - f32::from(player_position.y)).abs() < 1.0);
+    assert!((player_cut.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+
+    // CamCentre recenters a preset on the named player while preserving the
+    // eye-target offset.
+    session
+        .execute_action("CamCut", &["pos01"])
+        .expect("CamCut pos01 again");
+    session
+        .execute_action("CamCentre", &["P"])
+        .expect("CamCentre P");
+    let centred = resolve(&session, &mut arbiter).camera;
+    assert_eq!(
+        session.presentation().camera.centre_target.as_deref(),
+        Some("P")
+    );
+    for idx in 0..3 {
+        assert!((centred.target[idx] - expected_player[idx]).abs() < 0.1);
+        assert!(
+            ((centred.eye[idx] - centred.target[idx]) - (pos01.eye[idx] - pos01.target[idx])).abs()
+                < 0.1
+        );
+    }
+
+    // NormalCam returns to follow, FreeCam latches the pose, CamNLock locks yaw.
+    session.execute_action("NormalCam", &[]).expect("NormalCam");
+    let follow = resolve(&session, &mut arbiter);
+    assert_eq!(follow.source, CameraSource::Follow);
+    assert!(!script_camera_active(&session.presentation().camera));
+
+    session.execute_action("FreeCam", &[]).expect("FreeCam");
+    let free_before = resolve(&session, &mut arbiter);
+    assert_eq!(free_before.source, CameraSource::Script);
+    assert!(session.move_player(0, 96));
+    let free_after = resolve(&session, &mut arbiter);
+    assert_eq!(free_after.camera, free_before.camera);
+
+    session
+        .execute_action("NormalCam", &[])
+        .expect("NormalCam again");
+    let follow_moved = resolve(&session, &mut arbiter);
+    assert_eq!(follow_moved.source, CameraSource::Follow);
+    assert_ne!(follow_moved.camera.target, free_before.camera.target);
+
+    session
+        .execute_action("CamNLock", &["90"])
+        .expect("CamNLock 90");
+    let locked = resolve(&session, &mut arbiter);
+    assert_eq!(locked.source, CameraSource::Script);
+    assert!((locked.camera.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+    assert_eq!(session.presentation().camera.mode.as_str(), "locked");
+}
+
+#[test]
+fn static_camera_preferences_ignore_script_camera_and_controls() {
+    let fixture = camera_fixture();
+    let mut session = session_with_demo(&fixture.root);
+
+    for preference in [
+        CameraPreference::Capture,
+        CameraPreference::Default,
+        CameraPreference::Auto,
+    ] {
+        let expected_initial = {
+            let world = session.map().expect("world");
+            select_camera(world, None, preference)
+        };
+        let mut arbiter = arbiter_for(&session, preference);
+        let initial = resolve(&session, &mut arbiter);
+        assert_eq!(
+            initial, expected_initial,
+            "initial selection for {preference:?}"
+        );
+
+        session
+            .execute_action("CamCut", &["pos01"])
+            .expect("CamCut");
+        session
+            .execute_action("CamPan", &["pos02"])
+            .expect("CamPan");
+        session
+            .execute_action("CamCentre", &["P"])
+            .expect("CamCentre");
+        session.execute_action("FreeCam", &[]).expect("FreeCam");
+        session
+            .execute_action("CamNLock", &["45"])
+            .expect("CamNLock");
+        arbiter.add_yaw(0.5);
+        arbiter.add_pitch(-0.25);
+        arbiter.set_zoom_held(true);
+        let static_pose = resolve(&session, &mut arbiter);
+        assert_eq!(
+            static_pose, initial,
+            "script/controls must not alter static {preference:?}"
+        );
+        assert!(!arbiter.is_dynamic());
+
+        session.execute_action("NormalCam", &[]).expect("NormalCam");
+    }
+
+    let save = sample_save_camera();
+    let mut save_arbiter = {
+        let world = session.map().expect("world");
+        CameraArbiter::new(
+            world,
+            Some(&save),
+            CameraPreference::Save,
+            cam_presets_from_world(world),
+        )
+    };
+    let save_initial = resolve(&session, &mut save_arbiter);
+    assert_eq!(save_initial.source, CameraSource::Save);
+    session
+        .execute_action("CamCut", &["pos01"])
+        .expect("CamCut");
+    save_arbiter.add_yaw(1.0);
+    assert_eq!(resolve(&session, &mut save_arbiter), save_initial);
+
+    let fallback = {
+        let world = session.map().expect("world");
+        CameraArbiter::new(
+            world,
+            Some(&CameraSection::default()),
+            CameraPreference::Save,
+            cam_presets_from_world(world),
+        )
+    };
+    let decision = fallback.decision();
+    let world = session.map().expect("world");
+    assert_eq!(decision.source, CameraSource::DefaultNoSaveCamera);
+    assert_eq!(decision.camera, default_camera(world));
+}
+
+#[test]
+fn player_camera_controls_change_dynamic_view_only() {
+    let fixture = camera_fixture();
+    let session = session_with_demo(&fixture.root);
+    let mut arbiter = arbiter_for(&session, CameraPreference::Follow);
+    let base = resolve(&session, &mut arbiter);
+    assert_eq!(base.source, CameraSource::Follow);
+
+    arbiter.add_yaw(0.5);
+    arbiter.add_pitch(-0.25);
+    arbiter.set_zoom_held(true);
+    let controlled = resolve(&session, &mut arbiter);
+    assert!((controlled.camera.yaw - 0.5).abs() < 1e-5);
+    assert!((controlled.camera.pitch + 0.25).abs() < 1e-5);
+    assert!(
+        (controlled.camera.zoom - base.camera.zoom * PLAYER_ZOOM_FACTOR).abs() < 1e-3,
+        "zoom {} base {}",
+        controlled.camera.zoom,
+        base.camera.zoom
+    );
+    assert!(controlled.camera.eye != base.camera.eye || controlled.camera.yaw != base.camera.yaw);
+
+    arbiter.clear_zoom();
+    arbiter.reset_controls();
+    let neutral = resolve(&session, &mut arbiter);
+    assert_eq!(neutral, base);
+
+    // Numpad 2 behind a character facing +X places the camera at -X relative
+    // to the target; Numpad 8 front places it at +X.
+    arbiter.set_camera_behind(0.0);
+    let behind = resolve(&session, &mut arbiter).camera.rotated();
+    assert!((behind.eye[0] - behind.target[0] + 2048.0).abs() < 0.1);
+    arbiter.set_camera_front(0.0);
+    let front = resolve(&session, &mut arbiter).camera.rotated();
+    assert!((front.eye[0] - front.target[0] - 2048.0).abs() < 0.1);
+
+    // Static capture ignores the same controls.
+    let mut capture = arbiter_for(&session, CameraPreference::Capture);
+    let capture_before = resolve(&session, &mut capture);
+    capture.add_yaw(1.0);
+    capture.set_camera_behind(0.0);
+    capture.set_zoom_held(true);
+    assert_eq!(resolve(&session, &mut capture), capture_before);
+}
+
+#[test]
+fn movement_uses_follow_and_script_camera_orientation() {
+    let fixture = camera_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    let mut arbiter = arbiter_for(&session, CameraPreference::Follow);
+    let forward_input = (0.0, -1.0);
+    let assert_direction = |actual: (f32, f32), expected: (f32, f32)| {
+        assert!(
+            (actual.0 - expected.0).abs() < 1e-4 && (actual.1 - expected.1).abs() < 1e-4,
+            "direction {actual:?} != {expected:?}"
+        );
+    };
+
+    let base = resolve(&session, &mut arbiter).camera;
+    assert_direction(camera_relative_movement(forward_input, base), (0.0, -1.0));
+
+    arbiter.add_yaw(std::f32::consts::FRAC_PI_2);
+    let turned = resolve(&session, &mut arbiter).camera;
+    assert_direction(camera_relative_movement(forward_input, turned), (1.0, 0.0));
+    // The same basis helper handles raw held input before fixed-step rounding.
+    let (world_x, world_y) = movement_in_basis(forward_input, camera_movement_basis(turned));
+    assert_direction((world_x, world_y), (1.0, 0.0));
+
+    // A script camera cut keeps player yaw controls and uses the resulting pose.
+    arbiter.reset_controls();
+    session
+        .execute_action("CamCut", &["p", "180"])
+        .expect("CamCut p 180");
+    let cut = resolve(&session, &mut arbiter);
+    assert_eq!(cut.source, CameraSource::Script);
+    assert_direction(
+        camera_relative_movement(forward_input, cut.camera),
+        (0.0, 1.0),
+    );
+
+    // Static camera preferences stay on the fixed world-axis movement fallback.
+    let capture = arbiter_for(&session, CameraPreference::Capture);
+    assert!(!capture.is_dynamic());
+}
+
+#[test]
+fn terrain_view_applies_script_camera_and_returns_to_follow() {
+    let fixture = camera_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    let pos01 = preset(&session, "pos01");
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = {
+        let world = session.map().expect("world");
+        TerrainView::prepare_following(&mut renderer, &fixture.root, world, &session)
+            .expect("follow prepare")
+    };
+    let mut arbiter = arbiter_for(&session, CameraPreference::Follow);
+
+    let follow_frame = render_scene(&mut renderer, &mut view, &session);
+    let initial = resolve(&session, &mut arbiter);
+    assert_eq!(initial.source, CameraSource::Follow);
+
+    session
+        .execute_action("CamCut", &["pos01"])
+        .expect("CamCut pos01");
+    let cut = resolve(&session, &mut arbiter);
+    assert_eq!(cut.source, CameraSource::Script);
+    {
+        let world = session.map().expect("world");
+        assert!(
+            view.apply_camera(&mut renderer, world, cut.camera, cut.source),
+            "script cut must rebuild the mesh"
+        );
+    }
+    assert_eq!(view.camera_source(), CameraSource::Script);
+    assert_eq!(view.camera(), pos01);
+    let script_frame = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(
+        follow_frame, script_frame,
+        "script cut must change the rendered scene"
+    );
+
+    session.execute_action("NormalCam", &[]).expect("NormalCam");
+    let follow = resolve(&session, &mut arbiter);
+    assert_eq!(follow.source, CameraSource::Follow);
+    {
+        let world = session.map().expect("world");
+        assert!(view.apply_camera(&mut renderer, world, follow.camera, follow.source));
+    }
+    assert_eq!(view.camera_source(), CameraSource::Follow);
+    let returned_frame = render_scene(&mut renderer, &mut view, &session);
+    assert_eq!(
+        follow_frame, returned_frame,
+        "returning to follow should restore the original follow scene"
+    );
+    view.release(&mut renderer);
+}
+
+#[test]
+fn gamma_control_round_trips_through_neutral() {
+    let mut gamma = GammaControl::default();
+    assert_eq!(gamma.label(), "Gamma 1.0");
+    assert!((gamma.adjust(-1) - 0.9).abs() < 1e-5);
+    assert!((gamma.adjust(1) - 1.0).abs() < 1e-5);
+    assert!((gamma.adjust(20) - 1.8).abs() < 1e-5);
+    assert!((gamma.adjust(-100) - 0.6).abs() < 1e-5);
+}
+

@@ -168,3 +168,118 @@ Do not delete these invariants. Merge tests only if at least one focused test pe
 - [ ] Verify with `cargo test --lib`, then `cargo test --lib --tests -- --test-threads=1`.
 - [ ] Run essential ignored real-data suites with `SOULBRINGER_GAME_DIR` set: save identity/hardening, eriv session/load/flow, render3d/text/dialogue/audio asset suites.
 - [ ] Re-measure rebuild time, executable count/size, and single-thread run time. Update `docs/STATUS.md` counts.
+
+## Cleanup result (2026-12-18)
+
+Implemented on branch `wave2-test-cleanup` from current main (`13e6ecc`).
+Measurements used temporary logs outside the repository.
+
+### Structure
+
+- `tests/common/mod.rs` replaces `tests/world_common.rs` and holds the shared
+  fixture plus terrain, session, render, CLI, font, and BOM helpers.
+- Default `autotests = false`. Six integration targets are declared:
+  `core_data`, `core_session`, `render_gpu`, `ui_text_cli`, `media_runtime`,
+  and `manual`. The main and launcher binaries set `test = false`.
+- `tests/cases/real_data/` and `tests/cases/research_audit/` hold the
+  original-data tests behind `required-features = ["real-data"]`. The feature
+  is declared as `real-data = []`. Run ignored original-data tests with
+  `cargo test --features real-data --test real_data -- --ignored`, and manual
+  audits with `cargo test --features real-data --test research_audit -- --ignored`.
+- All previously mixed ignored original-data tests moved from active domain
+  files into `real_data`. Manual window, winmm, and cutscene-device smokes moved
+  into `tests/cases/manual/audio_device_smokes.rs` and `app_window.rs`.
+- Phase-named suites were removed: `ai_fidelity_wave2` was split into
+  `ai_nav`, `ai_collision`, and `ai_engine`; `combat_attack_timing` became
+  `core_data/combat_timing.rs`; `inventory_wave1` became
+  `core_data/inventory_effects.rs`; `inventory_wave1_real_data` became
+  `inventory_effects_real_data.rs`.
+- Dead and duplicate tests removed: `renderer_sample_png_ignored`, the content
+  all-script duplicate, the parser unit all-script duplicate, the duplicate
+  existing-door presentation test, and the three duplicate `manual_parity`
+  binding/target/options tests. Duplicate save-1 resave byte checks were
+  removed from `session_real_data`, `session_ai_combat`, and `session_fidelity`.
+- Slow all-map content/asset/gap diagnostics moved from
+  `content_playthrough_real_data` to `research_audit/content_audit.rs`.
+  `session_closure_p1_real_data::original_all_maps_load_audit_p1_histogram`
+  moved to `research_audit/session_closure_p1_audit.rs`.
+
+### Runtime trims
+
+- `qol_parity` uses the in-process config parity guard for the full option
+  matrix and one accepted and one rejected CLI smoke. The QoL and present-pass
+  replay parity check is one two-process test in `replay_cli`.
+- `replay_cli` error matrix reduced to two representative startup errors.
+- `replay_events` reduced from nine CLI test functions (22 replay processes) to
+  five focused tests with 12 replay processes. Screen, item, save/load, and
+  manual save/load assertions remain.
+- `fade_transitions` and `save_live_state` replay determinism duplicates were
+  removed. Fade replay coverage lives in the combined `replay_cli` parity run.
+- `app_terrain` uses two terrain/fallback replay processes and four camera
+  selection/fallback processes. The camera help assertion moved to the shared
+  CLI help test.
+- `world_presentation` dropped the duplicate door test, trimmed repeated snow
+  renders, and converted liquid/fire/FX and ambient/dove/light checks to state
+  assertions. It keeps one rain full-frame check, door/cart/swap before-after
+  checks, and the projected fire-marker geometry check.
+- `playable_follow` dropped its replay camera test (shared camera smoke now
+  covers `--camera follow`), removed renderer setup from the pose test, and
+  merged the two on-screen clip tests into one test that checks one rendered
+  idle-frame change plus animation snapshots for the other clips.
+- `render3d` merged the terrain and full-frame determinism checks into one
+  full-frame determinism test.
+- `d3d7` merged three primitive/indexed/order-variant tests onto one adapter.
+  `renderer` merged three texture, three blend/clip, and two world-render tests
+  onto shared renderers.
+
+### Before and after measurements
+
+| Item | Before (current main) | After (default build) |
+|---|---:|---:|
+| Default result | 818 passed, 0 failed, 97 ignored | 796 passed, 0 failed, 11 ignored |
+| Test executables from `cargo test --lib --tests --no-run` | 97 (94 integration plus lib/main/launcher) | 7 (6 integration plus lib) |
+| Executable size from the same build log | 627.76 MB | 115.73 MB (integration 100.33 MB) |
+| No-op `cargo test --lib --tests --no-run` | 0.90 s | 0.88 s |
+| `src/lib.rs` touch rebuild (`--no-run`) | 30.01 s | 10.77 s |
+| Default single-thread run (`cargo test --lib --tests -- --test-threads=1`) | 112.86 s | 79.13 s |
+
+A fresh package-only build after `cargo clean -p opensoulbringer` with cached
+dependencies took 48.55 s and produced the same 7 executables / 115.73 MB. The
+initial before build in this clean worktree took 135.94 s including dependency
+compilation.
+
+Per-suite single-thread times after cleanup: `core_data` 3.43 s,
+`core_session` 7.27 s, `media_runtime` 0.99 s, `render_gpu` 45.43 s,
+`ui_text_cli` 20.98 s, and library tests 0.17 s. The default ignored count is
+the ten manual smokes plus one library GPU smoke.
+
+### Real-data validation
+
+`cargo test --features real-data --tests --no-run` passed for the eight
+feature-build test executables. Sixteen representative ignored tests ran with
+`SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer`: 13 passed,
+including moved tests from `ai_nav`, `world_interaction`, `inventory_loop`,
+`water`, `config_root`, and `save_live_state`, plus save sidecar, eriv load,
+ferry, arrival segment, text, dialogue, audio, inventory, and save-1 untouched
+resave checks.
+
+Three representative tests failed against the existing local original save-1
+state: `save_original_data::original_save_round_trips_byte_identically`
+(`last_teleport.declared_length` was 0, expected 8),
+`save_hardening_original_data::original_save_hardened_load_resave_and_corrupt_copy`
+(a `backup` directory already exists beside save-1), and
+`render3d_real_data::eriv_cameras_match_research_projection` (save-1 CAM
+section is all zeros). The local save-1 directory already contains `s_live.json`
+and `backup` from 2026-12-18 10:55, before this cleanup session. The moved test
+code is unchanged in behavior.
+
+### Left unchanged on purpose
+
+- `spawn_character` variants with different signatures remain where their
+  callers need different profiles, positions, and HP handling.
+- Audio synthetic Bink/WAV mock helpers remain local because their fake video
+  sources differ by frame/error behavior.
+- `src/audio` and other unit tests remain inline. Only the duplicate ignored
+  parser test was removed.
+- `src/renderer/windowed.rs::offscreen_present_blit_letterboxes_and_integer_scales`
+  stays ignored with its existing GPU note.
