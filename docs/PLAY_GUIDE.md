@@ -245,6 +245,12 @@ Camera controls work in follow and script camera modes:
 Movement uses the active camera yaw in these modes. A camera spin, RMB drag,
 or script camera yaw changes the `W`/`A`/`S`/`D` and arrow movement axes.
 
+Right-drag camera control uses the `[qol]` mouse options. `mouse_sensitivity`
+scales the motion (`0.1..=10.0`, default `1.0`). `invert_x` flips horizontal
+motion, and `invert_y` flips vertical motion. Both invert options default to
+`false`, which keeps the original direction. Edit them in `config.toml` or the
+launcher.
+
 `F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
 and captured frames do not apply gamma.
 

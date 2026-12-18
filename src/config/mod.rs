@@ -491,6 +491,8 @@ pub struct QolSection {
     pub key_rebinding: bool,
     /// Relative mouse sensitivity multiplier.
     pub mouse_sensitivity: f32,
+    /// Invert horizontal relative mouse motion.
+    pub invert_x: bool,
     /// Invert vertical relative mouse motion.
     pub invert_y: bool,
     /// Confine/hide cursor only while focused and dragging camera.
@@ -517,6 +519,7 @@ impl Default for QolSection {
         Self {
             key_rebinding: false,
             mouse_sensitivity: 1.0,
+            invert_x: false,
             invert_y: false,
             pointer_capture: false,
             dialogue_log: false,
@@ -659,6 +662,9 @@ pub struct QolOverride {
     /// Mouse sensitivity override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mouse_sensitivity: Option<f32>,
+    /// Invert-X override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invert_x: Option<bool>,
     /// Invert-Y override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invert_y: Option<bool>,
@@ -1366,6 +1372,9 @@ fn apply_profile(effective: &mut EffectiveSettings, profile: &Profile) {
         if let Some(value) = qol.mouse_sensitivity {
             effective.qol.mouse_sensitivity = value;
         }
+        if let Some(value) = qol.invert_x {
+            effective.qol.invert_x = value;
+        }
         if let Some(value) = qol.invert_y {
             effective.qol.invert_y = value;
         }
@@ -1759,6 +1768,9 @@ pub fn apply_set(
             }
             effective.qol.mouse_sensitivity = parsed;
         }
+        "qol.invert_x" => {
+            effective.qol.invert_x = parse_set_bool(key, value)?;
+        }
         "qol.invert_y" => {
             effective.qol.invert_y = parse_set_bool(key, value)?;
         }
@@ -1938,6 +1950,9 @@ fn commit_qol_base(
     if previous.qol.mouse_sensitivity != edited.qol.mouse_sensitivity {
         target.mouse_sensitivity = edited.qol.mouse_sensitivity;
     }
+    if previous.qol.invert_x != edited.qol.invert_x {
+        target.invert_x = edited.qol.invert_x;
+    }
     if previous.qol.invert_y != edited.qol.invert_y {
         target.invert_y = edited.qol.invert_y;
     }
@@ -2068,6 +2083,9 @@ fn commit_sections_profile(
         }
         if previous.qol.mouse_sensitivity != edited.qol.mouse_sensitivity {
             target.mouse_sensitivity = Some(edited.qol.mouse_sensitivity);
+        }
+        if previous.qol.invert_x != edited.qol.invert_x {
+            target.invert_x = Some(edited.qol.invert_x);
         }
         if previous.qol.invert_y != edited.qol.invert_y {
             target.invert_y = Some(edited.qol.invert_y);

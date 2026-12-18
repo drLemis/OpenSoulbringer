@@ -569,6 +569,7 @@ pub fn options_lines_from_settings(effective: &EffectiveSettings) -> Vec<Options
         "Mouse sensitivity",
         format!("{:.2}", effective.qol.mouse_sensitivity),
     ));
+    lines.push(item("Invert X", on_off(effective.qol.invert_x).to_owned()));
     lines.push(item("Invert Y", on_off(effective.qol.invert_y).to_owned()));
     lines.push(item(
         "Pointer capture",

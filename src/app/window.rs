@@ -2140,11 +2140,11 @@ impl ApplicationHandler for GameWindowApp {
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if self.right_button_down && self.in_game && self.screens.is_empty() {
-                let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
-                // RMB drag rotates camera: horizontal = yaw, vertical = pitch.
+                let (yaw, pitch) =
+                    rmb_camera_rotation(&self.mouse, (delta.0 as f32, delta.1 as f32));
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                    arbiter.add_yaw(-dx * 0.002);
-                    arbiter.add_pitch(-dy * 0.002);
+                    arbiter.add_yaw(yaw);
+                    arbiter.add_pitch(pitch);
                 }
             }
         }
@@ -2280,6 +2280,20 @@ impl ApplicationHandler for GameWindowApp {
             }
         }
     }
+}
+
+const RMB_CAMERA_RADIANS_PER_DELTA: f32 = 0.002;
+
+/// Map relative mouse motion to RMB camera yaw/pitch deltas. Horizontal
+/// motion turns yaw and vertical motion turns pitch; both pass through
+/// `MouseSettings` so sensitivity and invert-X/invert-Y apply to the windowed
+/// right-drag camera.
+fn rmb_camera_rotation(mouse: &MouseSettings, delta: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = mouse.apply_delta(delta);
+    (
+        -dx * RMB_CAMERA_RADIANS_PER_DELTA,
+        -dy * RMB_CAMERA_RADIANS_PER_DELTA,
+    )
 }
 
 fn draw_intro_frame(
@@ -2952,8 +2966,11 @@ mod tests {
 
     use winit::keyboard::KeyCode;
 
-    use super::{GameEntryOrigin, WINDOWED_START_MAP, movement_step};
-    use crate::app::input::BindingMap;
+    use super::{
+        GameEntryOrigin, RMB_CAMERA_RADIANS_PER_DELTA, WINDOWED_START_MAP, movement_step,
+        rmb_camera_rotation,
+    };
+    use crate::app::input::{BindingMap, MouseSettings};
     use crate::render3d::Camera;
 
     #[test]
@@ -2988,5 +3005,40 @@ mod tests {
         // The same fixed diagonal length stays normalized after rotation.
         let (diagonal_x, diagonal_y) = movement_step(diagonal, Some(yaw_90));
         assert_eq!((diagonal_x, diagonal_y), (68, 68));
+
+    }
+
+    #[test]
+    fn rmb_camera_rotation_applies_mouse_settings() {
+        let delta = (10.0, -4.0);
+        let default = rmb_camera_rotation(&MouseSettings::default(), delta);
+        assert_eq!(default, (-10.0 * 0.002, 4.0 * 0.002));
+
+        let invert_x = MouseSettings {
+            invert_x: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(
+            rmb_camera_rotation(&invert_x, delta),
+            (10.0 * 0.002, 4.0 * 0.002)
+        );
+
+        let invert_y = MouseSettings {
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(
+            rmb_camera_rotation(&invert_y, delta),
+            (-10.0 * 0.002, -4.0 * 0.002)
+        );
+
+        let both = MouseSettings {
+            sensitivity: 2.5,
+            invert_x: true,
+            invert_y: true,
+        };
+        let (yaw, pitch) = rmb_camera_rotation(&both, delta);
+        assert!((yaw - 25.0 * RMB_CAMERA_RADIANS_PER_DELTA).abs() < 1e-6);
+        assert!((pitch + 10.0 * RMB_CAMERA_RADIANS_PER_DELTA).abs() < 1e-6);
     }
 }

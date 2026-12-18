@@ -890,11 +890,13 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
     Some(code)
 }
 
-/// Mouse sensitivity and invert-Y settings mapped from `[qol]`.
+/// Mouse sensitivity and invert settings mapped from `[qol]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseSettings {
     /// Relative motion multiplier (`0.1..=10.0`; default `1.0`).
     pub sensitivity: f32,
+    /// Invert horizontal relative motion.
+    pub invert_x: bool,
     /// Invert vertical relative motion.
     pub invert_y: bool,
 }
@@ -903,6 +905,7 @@ impl Default for MouseSettings {
     fn default() -> Self {
         Self {
             sensitivity: 1.0,
+            invert_x: false,
             invert_y: false,
         }
     }
@@ -919,21 +922,28 @@ impl MouseSettings {
             };
         Self {
             sensitivity,
+            invert_x: qol.invert_x,
             invert_y: qol.invert_y,
         }
     }
 
     /// True for the original 1.0 / non-inverted behavior.
     pub fn is_default(&self) -> bool {
-        (self.sensitivity - 1.0).abs() < f32::EPSILON && !self.invert_y
+        (self.sensitivity - 1.0).abs() < f32::EPSILON && !self.invert_x && !self.invert_y
     }
 
-    /// Scale relative mouse motion by sensitivity and optionally invert Y.
-    /// Default settings return the input delta unchanged.
+    /// Scale relative mouse motion by sensitivity and invert X and Y
+    /// independently. Default settings return the input delta unchanged.
     pub fn apply_delta(&self, delta: (f32, f32)) -> (f32, f32) {
-        let dx = delta.0 * self.sensitivity;
-        let dy = delta.1 * self.sensitivity;
-        (dx, if self.invert_y { -dy } else { dy })
+        let mut dx = delta.0 * self.sensitivity;
+        let mut dy = delta.1 * self.sensitivity;
+        if self.invert_x {
+            dx = -dx;
+        }
+        if self.invert_y {
+            dy = -dy;
+        }
+        (dx, dy)
     }
 }
 
@@ -1097,26 +1107,62 @@ mod tests {
         assert!(original.is_default());
         assert_eq!(original.apply_delta((10.0, -4.0)), (10.0, -4.0));
 
+        let invert_x = MouseSettings {
+            invert_x: true,
+            ..MouseSettings::default()
+        };
+        assert!(!invert_x.is_default());
+        assert_eq!(invert_x.apply_delta((10.0, -4.0)), (-10.0, -4.0));
+
+        let invert_y = MouseSettings {
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert!(!invert_y.is_default());
+        assert_eq!(invert_y.apply_delta((10.0, -4.0)), (10.0, 4.0));
+
+        let both = MouseSettings {
+            invert_x: true,
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(both.apply_delta((10.0, -4.0)), (-10.0, 4.0));
+
         let scaled = MouseSettings {
             sensitivity: 2.5,
+            invert_x: false,
             invert_y: false,
         };
         assert_eq!(scaled.apply_delta((10.0, -4.0)), (25.0, -10.0));
 
-        let inverted = MouseSettings {
-            sensitivity: 0.5,
+        let scaled_inverted = MouseSettings {
+            sensitivity: 2.5,
+            invert_x: true,
             invert_y: true,
         };
-        assert_eq!(inverted.apply_delta((10.0, -4.0)), (5.0, 2.0));
+        assert_eq!(scaled_inverted.apply_delta((10.0, -4.0)), (-25.0, 10.0));
+
+        let partial = MouseSettings {
+            sensitivity: 0.5,
+            invert_x: true,
+            invert_y: false,
+        };
+        assert_eq!(partial.apply_delta((10.0, -4.0)), (-5.0, -2.0));
 
         let mut qol = QolSection::default();
         qol.mouse_sensitivity = 3.0;
+        qol.invert_x = true;
         qol.invert_y = true;
         let settings = MouseSettings::from_qol(&qol);
         assert_eq!(settings.sensitivity, 3.0);
+        assert!(settings.invert_x);
         assert!(settings.invert_y);
+        assert_eq!(settings.apply_delta((10.0, -4.0)), (-30.0, 12.0));
         qol.mouse_sensitivity = f32::NAN;
-        assert_eq!(MouseSettings::from_qol(&qol).sensitivity, 1.0);
+        let sanitized = MouseSettings::from_qol(&qol);
+        assert_eq!(sanitized.sensitivity, 1.0);
+        assert!(sanitized.invert_x);
+        assert!(sanitized.invert_y);
     }
 
     #[test]

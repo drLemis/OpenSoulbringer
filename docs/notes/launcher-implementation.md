@@ -144,6 +144,7 @@ current = "auto"               # auto follows data\lang.dat without writing it;
 [qol]
 key_rebinding = false
 mouse_sensitivity = 1.0        # 0.1..=10.0
+invert_x = false
 invert_y = false
 pointer_capture = false
 dialogue_log = false
@@ -173,7 +174,7 @@ Default decisions that differ from or refine the design sketch:
   native bytes or frame output (`qol-research.md`); `quicksave = false` stays opt-in.
 - **Every `[qol]` option defaults to original behavior.** Display present-pass options live in
   `[display]` (one owner per key; the Graphics page and QoL page edit the same fields).
-  `[qol]` holds input/UI/inventory options. Total 28 registry entries (render/display/audio/
+  `[qol]` holds input/UI/inventory options. Total 29 registry entries (render/display/audio/
   save/language/QoL) drive badges, help, and parity.
 - **Profiles** are field-by-field partial overrides in the same file. `default` always exists
   even without a `[profiles.default]` table (a `default` table is allowed and overrides base).
@@ -210,7 +211,7 @@ ordered as in the registry and formatted as `key=value`.
 
 - Blocking when non-default: `render.width`, `render.height`, `display.keep_aspect`,
   `display.integer_scale`, `display.sharp_bilinear`, `display.vsync`, `display.frame_limit`,
-  `qol.key_rebinding`, `qol.mouse_sensitivity`, `qol.invert_y`, `qol.dialogue_log`,
+  `qol.key_rebinding`, `qol.mouse_sensitivity`, `qol.invert_x`, `qol.invert_y`, `qol.dialogue_log`,
   `qol.number_choices`, `qol.subtitle_contrast`, `qol.inventory_sort`,
   `qol.inventory_filter`, `qol.item_tooltips`, `language.current`.
 - Non-blocking: `render.backend`, `render.output`, `display.mode`, `display.width`,
@@ -496,8 +497,8 @@ Results:
 
 Remaining engine-side gaps (from `docs/notes/game-loop-implementation.md`):
 
-- `[qol]` options (`dialogue_log`, `key_rebinding`, `mouse_sensitivity`, `invert_y`,
-  `pointer_capture`, `subtitle_contrast`, `inventory_sort`, `inventory_filter`,
+- `[qol]` options (`dialogue_log`, `key_rebinding`, `mouse_sensitivity`, `invert_x`,
+  `invert_y`, `pointer_capture`, `subtitle_contrast`, `inventory_sort`, `inventory_filter`,
   `item_tooltips`) are parsed, validated, persisted, and `--parity` guarded, but their
   engine hooks are not implemented. `qol.number_choices` is read by the windowed overlay
   only.
