@@ -42,10 +42,12 @@ pub use commands::{
     tokenize_command_line,
 };
 pub use equipment::{
-    CombatEquipment, EQUIP_SLOT_ARMS, EQUIP_SLOT_BODY, EQUIP_SLOT_BOOTS, EQUIP_SLOT_CLOAK,
-    EQUIP_SLOT_COUNT, EQUIP_SLOT_GLOVES, EQUIP_SLOT_HEAD, EQUIP_SLOT_LEGS, EQUIP_SLOT_OFFHAND,
-    EQUIP_SLOT_RING_1, EQUIP_SLOT_RING_2, EquipOutcome, Equipment, EquipmentBonuses, StatBonuses,
-    equipment_slots_for_body_slot, ring_stat_bonuses,
+    ARMOR_REGION_ARMS, ARMOR_REGION_BODY, ARMOR_REGION_COUNT, ARMOR_REGION_HEAD, ARMOR_REGION_LEGS,
+    ARMOR_REGION_NAMES, ArmorRegionStats, CombatEquipment, EQUIP_SLOT_ARMS, EQUIP_SLOT_BODY,
+    EQUIP_SLOT_BOOTS, EQUIP_SLOT_CLOAK, EQUIP_SLOT_COUNT, EQUIP_SLOT_GLOVES, EQUIP_SLOT_HEAD,
+    EQUIP_SLOT_HELD, EQUIP_SLOT_LEGS, EQUIP_SLOT_OFFHAND, EQUIP_SLOT_RING_1, EQUIP_SLOT_RING_2,
+    EquipOutcome, Equipment, EquipmentBonuses, EquipmentCombatStats, StatBonuses, UnequipOutcome,
+    armor_regions_for_slot, equipment_slots_for_body_slot, ring_stat_bonuses, weapon_damage_bonus,
 };
 pub use error::InventoryError;
 pub use gold::{can_afford, gold_add, gold_sub};

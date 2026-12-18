@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::EffectiveSettings;
-use crate::inventory::{InventoryError, ItemCategory, ItemId};
+use crate::inventory::{EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
     SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
@@ -22,20 +22,22 @@ use crate::save::{
 };
 use crate::session::GameSession;
 use crate::text::{
-    BACK_BUTTON_RECT, CreditsScreenView, INVENTORY_VISIBLE_ROWS, InventoryRowView,
-    InventoryScreenView, JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView,
-    MESSAGE_OK_RECT, MessagePopupView, OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT,
-    OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
+    BACK_BUTTON_RECT, CreditsScreenView, INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
+    INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
+    JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
+    MessagePopupView, OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT,
+    OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
     PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
-    SlotListRowView, SlotListScreenView, SlotStatusKind, inventory_row_rect, journal_entry_rect,
-    options_line_rect, pause_menu_item_rect, slot_row_rect,
+    SlotListRowView, SlotListScreenView, SlotStatusKind, inventory_action_button_rect,
+    inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 
 use super::common::AppContext;
 use super::input::InputAction;
 use super::inventory_view::{
     INVENTORY_VIEW_ROWS, InventoryViewEntry, InventoryViewOptions, build_inventory_view,
-    equipped_item_lines, inventory_filter_label, inventory_row_label, item_tooltip_for_character,
+    character_has_equipped, equipped_item_lines, inventory_filter_label, inventory_row_label,
+    item_tooltip_for_character,
 };
 
 /// Which save-slot list is being shown.
@@ -1006,10 +1008,10 @@ pub fn next_inventory_filter_category(current: Option<ItemCategory>) -> Option<I
     }
 }
 
-/// View-only inventory screen state: selection, scroll, filter category, the
-/// current filtered row count, and the last action status. No authoritative
-/// inventory data is stored or mutated here; item use/equip actions go through
-/// [`use_selected_inventory_item`] / [`equip_selected_inventory_item`].
+/// Inventory screen state: selection, scroll, filter category, the current
+/// filtered row count, hovered action button, and the last action status.
+/// Authoritative session mutations go through the selected-item action helpers
+/// (`use_selected_inventory_item`, `equip_selected_inventory_item`, ...).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryState {
     pub selected: usize,
@@ -1017,7 +1019,9 @@ pub struct InventoryState {
     pub scroll_top: usize,
     pub row_count: usize,
     pub filter_category: Option<ItemCategory>,
-    /// Display-ready status of the last use/equip action.
+    /// Hovered clickable action button index.
+    pub hovered_button: Option<usize>,
+    /// Display-ready status of the last inventory action.
     pub status_line: Option<String>,
 }
 
@@ -1029,6 +1033,7 @@ impl InventoryState {
             scroll_top: 0,
             row_count,
             filter_category,
+            hovered_button: None,
             status_line: None,
         }
     }
@@ -1100,8 +1105,14 @@ impl InventoryState {
         None
     }
 
+    fn button_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..INVENTORY_ACTION_BUTTON_COUNT)
+            .find(|&index| inventory_action_button_rect(index).contains(x, y))
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.hovered = self.row_at_point(x, y);
+        self.hovered_button = self.button_at_point(x, y);
     }
 
     pub fn pointer_click(&mut self, x: f32, y: f32) {
@@ -1110,6 +1121,7 @@ impl InventoryState {
             self.hovered = Some(index);
             self.adjust_scroll();
         }
+        self.hovered_button = self.button_at_point(x, y);
     }
 
     pub fn cycle_filter(&mut self) -> Option<ItemCategory> {
@@ -1134,10 +1146,9 @@ fn inventory_view_options(
     state: &InventoryState,
 ) -> InventoryViewOptions {
     let mut view_options = options.clone();
-    if view_options.filter.enabled {
-        view_options.filter.category = state.filter_category;
-    } else {
-        view_options.filter.category = None;
+    view_options.filter.category = state.filter_category;
+    if state.filter_category.is_some() {
+        view_options.filter.enabled = true;
     }
     view_options
 }
@@ -1176,6 +1187,7 @@ pub fn inventory_view_from_session(
             detail_lines: vec!["(no item selected)".to_owned()],
             description: String::new(),
             equipped_lines: vec!["(nothing equipped)".to_owned()],
+            action_buttons: Vec::new(),
             footer: "I/Esc: close".to_owned(),
             status_line: None,
         };
@@ -1199,9 +1211,14 @@ pub fn inventory_view_from_session(
                 .value
                 .map(|value| format!(" ({value})"))
                 .unwrap_or_default();
+            let equipped = character_has_equipped(character, entry.item.pool_index);
             InventoryRowView {
                 label: inventory_row_label(entry),
-                prefix: format!("#{:02}", entry.slot_index + 1),
+                prefix: format!(
+                    "#{:02}{}",
+                    entry.slot_index + 1,
+                    if equipped { "*" } else { "" }
+                ),
                 display_name: entry.display_name.clone(),
                 suffix: format!("x{}{}", entry.item.stack_count, value_suffix),
                 selected: index == selected && !view.entries.is_empty(),
@@ -1235,20 +1252,33 @@ pub fn inventory_view_from_session(
         .unwrap_or_default();
     let equipped_lines =
         equipped_item_lines(character, &snapshot.inventory.item_pool, session.item_db());
-    let filter_label = if view_options.filter.enabled {
+    let filter_label = if view_options.filter.enabled || view_options.filter.category.is_some() {
         inventory_filter_label(view_options.filter.category)
     } else {
         "off"
     };
+    let defense = session
+        .equipment_bonuses(&character.name)
+        .map(|bonuses| bonuses.effective_defense)
+        .unwrap_or(0);
     let subtitle = format!(
-        "gold: {}  shown: {}/{}  sort: {}  filter: {}",
+        "gold: {}  defense: {}  shown: {}/{}  sort: {}  filter: {}",
         character.gold,
+        defense,
         view.entries.len(),
         character.backpack.capacity,
         options.sort.as_str(),
         filter_label
     );
-    let footer = "Enter: use  E: equip  F: filter  Up/Down: select  Esc: close";
+    let action_buttons = INVENTORY_ACTION_LABELS
+        .iter()
+        .enumerate()
+        .map(|(index, label)| InventoryActionButtonView {
+            label: (*label).to_owned(),
+            hovered: state.hovered_button == Some(index),
+        })
+        .collect();
+    let footer = "Enter: use  E: equip  U: unequip  G: drop  X: examine  F: filter  Up/Down  Esc";
     InventoryScreenView {
         title: format!("Inventory - {}", character.name),
         subtitle,
@@ -1256,6 +1286,7 @@ pub fn inventory_view_from_session(
         detail_lines,
         description,
         equipped_lines,
+        action_buttons,
         footer: footer.to_owned(),
         status_line: state.status_line.clone(),
     }
@@ -1273,15 +1304,52 @@ pub enum InventoryScreenAction {
     UseSelected,
     /// Equip the selected backpack item (`GameSession::equip_item`).
     EquipSelected,
+    /// Unequip the selected item (`GameSession::unequip_item`).
+    UnequipSelected,
+    /// Drop the selected item (`GameSession::drop_item`).
+    DropSelected,
+    /// Examine the selected item (`GameSession::examine_item`).
+    ExamineSelected,
     /// Advance the view-only filter category.
     CycleFilter,
 }
 
-/// Typed result of an inventory use/equip action with a display-ready status.
+impl InventoryScreenAction {
+    /// Map a physical/logical screen input to an inventory action.
+    pub fn for_screen_input(input: ScreenInput) -> Option<Self> {
+        match input {
+            ScreenInput::Use | ScreenInput::Confirm => Some(Self::UseSelected),
+            ScreenInput::Equip => Some(Self::EquipSelected),
+            ScreenInput::Unequip => Some(Self::UnequipSelected),
+            ScreenInput::Drop => Some(Self::DropSelected),
+            ScreenInput::Examine => Some(Self::ExamineSelected),
+            ScreenInput::Filter => Some(Self::CycleFilter),
+            _ => None,
+        }
+    }
+
+    /// Action bound to one clickable inventory button.
+    pub fn for_button(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::UseSelected),
+            1 => Some(Self::EquipSelected),
+            2 => Some(Self::UnequipSelected),
+            3 => Some(Self::DropSelected),
+            4 => Some(Self::ExamineSelected),
+            5 => Some(Self::CycleFilter),
+            _ => None,
+        }
+    }
+}
+
+/// Typed result of an inventory action with a display-ready status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InventoryActionOutcome {
     Used { item: String, status: String },
     Equipped { item: String, status: String },
+    Unequipped { item: String, status: String },
+    Dropped { item: String, status: String },
+    Examined { item: String, status: String },
     Rejected { status: String },
 }
 
@@ -1291,19 +1359,33 @@ impl InventoryActionOutcome {
         match self {
             Self::Used { status, .. }
             | Self::Equipped { status, .. }
+            | Self::Unequipped { status, .. }
+            | Self::Dropped { status, .. }
+            | Self::Examined { status, .. }
             | Self::Rejected { status } => status,
         }
     }
 
     /// True when the session inventory changed.
     pub fn changed(&self) -> bool {
-        matches!(self, Self::Used { .. } | Self::Equipped { .. })
+        matches!(
+            self,
+            Self::Used { .. }
+                | Self::Equipped { .. }
+                | Self::Unequipped { .. }
+                | Self::Dropped { .. }
+                | Self::Examined { .. }
+        )
     }
 
-    /// Object ID of the used/equipped item, when one was resolved.
+    /// Object ID of the acted-on item, when one was resolved.
     pub fn item(&self) -> Option<&str> {
         match self {
-            Self::Used { item, .. } | Self::Equipped { item, .. } => Some(item),
+            Self::Used { item, .. }
+            | Self::Equipped { item, .. }
+            | Self::Unequipped { item, .. }
+            | Self::Dropped { item, .. }
+            | Self::Examined { item, .. } => Some(item),
             Self::Rejected { .. } => None,
         }
     }
@@ -1445,10 +1527,7 @@ pub fn use_selected_inventory_item(
     let mana_before = character_mana(session, &name);
     match session.use_item(&name, &object_id) {
         Err(error) => inventory_reject(state, format!("Cannot use {object_id}: {error}")),
-        Ok(None) => inventory_reject(
-            state,
-            format!("Cannot use {object_id}: no item-use action"),
-        ),
+        Ok(None) => inventory_reject(state, format!("Cannot use {object_id}: no item-use action")),
         Ok(Some(outcome)) => {
             refresh_inventory_state(session, state, options);
             let status = use_status(
@@ -1505,9 +1584,15 @@ pub fn equip_selected_inventory_item(
                 let def = session.item_db().get(instance.def_ref)?;
                 Some(def.id.clone())
             });
-            let status = match displaced {
-                Some(displaced) => format!("Equipped {object_id} (replaced {displaced})"),
-                None => format!("Equipped {object_id}"),
+            let status = match (outcome.slot == EQUIP_SLOT_HELD, displaced) {
+                (true, Some(displaced)) => {
+                    format!("Equipped {object_id} in hand (replaced {displaced})")
+                }
+                (true, None) => format!("Equipped {object_id} in hand"),
+                (false, Some(displaced)) => {
+                    format!("Equipped {object_id} (replaced {displaced})")
+                }
+                (false, None) => format!("Equipped {object_id}"),
             };
             state.set_status(Some(status.clone()));
             InventoryActionOutcome::Equipped {
@@ -1515,10 +1600,117 @@ pub fn equip_selected_inventory_item(
                 status,
             }
         }
-        Err(crate::session::SessionError::Inventory(InventoryError::NotEquippable {
-            ..
-        })) => inventory_reject(state, format!("Cannot equip {object_id}: not equipment")),
+        Err(crate::session::SessionError::Inventory(InventoryError::NotEquippable { .. })) => {
+            inventory_reject(state, format!("Cannot equip {object_id}: not equipment"))
+        }
         Err(error) => inventory_reject(state, format!("Cannot equip {object_id}: {error}")),
+    }
+}
+
+/// Unequip the selected backpack item through `GameSession::unequip_item`.
+pub fn unequip_selected_inventory_item(
+    session: &mut GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> InventoryActionOutcome {
+    let Some(entry) = selected_inventory_entry(session, state, options) else {
+        let status = inventory_selection_status(session, state, options);
+        return inventory_reject(state, status);
+    };
+    let object_id = entry.item.object_id.clone();
+    let Some(item_id) = selected_inventory_item_id(session, state, options) else {
+        return inventory_reject(
+            state,
+            format!("Cannot unequip {object_id}: item is not in the backpack"),
+        );
+    };
+    let Some(name) = inventory_player_name(session) else {
+        return inventory_reject(state, "No character inventory".to_owned());
+    };
+    match session.unequip_item(&name, item_id) {
+        Ok(outcome) if outcome.changed() => {
+            refresh_inventory_state(session, state, options);
+            let status = format!("Unequipped {object_id}");
+            state.set_status(Some(status.clone()));
+            InventoryActionOutcome::Unequipped {
+                item: object_id,
+                status,
+            }
+        }
+        Ok(_) => inventory_reject(state, format!("Cannot unequip {object_id}: not equipped")),
+        Err(error) => inventory_reject(state, format!("Cannot unequip {object_id}: {error}")),
+    }
+}
+
+/// Drop the selected item to the current map through `GameSession::drop_item`.
+pub fn drop_selected_inventory_item(
+    session: &mut GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> InventoryActionOutcome {
+    let Some(entry) = selected_inventory_entry(session, state, options) else {
+        let status = inventory_selection_status(session, state, options);
+        return inventory_reject(state, status);
+    };
+    let object_id = entry.item.object_id.clone();
+    let Some(item_id) = selected_inventory_item_id(session, state, options) else {
+        return inventory_reject(
+            state,
+            format!("Cannot drop {object_id}: item is not in the backpack"),
+        );
+    };
+    let Some(name) = inventory_player_name(session) else {
+        return inventory_reject(state, "No character inventory".to_owned());
+    };
+    match session.drop_item(&name, item_id) {
+        Ok(_) => {
+            refresh_inventory_state(session, state, options);
+            let status = format!("Dropped {object_id}");
+            state.set_status(Some(status.clone()));
+            InventoryActionOutcome::Dropped {
+                item: object_id,
+                status,
+            }
+        }
+        Err(error) => inventory_reject(state, format!("Cannot drop {object_id}: {error}")),
+    }
+}
+
+/// Examine the selected item through `GameSession::examine_item`.
+pub fn examine_selected_inventory_item(
+    session: &mut GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> InventoryActionOutcome {
+    let Some(entry) = selected_inventory_entry(session, state, options) else {
+        let status = inventory_selection_status(session, state, options);
+        return inventory_reject(state, status);
+    };
+    let object_id = entry.item.object_id.clone();
+    let Some(item_id) = selected_inventory_item_id(session, state, options) else {
+        return inventory_reject(
+            state,
+            format!("Cannot examine {object_id}: item is not in the backpack"),
+        );
+    };
+    let Some(name) = inventory_player_name(session) else {
+        return inventory_reject(state, "No character inventory".to_owned());
+    };
+    match session.examine_item(&name, item_id) {
+        Ok(description) => {
+            refresh_inventory_state(session, state, options);
+            let status = if description.trim().is_empty() {
+                format!("Examined {object_id}")
+            } else {
+                format!("Examined {object_id}: {description}")
+            };
+            state.set_status(Some(status.clone()));
+            InventoryActionOutcome::Examined {
+                item: object_id,
+                status,
+            }
+        }
+        Err(error) => inventory_reject(state, format!("Cannot examine {object_id}: {error}")),
     }
 }
 
@@ -1791,6 +1983,12 @@ pub enum ScreenInput {
     Use,
     /// Equip the selected inventory item (session action).
     Equip,
+    /// Unequip the selected inventory item (session action).
+    Unequip,
+    /// Drop the selected inventory item (session action).
+    Drop,
+    /// Examine the selected inventory item (session action).
+    Examine,
     /// Advance the inventory filter category.
     Filter,
 }
@@ -1815,6 +2013,21 @@ pub fn screen_input_for_actions(actions: &[InputAction]) -> Option<ScreenInput> 
     }
     if actions.contains(&InputAction::Confirm) {
         return Some(ScreenInput::Confirm);
+    }
+    if actions.contains(&InputAction::InventoryEquip) {
+        return Some(ScreenInput::Equip);
+    }
+    if actions.contains(&InputAction::InventoryUnequip) {
+        return Some(ScreenInput::Unequip);
+    }
+    if actions.contains(&InputAction::InventoryDrop) {
+        return Some(ScreenInput::Drop);
+    }
+    if actions.contains(&InputAction::InventoryExamine) {
+        return Some(ScreenInput::Examine);
+    }
+    if actions.contains(&InputAction::InventoryFilterCycle) {
+        return Some(ScreenInput::Filter);
     }
     if let Some(InputAction::ChoiceRow(row)) = actions
         .iter()
@@ -2164,12 +2377,19 @@ impl ScreenStack {
         if !matches!(self.top(), Some(Screen::Inventory(_))) {
             return None;
         }
-        match input {
-            ScreenInput::Use | ScreenInput::Confirm => Some(InventoryScreenAction::UseSelected),
-            ScreenInput::Equip => Some(InventoryScreenAction::EquipSelected),
-            ScreenInput::Filter => Some(InventoryScreenAction::CycleFilter),
-            _ => None,
+        InventoryScreenAction::for_screen_input(input)
+    }
+
+    /// Map a click inside the inventory action button row to an inventory
+    /// action. Returns `None` when the inventory is not on top or the point is
+    /// not on a button.
+    pub fn inventory_pointer_action(&self, x: f32, y: f32) -> Option<InventoryScreenAction> {
+        if !matches!(self.top(), Some(Screen::Inventory(_))) {
+            return None;
         }
+        let index = (0..INVENTORY_ACTION_BUTTON_COUNT)
+            .find(|&index| inventory_action_button_rect(index).contains(x, y))?;
+        InventoryScreenAction::for_button(index)
     }
 
     fn handle_inventory_input(&mut self, input: ScreenInput) -> ScreenOutcome {
@@ -2196,9 +2416,13 @@ impl ScreenStack {
                 }
                 ScreenOutcome::None
             }
-            // Use/equip need `&mut GameSession`, which this stack does not own.
-            // The window calls `inventory_action` and then the helpers above.
-            ScreenInput::Use | ScreenInput::Equip => ScreenOutcome::None,
+            // Session actions need `&mut GameSession`, which this stack does not
+            // own. The window calls `inventory_action` and then the helpers above.
+            ScreenInput::Use
+            | ScreenInput::Equip
+            | ScreenInput::Unequip
+            | ScreenInput::Drop
+            | ScreenInput::Examine => ScreenOutcome::None,
             _ => ScreenOutcome::None,
         }
     }

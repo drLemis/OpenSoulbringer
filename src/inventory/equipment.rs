@@ -20,7 +20,7 @@
 
 use crate::inventory::error::InventoryError;
 use crate::inventory::item::{ItemId, ItemPool, is_item_examined};
-use crate::inventory::obj::{DefRef, ItemDatabase};
+use crate::inventory::obj::{DefRef, ItemCategory, ItemDatabase, ItemDef};
 
 /// Number of character equipment slot pointers at `+0x180..+0x1C8`.
 pub const EQUIP_SLOT_COUNT: usize = 19;
@@ -35,6 +35,84 @@ pub const EQUIP_SLOT_GLOVES: usize = 7;
 pub const EQUIP_SLOT_BOOTS: usize = 8;
 pub const EQUIP_SLOT_RING_1: usize = 9;
 pub const EQUIP_SLOT_RING_2: usize = 10;
+
+/// Sentinel slot returned by [`crate::session::GameSession::equip_item`] when a
+/// weapon is placed in the held/drawn hand pointers instead of the 19 armor
+/// slots.
+pub const EQUIP_SLOT_HELD: usize = EQUIP_SLOT_COUNT;
+
+/// Armor regions from the manual: head, body, arms, legs. A cloak covers every
+/// region. Gloves cover arms; boots cover legs.
+pub const ARMOR_REGION_COUNT: usize = 4;
+pub const ARMOR_REGION_HEAD: usize = 0;
+pub const ARMOR_REGION_BODY: usize = 1;
+pub const ARMOR_REGION_ARMS: usize = 2;
+pub const ARMOR_REGION_LEGS: usize = 3;
+pub const ARMOR_REGION_NAMES: [&str; ARMOR_REGION_COUNT] = ["head", "body", "arms", "legs"];
+
+/// Regions covered by one equipment slot index.
+pub const fn armor_regions_for_slot(slot: usize) -> &'static [usize] {
+    match slot {
+        EQUIP_SLOT_CLOAK => &[
+            ARMOR_REGION_HEAD,
+            ARMOR_REGION_BODY,
+            ARMOR_REGION_ARMS,
+            ARMOR_REGION_LEGS,
+        ],
+        EQUIP_SLOT_HEAD => &[ARMOR_REGION_HEAD],
+        EQUIP_SLOT_BODY => &[ARMOR_REGION_BODY],
+        EQUIP_SLOT_LEGS | EQUIP_SLOT_BOOTS => &[ARMOR_REGION_LEGS],
+        EQUIP_SLOT_ARMS | EQUIP_SLOT_GLOVES => &[ARMOR_REGION_ARMS],
+        _ => &[],
+    }
+}
+
+/// Aggregated protection for one armor region.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ArmorRegionStats {
+    pub armor_rating: i32,
+    pub armor_coefficients: [f32; 3],
+    /// True when at least one equipped piece covers the region.
+    pub covered: bool,
+}
+
+/// Combat-facing equipment summary keyed to a character.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EquipmentCombatStats {
+    /// Region-weighted defense rating applied to defense groups.
+    pub defense: i32,
+    /// Region-weighted armor coefficients applied to defense factors.
+    pub coefficients: [f32; 3],
+    /// Positive strength-like ring bonus added to melee damage.
+    pub strength: i32,
+    /// Held/drawn weapon damage bonus derived from definition field T128.
+    pub weapon_damage_bonus: i32,
+    pub armor_pieces: u32,
+}
+
+impl EquipmentCombatStats {
+    /// Total additive damage bonus used by physical attacks.
+    pub fn damage_bonus(&self) -> i32 {
+        self.weapon_damage_bonus
+            .saturating_add(self.strength.max(0))
+    }
+}
+
+/// Approximate weapon damage bonus from the verified weapon float field T128
+/// (`unknown_t128`, range `0.44..1.4` for retail weapons). The original
+/// consumer of T126..T128 is open; this deterministic `round(T128 * 10)`
+/// mapping gives non-zero, data-driven weapon differences without changing
+/// the verified armored damage formula.
+pub fn weapon_damage_bonus(def: &ItemDef) -> i32 {
+    if def.category != ItemCategory::Weapon {
+        return 0;
+    }
+    let factor = def.unknown_t128;
+    if !factor.is_finite() || factor <= 0.0 {
+        return 0;
+    }
+    (factor * 10.0).round().clamp(0.0, 100.0) as i32
+}
 
 /// Map a definition body-slot class T32 to candidate internal equipment slots.
 ///
@@ -148,6 +226,33 @@ pub struct EquipmentBonuses {
     pub armor_pieces: u32,
     /// Hardcoded ring bonuses currently equipped.
     pub stats: StatBonuses,
+    /// Per-region armor ratings and coefficients (head, body, arms, legs).
+    pub regions: [ArmorRegionStats; ARMOR_REGION_COUNT],
+    /// Average armor rating across the four regions with cloak coverage.
+    pub effective_defense: i32,
+    /// Average armor coefficients across the four regions.
+    pub effective_coefficients: [f32; 3],
+    /// Damage bonus from the held/drawn weapon definition.
+    pub weapon_damage_bonus: i32,
+}
+
+impl EquipmentBonuses {
+    /// Damage bonus including the weapon and positive ring strength.
+    pub fn damage_bonus(&self) -> i32 {
+        self.weapon_damage_bonus
+            .saturating_add(self.stats.strength.max(0))
+    }
+
+    /// Compatible combat stats view for the session combat adapter.
+    pub fn combat_stats(&self) -> EquipmentCombatStats {
+        EquipmentCombatStats {
+            defense: self.effective_defense,
+            coefficients: self.effective_coefficients,
+            strength: self.stats.strength,
+            weapon_damage_bonus: self.weapon_damage_bonus,
+            armor_pieces: self.armor_pieces,
+        }
+    }
 }
 
 /// Combat-facing equipment lookup result.
@@ -169,6 +274,21 @@ pub struct EquipOutcome {
     pub slot: usize,
     pub equipped: ItemId,
     pub displaced: Option<ItemId>,
+}
+
+/// Result of removing one item from all hand/equipment references.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnequipOutcome {
+    pub slot: Option<usize>,
+    pub held: bool,
+    pub left_hand: bool,
+}
+
+impl UnequipOutcome {
+    /// True when any reference was removed.
+    pub fn changed(&self) -> bool {
+        self.slot.is_some() || self.held || self.left_hand
+    }
 }
 
 /// Character hand pointers and 19 equipment slots.
@@ -323,6 +443,29 @@ impl Equipment {
         removed
     }
 
+    /// Remove an item from equipment slots and held/drawn/left-hand pointers,
+    /// reporting what was cleared.
+    pub fn unequip_item_all(&mut self, item_id: ItemId) -> UnequipOutcome {
+        let mut outcome = UnequipOutcome::default();
+        if let Some(slot) = self.slots.iter().position(|slot| *slot == Some(item_id)) {
+            self.slots[slot] = None;
+            outcome.slot = Some(slot);
+        }
+        if self.held == Some(item_id) {
+            self.held = None;
+            outcome.held = true;
+        }
+        if self.equipped_mirror == Some(item_id) {
+            self.equipped_mirror = None;
+            outcome.held = true;
+        }
+        if self.left_hand == Some(item_id) {
+            self.left_hand = None;
+            outcome.left_hand = true;
+        }
+        outcome
+    }
+
     /// `ISEQUIPED-<char>-<objectId>`: scan the 19 equipment slots and the
     /// `+0x178` equipped mirror for a matching definition pair. Held `+0x174`,
     /// left hand `+0x17C`, and backpack references are not checked.
@@ -378,7 +521,8 @@ impl Equipment {
         }
     }
 
-    /// Sum armor data fields and hardcoded ring bonuses for equipped items.
+    /// Sum armor data fields, per-region coverage, weapon bonus, and hardcoded
+    /// ring bonuses for equipped items.
     pub fn bonuses(
         &self,
         pool: &ItemPool,
@@ -388,8 +532,9 @@ impl Equipment {
         let mut armor_coefficients = [0.0f32; 3];
         let mut armor_pieces = 0u32;
         let mut stats = StatBonuses::default();
-        for slot in &self.slots {
-            let Some(item_id) = *slot else {
+        let mut regions = [ArmorRegionStats::default(); ARMOR_REGION_COUNT];
+        for (slot_index, item_id) in self.slots.iter().enumerate() {
+            let Some(item_id) = *item_id else {
                 continue;
             };
             let instance = match pool.get_active(item_id) {
@@ -397,20 +542,59 @@ impl Equipment {
                 Err(_) => continue,
             };
             let def = db.require(instance.def_ref)?;
-            if def.armor_rating != 0 || def.armor_subtype != 0 {
+            let is_armor_piece = def.armor_rating != 0 || def.armor_subtype != 0;
+            if is_armor_piece {
                 armor_pieces += 1;
             }
             armor_rating = armor_rating.saturating_add(def.armor_rating);
             for (target, value) in armor_coefficients.iter_mut().zip(def.armor_coeff) {
                 *target += value;
             }
+            if is_armor_piece {
+                for &region in armor_regions_for_slot(slot_index) {
+                    let target = &mut regions[region];
+                    target.covered = true;
+                    target.armor_rating = target.armor_rating.saturating_add(def.armor_rating);
+                    for (value, coefficient) in
+                        target.armor_coefficients.iter_mut().zip(def.armor_coeff)
+                    {
+                        *value += coefficient;
+                    }
+                }
+            }
             stats.add(ring_stat_bonuses(&def.id));
         }
+        let mut effective_defense = 0i32;
+        let mut effective_coefficients = [0.0f32; 3];
+        for region in &regions {
+            effective_defense = effective_defense.saturating_add(region.armor_rating);
+            for (target, value) in effective_coefficients
+                .iter_mut()
+                .zip(region.armor_coefficients)
+            {
+                *target += value;
+            }
+        }
+        effective_defense /= ARMOR_REGION_COUNT as i32;
+        for target in &mut effective_coefficients {
+            *target /= ARMOR_REGION_COUNT as f32;
+        }
+        let weapon_damage_bonus = self
+            .held
+            .or(self.equipped_mirror)
+            .and_then(|id| pool.get_active(id).ok())
+            .and_then(|instance| db.get(instance.def_ref))
+            .map(weapon_damage_bonus)
+            .unwrap_or(0);
         Ok(EquipmentBonuses {
             armor_rating,
             armor_coefficients,
             armor_pieces,
             stats,
+            regions,
+            effective_defense,
+            effective_coefficients,
+            weapon_damage_bonus,
         })
     }
 

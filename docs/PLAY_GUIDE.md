@@ -89,9 +89,24 @@ The pause menu contains Resume, Save Game, Load Game, Options, Credits, and
 Quit Game. Use the arrow keys and `Enter`, or the mouse. `Esc` resumes play.
 Quit Game asks for confirmation and saves before exit.
 
-- **Inventory (`I`)**: Shows the player backpack, equipped items, and item
-  details. This preview screen is read-only. `F` cycles the category filter
-  when inventory filtering is enabled. `I` or `Esc` closes the screen.
+- **Inventory (`I`)**: Shows the player backpack, equipped items, item
+  details, gold, carried capacity, and defense. Use these controls:
+  - `Enter`: use the selected item.
+  - `E`: equip the selected item. Weapons go to the held/drawn hand. Armor,
+    off-hand, gloves, boots, and rings go to their equipment slot.
+  - `U`: unequip the selected item.
+  - `G`: drop the selected item to the current map.
+  - `X`: examine the selected item and show its description.
+  - `F`: cycle the item category filter `all -> general -> weapon -> armor -> all`.
+  - `Up`/`Down` (and `W`/`S` or arrow keys): move the selection.
+  - `I` or `Esc`: close the screen.
+  You can also click a row to select it and click the action buttons `Use`,
+  `Equip`, `Unequip`, `Drop`, `Examine`, and `Filter` at the bottom of the
+  panel. A `*` after the row number marks an equipped item. The detail panel
+  shows the item icon key, value, durability, armor rating, and comparison
+  against the matching equipped item. Equipped armor changes defense and
+  reduces incoming armored damage. An equipped weapon and positive ring
+  strength change attack damage.
 - **Journal (`J`)**: Shows the current quest log. `J` or `Esc` closes it.
 - **Save Game / Load Game**: Shows save slots with validation status. Use the
   arrow keys and `Enter`, or the mouse. `Esc` returns. An overwrite prompt
@@ -138,9 +153,16 @@ else the default camera.
   steps.
 - Character art for other characters uses colored markers. The player uses
   the existing `Brigand1` placeholder sprite when the level provides it.
-- Inventory, journal, options, and credits screens are read-only summaries.
-  Item use and equip are available through session APIs but not from the
-  windowed inventory screen yet.
+- The windowed inventory supports use, equip, unequip, drop, examine, filter,
+  and mouse action buttons. It does not show item icon sprites (it shows the
+  icon key), drag-and-drop, Hex/sack boxes, nested container browsing, or shop
+  UI yet.
+- Armor region defense uses the manual regions (head, body, arms, legs; cloak
+  covers all) as a region-weighted rating. The exact retail combat linkage of
+  item armor fields and the T126..T128 weapon floats is not verified; this
+  build uses deterministic approximations (T128 times 10 for weapon damage,
+  positive ring strength added to damage).
+- Journal, options, and credits screens are read-only summaries.
 - Attack uses the nearest living target in range. It does not use mouse hover
   or a target cursor yet. Talk uses the nearest living character.
 - Static camera modes (`save`, `default`, `capture`) keep the original fixed

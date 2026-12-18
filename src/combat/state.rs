@@ -934,12 +934,25 @@ impl CombatState {
         target: CombatantId,
         rng: &mut dyn CombatRng,
     ) -> Result<DamageOutcome, CombatError> {
+        self.apply_hit_198_with_bonus(world, target, rng, 0)
+    }
+
+    /// Callback `+0x198` with an additive equipment damage bonus. With a zero
+    /// bonus this is identical to [`CombatState::apply_hit_198`].
+    pub fn apply_hit_198_with_bonus(
+        &mut self,
+        world: &mut dyn CombatWorld,
+        target: CombatantId,
+        rng: &mut dyn CombatRng,
+        damage_bonus: i32,
+    ) -> Result<DamageOutcome, CombatError> {
+        let base = CONTACT_198_BASE_DAMAGE.saturating_add(damage_bonus);
         self.apply_armored_hit_mode(
             world,
             None,
             target,
             DamageMode::Mode1,
-            CONTACT_198_BASE_DAMAGE,
+            base,
             CONTACT_198_WEIGHTS,
             rng,
             false,

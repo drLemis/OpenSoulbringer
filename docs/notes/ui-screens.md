@@ -1,11 +1,12 @@
 # Game UI Screens Implementation (Phase 6 P6.1)
 
-Status: implemented, 2026-12-17. The windowed app now has a deterministic
-screen state machine for load/save, options summary, view-only inventory,
-journal, pause, credits/about, and message/error popups. Headless replay and
-`play --headless` never call the screen module, so replay checkpoints, frames,
-and save bytes are unchanged. No original installation file was modified and
-the original game was not launched.
+Status: implemented, 2026-12-17; inventory actions updated for P8.4.1. The
+windowed app has a deterministic screen state machine for load/save, options
+summary, interactive inventory, journal, pause, credits/about, and
+message/error popups. Headless replay and `play --headless` never call the
+screen module, so replay checkpoints, frames, and save bytes are unchanged.
+No original installation file was modified and the original game was not
+launched.
 
 ## Files
 
@@ -29,7 +30,7 @@ the original game was not launched.
 | Load Game | Main menu `Load Game`; Pause `Load Game` | `Esc`/`Backspace`, Back button, valid slot activation | Slots `0..=4` from `<save.dat>` plus the quicksave row only when `[save] quicksave = true` and quicksave metadata/files exist. Shows slot label, name, timestamp (`YYYY-MM-DD HH:MM UTC`), area/map, and status `valid`/`empty`/`missing`/`corrupt` |
 | Save Game | Pause `Save Game` | `Esc`/`Backspace`, Back button, confirm/back overwrite prompt | Slots `0..=4`. Saves into an empty slot directly; occupied/populated slots open a Replace save game? Yes/No prompt. Refreshes metadata after a successful write and shows a saved status |
 | Options | Main menu `Options`; Pause `Options` | `Esc`/`Backspace`, Back button | Read-only resolved settings summary for general/profile, display/render, audio, QoL, save, and language values. Selection and scroll only; no config schema or file writes |
-| Inventory | In-game `I` (`ToggleInventory`) | `I`, `Esc`/`Backspace`, Close button | View-only backpack view (25-slot capacity), item names/counts, selected-item verified tooltip fields, item description, gold/capacity, sort/filter labels, and equipped-item lines |
+| Inventory | In-game `I` (`ToggleInventory`) | `I`, `Esc`/`Backspace`, Close button | Interactive backpack view (25-slot capacity): item names/counts, equipped `*` marker, selected-item tooltip fields/icon key/description, gold/defense/capacity, sort/filter labels, equipped-item lines, and clickable Use/Equip/Unequip/Drop/Examine/Filter buttons |
 | Journal | In-game `J` (`ToggleJournal`) | `J`, `Esc`/`Backspace`, Close button | Read-only typed `session.quest_log()` entries: title list, selected body, count/area. Uses `phil` journal font when present |
 | Pause | In-game `Esc` | Resume/No/Back, item activation | Menu items Resume, Save Game, Load Game, Options, Credits, Quit Game. Quit Game opens the existing Yes/No save-and-quit confirmation |
 | Credits / About | Main menu `Credits`; Pause `Credits` | `Enter`, `Esc`/`Backspace`, Back button | Project/version, profile/schema, renderer/display/language summary, data/save roots, controls hint |
@@ -48,10 +49,17 @@ the original game was not launched.
   rows, prompt Yes/No buttons, the pause menu, the message Ok button, and the
   top-right Back/Close buttons. Hit test rectangles come from
   `src/text/screens.rs`, the same constants used to draw the widgets.
+- Inventory keys (inventory screen on top): `Enter` uses, `E` equips
+  (weapon to held/drawn hand; armor/ring to slot), `U` unequips, `G` drops to
+  the current map, `X` examines, `F` cycles the category filter
+  `all -> general -> weapon -> armor -> all`, and `Up`/`Down` selects. The
+  footer and status line show the action result. Filter cycling works even
+  when `qol.inventory_filter = false`; the option still controls the initial
+  display state. New QoL actions are `inventory_equip`, `inventory_unequip`,
+  `inventory_drop`, and `inventory_examine` (default keys `E`, `U`, `G`, `X`).
 - Existing keys remain: `L` toggles the dialogue log only when
-  `qol.dialogue_log = true`, `F` cycles the view-only inventory category
-  filter when `qol.inventory_filter = true`, `F5`/`F9` quicksave/quickload,
-  and `F6` saves directly to the loaded menu slot or auto slot `-1`.
+  `qol.dialogue_log = true`, `F5`/`F9` quicksave/quickload, and `F6` saves
+  directly to the loaded menu slot or auto slot `-1`.
 - `[qol.bindings]` can bind `toggle_journal` (or `journal`/`quest_log`) when
   `qol.key_rebinding = true`.
 
@@ -128,22 +136,41 @@ the original game was not launched.
   output are unchanged.
 - The old inline inventory overlay (hover-only for QoL tooltips) is replaced
   by the screen stack; with QoL defaults the inventory view still preserves
-  original slot order with no filter and never mutates authoritative state.
+  original slot order with no filter until the user cycles it.
 
-## View-only inventory and journal
+## Inventory actions and view
 
-- Inventory selection, scroll, sort, filter category, and tooltip display are
-  view state only (`InventoryState`). `build_inventory_view` remains the
-  authoritative projection over `InventorySnapshot` + `ItemDatabase`.
-  `qol.inventory_sort` and `qol.inventory_filter` are consumed through
-  `InventoryViewOptions`; `F` cycles `all -> general -> weapon -> armor -> all`
-  only when the filter option is on. `qol.item_tooltips` makes the detail panel
-  follow the hovered row; otherwise it follows the selected row. The detail
-  panel lists verified tooltip fields (category, weight, value, durability,
-  armor, stack, charges, equipped deltas) and the identified description key.
-- No item use, equip, drop, or container action is wired; the inventory is
-  explicitly read-only. Equipped items are listed from the existing
-  `EquipmentSnapshot` pool references.
+- Inventory selection, scroll, sort, filter category, hovered action button,
+  and tooltip display are view state (`InventoryState`). `build_inventory_view`
+  remains the read-only projection over `InventorySnapshot` + `ItemDatabase`.
+  `qol.inventory_sort` is consumed through `InventoryViewOptions`;
+  `qol.item_tooltips` makes the detail panel follow the hovered row, otherwise
+  the selected row. The detail panel lists verified tooltip fields (icon key,
+  equipped marker, category, weight, value, durability, armor, stack, charges,
+  examined marker, equipped deltas) and the identified description key.
+- Action buttons `Use`, `Equip`, `Unequip`, `Drop`, `Examine`, and `Filter`
+  are drawn at the bottom and hit-tested with `inventory_action_button_rect`.
+  Keyboard/click actions call session APIs: `use_item`, `equip_item`,
+  `unequip_item`, `drop_item`, and `examine_item`. Results are shown in the
+  status line. Dropping uses `LooseOb` semantics (removes from backpack or
+  equipment, clears equipment pointers, tags the item with the active map).
+  Examining sets the item's examined bit and reports its description key.
+- `GameSession::equip_item` keeps the T32 slot mapping for armor/accessories
+  and places weapon-category items in held `+0x174` plus drawn mirror `+0x178`
+  with `EQUIP_SLOT_HELD` as the outcome slot. The inventory row prefix gets a
+  `*` when the item is referenced by equipment or hand pointers. Equipped lines
+  list all equipped pool references (the drawn panel shows the first three).
+- The inventory subtitle shows `gold`, `defense`, `shown/capacity`, `sort`, and
+  `filter`. `defense` is the equipment region-weighted armor rating.
+  `inventory_view_from_session` reads the session's live equipment bonuses for
+  this display; no save state is mutated.
+- Combat integration: `SessionCombatWorld::defense_profile` adds the
+  region-weighted defense rating and coefficients of equipped armor to the
+  target's defense groups. Player/AI `+0x198` attacks add equipped weapon T128
+  bonus (`round(T128 * 10)`) plus positive ring strength to base damage via
+  `CombatState::apply_hit_198_with_bonus`; with no equipment the path is
+  identical to `apply_hit_198`. These mappings are deterministic clean-room
+  approximations because the retail armor/weapon field consumers remain open.
 - Journal reads `session.quest_log().entries()` directly; duplicate-id
   updates and ordering are whatever the session store holds. Selection and
   scroll are view-only. Body text is clipped by the 344 px panel; there is no
@@ -225,8 +252,15 @@ labels and are not original panel art.
 - Exact original panel art, layout rectangles, cursor sprite, hover colors,
   and screen-specific localization keys are not modeled; all new screens use
   styled panels and literal English labels except item/journal text keys.
-- Inventory has no icons, drag/drop, use/equip/drop actions, container
-  browsing, shop integration, or multi-character switching.
+- Inventory shows the item definition icon key but does not draw original
+  item icon sprites. It has no drag/drop, Hex/sack boxes, nested container
+  browsing, shop integration, or multi-character switching. Equipped-item
+  lines beyond the first three are not paged in the drawn panel.
+- Armor region coverage is a deterministic approximation: head/body/arms/legs
+  are averaged; cloak covers all four regions, gloves cover arms, and boots
+  cover legs. Per-hit-location selection and material wear rules remain open.
+  Weapon bonus uses T128 (`round(T128 * 10)`) and ring speed/health/mind are
+  displayed through bonuses but not yet wired to movement, max HP, or magic.
 - Journal body scrolling, per-entry timestamps/tracking flags, search, and
   dialogue/shop journal detail views are not implemented.
 - Save screen has no screenshot previews, rename/delete actions, autosave
@@ -238,3 +272,18 @@ labels and are not original panel art.
 - Windowed GPU/manual smoke tests were not run in this batch because another
   agent was editing `src/render3d/**`; headless rendering and state tests
   cover the screen logic and draw helpers.
+
+## P8.4.1 inventory loop tests
+
+`tests/inventory_loop.rs` adds 3 default synthetic tests:
+
+- `inventory_input_mapping_reaches_every_action_from_keys_and_mouse`: E/F/U/G/X
+  key mapping, action-to-input mapping, six clickable buttons, hover, and
+  button hit testing.
+- `inventory_actions_use_equip_unequip_examine_drop_filter_and_reload`: apple
+  use, armor/weapon/ring equip, defense/gold/capacity display, examine flag,
+  unequip, filter, drop with map tag and cleared hand pointers, save/reload of
+  equipment/backpack/examined/dropped item state.
+- `equipped_armor_weapon_and_ring_change_live_combat_numbers`: sword `+10`
+  damage, `ring_str` `+5` damage, and equipped armor reducing incoming
+  AI-attack damage on the player.

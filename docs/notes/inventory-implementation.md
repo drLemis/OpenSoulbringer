@@ -223,8 +223,17 @@ References:
   anomaly.
 - Consumable use effects are open. Only charge decrement for wands
   (`T40 = 5`) and class cursor-sound IDs are implemented.
-- Equipment slot/armor combat formulas and slots 2/11..18 consumers remain
-  open; armor totals and coefficients are exposed for later combat work.
+- P8.4.1 wires equipment into the live session: `EquipmentBonuses` now carries
+  per-region armor stats (`head`, `body`, `arms`, `legs`; cloak covers all,
+  gloves cover arms, boots cover legs), region-weighted effective defense and
+  coefficients, and a held-weapon T128 bonus. `SessionCombatWorld` adds the
+  region-weighted defense/coefficients to defense groups, and `+0x198` hits add
+  the weapon T128 bonus (`round(T128 * 10)`) plus positive ring strength.
+  These are deterministic approximations; the exact retail armor-field and
+  T126..T128 consumers, per-hit-location selection, and slots 2/11..18 remain
+  open. `GameSession::equip_item` sends weapon-category items to held/drawn
+  pointers with `EQUIP_SLOT_HELD`; `unequip_item`, `drop_item`, and
+  `examine_item` back the windowed inventory actions.
 
 ## Command mapping
 

@@ -61,6 +61,14 @@ pub enum InputAction {
     ToggleJournal,
     /// Cycle the view-only inventory category filter.
     InventoryFilterCycle,
+    /// Equip the selected inventory item (weapon to held, armor/ring to slot).
+    InventoryEquip,
+    /// Unequip the selected inventory item from its slot or hand pointer.
+    InventoryUnequip,
+    /// Drop the selected inventory item to the current map.
+    InventoryDrop,
+    /// Examine the selected inventory item (mark examined and show description).
+    InventoryExamine,
     /// Save to the current slot (or auto slot).
     Save,
     /// Save to the dedicated QoL quicksave slot.
@@ -155,6 +163,10 @@ impl InputAction {
             Self::ToggleInventory,
             Self::ToggleJournal,
             Self::InventoryFilterCycle,
+            Self::InventoryEquip,
+            Self::InventoryUnequip,
+            Self::InventoryDrop,
+            Self::InventoryExamine,
             Self::Save,
             Self::Quicksave,
             Self::Quickload,
@@ -220,6 +232,10 @@ impl InputAction {
             Self::ToggleInventory => "toggle_inventory".to_owned(),
             Self::ToggleJournal => "toggle_journal".to_owned(),
             Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
+            Self::InventoryEquip => "inventory_equip".to_owned(),
+            Self::InventoryUnequip => "inventory_unequip".to_owned(),
+            Self::InventoryDrop => "inventory_drop".to_owned(),
+            Self::InventoryExamine => "inventory_examine".to_owned(),
             Self::Save => "save".to_owned(),
             Self::Quicksave => "quicksave".to_owned(),
             Self::Quickload => "quickload".to_owned(),
@@ -281,6 +297,10 @@ impl InputAction {
             "toggle_inventory" | "inventory" => Self::ToggleInventory,
             "toggle_journal" | "journal" | "quest_log" => Self::ToggleJournal,
             "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
+            "inventory_equip" | "equip_selected" => Self::InventoryEquip,
+            "inventory_unequip" | "unequip_selected" => Self::InventoryUnequip,
+            "inventory_drop" | "drop_selected" => Self::InventoryDrop,
+            "inventory_examine" | "examine_selected" => Self::InventoryExamine,
             "save" => Self::Save,
             "quicksave" | "quick_save" => Self::Quicksave,
             "quickload" | "quick_load" => Self::Quickload,
@@ -407,6 +427,10 @@ impl BindingMap {
         map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
         map.bind(InputAction::ToggleJournal, KeyCode::KeyJ);
         map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);
+        map.bind(InputAction::InventoryEquip, KeyCode::KeyE);
+        map.bind(InputAction::InventoryUnequip, KeyCode::KeyU);
+        map.bind(InputAction::InventoryDrop, KeyCode::KeyG);
+        map.bind(InputAction::InventoryExamine, KeyCode::KeyX);
         map.bind(InputAction::Save, KeyCode::F6);
         map.bind(InputAction::Quicksave, KeyCode::F5);
         map.bind(InputAction::Quickload, KeyCode::F9);

@@ -71,11 +71,16 @@ pub const INVENTORY_VISIBLE_ROWS: usize = 14;
 /// Inventory detail/tooltip panel.
 pub const INVENTORY_DETAIL_RECT: Rect = Rect::new(342.0, 76.0, 262.0, 268.0);
 /// Inventory equipped-items panel.
-pub const INVENTORY_EQUIPPED_RECT: Rect = Rect::new(36.0, 348.0, 568.0, 62.0);
-/// Inventory action status line (use/equip feedback).
-pub const INVENTORY_STATUS_RECT: Rect = Rect::new(36.0, 412.0, 568.0, 18.0);
+pub const INVENTORY_EQUIPPED_RECT: Rect = Rect::new(36.0, 348.0, 568.0, 48.0);
+/// Inventory action status line (use/equip/unequip/drop/examine feedback).
+pub const INVENTORY_STATUS_RECT: Rect = Rect::new(36.0, 424.0, 568.0, 16.0);
 /// Inventory footer hint rectangle.
-pub const INVENTORY_FOOTER_RECT: Rect = Rect::new(36.0, 432.0, 568.0, 20.0);
+pub const INVENTORY_FOOTER_RECT: Rect = Rect::new(36.0, 440.0, 568.0, 16.0);
+/// Number of clickable inventory action buttons.
+pub const INVENTORY_ACTION_BUTTON_COUNT: usize = 6;
+/// Labels for the clickable inventory action buttons in display order.
+pub const INVENTORY_ACTION_LABELS: [&str; INVENTORY_ACTION_BUTTON_COUNT] =
+    ["Use", "Equip", "Unequip", "Drop", "Examine", "Filter"];
 
 /// Journal overlay panel.
 pub const JOURNAL_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
@@ -120,6 +125,11 @@ pub fn options_line_rect(index: usize) -> Rect {
 /// Row rectangle for a visible inventory entry.
 pub fn inventory_row_rect(index: usize) -> Rect {
     Rect::new(36.0, 78.0 + index as f32 * 19.0, 296.0, 18.0)
+}
+
+/// Rectangle for one clickable inventory action button.
+pub fn inventory_action_button_rect(index: usize) -> Rect {
+    Rect::new(46.0 + index as f32 * 92.0, 400.0, 88.0, 22.0)
 }
 
 /// Row rectangle for a visible journal entry.
@@ -205,6 +215,13 @@ pub struct InventoryRowView {
     pub hovered: bool,
 }
 
+/// One clickable action button on the inventory overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryActionButtonView {
+    pub label: String,
+    pub hovered: bool,
+}
+
 /// View for the inventory overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryScreenView {
@@ -215,8 +232,9 @@ pub struct InventoryScreenView {
     /// Item description key or literal text, localized and wrapped at draw time.
     pub description: String,
     pub equipped_lines: Vec<String>,
+    pub action_buttons: Vec<InventoryActionButtonView>,
     pub footer: String,
-    /// Display-ready status of the last use/equip action.
+    /// Display-ready status of the last inventory action.
     pub status_line: Option<String>,
 }
 
@@ -778,18 +796,18 @@ pub fn draw_inventory_screen(
         "Equipped",
         Rect::new(
             INVENTORY_EQUIPPED_RECT.x + 6.0,
-            INVENTORY_EQUIPPED_RECT.y + 3.0,
+            INVENTORY_EQUIPPED_RECT.y,
             INVENTORY_EQUIPPED_RECT.width - 12.0,
-            16.0,
+            14.0,
         ),
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     for (index, line) in view.equipped_lines.iter().take(3).enumerate() {
         let rect = Rect::new(
             INVENTORY_EQUIPPED_RECT.x + 6.0,
-            INVENTORY_EQUIPPED_RECT.y + 18.0 + index as f32 * 13.0,
+            INVENTORY_EQUIPPED_RECT.y + 14.0 + index as f32 * 11.0,
             INVENTORY_EQUIPPED_RECT.width - 12.0,
-            13.0,
+            11.0,
         );
         draw_text_vcenter(
             renderer,
@@ -798,6 +816,16 @@ pub fn draw_inventory_screen(
             line,
             rect,
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    for (index, button) in view.action_buttons.iter().enumerate() {
+        draw_button(
+            renderer,
+            assets,
+            inventory_action_button_rect(index),
+            &button.label,
+            false,
+            button.hovered,
         )?;
     }
     if let Some(status) = &view.status_line {
