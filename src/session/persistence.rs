@@ -861,6 +861,7 @@ impl GameSession {
         if let Ok(macros) = super::script_state::decode_macros(&save.script.opaque.char_macros) {
             self.script_meta.macros = macros;
         }
+        self.restore_combo_definitions_from_macros();
         if let Ok(hex_stones) =
             super::script_state::decode_hex_stones(&save.script.opaque.hex_stones)
         {

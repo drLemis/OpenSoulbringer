@@ -22,7 +22,14 @@ use winit::keyboard::KeyCode;
 
 #[test]
 fn every_input_action_has_explicit_handler_or_unsupported_status() {
-    let unsupported = [
+    for action in InputAction::all() {
+        let status = action.support_status();
+        assert!(!status.reason().trim().is_empty(), "{action:?}");
+        assert!(status.is_handled(), "{action:?} must have a live handler");
+    }
+    // Sidebar, action slots, combo buttons, and combo editor are live.
+    for action in [
+        InputAction::ToggleCharacter,
         InputAction::ToggleCombo,
         InputAction::SelectPotionsScrolls,
         InputAction::SelectMagicBooks,
@@ -32,24 +39,13 @@ fn every_input_action_has_explicit_handler_or_unsupported_status() {
         InputAction::SelectMiscellaneous,
         InputAction::CycleActionForward,
         InputAction::CycleActionBackward,
-    ];
-    for action in InputAction::all() {
-        let status = action.support_status();
-        assert!(!status.reason().trim().is_empty(), "{action:?}");
-        if unsupported.contains(&action)
-            || matches!(
-                action,
-                InputAction::ActivateActionSlot(_) | InputAction::ActivateCombo(_)
-            )
-        {
-            assert_eq!(
-                matches!(status, ActionSupport::Unsupported(_)),
-                true,
-                "{action:?} must be explicitly unsupported"
-            );
-        } else {
-            assert!(status.is_handled(), "{action:?} must have a live handler");
-        }
+        InputAction::ActivateActionSlot(0),
+        InputAction::ActivateCombo(0),
+    ] {
+        assert!(
+            action.support_status().is_handled(),
+            "{action:?} must be live"
+        );
     }
 }
 

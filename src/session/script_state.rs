@@ -52,6 +52,10 @@ impl MacroEntry {
     }
 }
 
+/// Marker byte in [`MacroEntry::bytes`] distinguishing typed action-sidebar
+/// combo definitions from legacy script `AddMacroEntry` animation rows.
+pub const COMBO_ENTRY_MARKER: u8 = 1;
+
 /// Typed `CHAR_MACRO_MAN` store in insertion order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MacroStore {
@@ -61,6 +65,58 @@ pub struct MacroStore {
 impl MacroStore {
     pub fn entries(&self) -> &[MacroEntry] {
         &self.entries
+    }
+
+    /// Decode combo definitions stored in marked macro rows.
+    ///
+    /// The returned tuple is `(name, action IDs, loop-start index)`. A
+    /// `None` action ID is stored as the `u32::MAX` sentinel.
+    pub fn combo_entries(&self) -> Vec<(String, Vec<Option<i32>>, Option<usize>)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.bytes[0] == COMBO_ENTRY_MARKER)
+            .map(|entry| {
+                let count = (entry.field_b as usize).min(15);
+                let actions = entry.dwords[..count]
+                    .iter()
+                    .map(|value| (*value != u32::MAX).then_some(*value as i32))
+                    .collect();
+                let loop_start = entry.field_a.checked_sub(1).map(|index| index as usize);
+                let name = match entry.name.as_deref() {
+                    Some(name) if !name.trim().is_empty() => name.to_owned(),
+                    _ => "Combo1".to_owned(),
+                };
+                (name, actions, loop_start)
+            })
+            .collect()
+    }
+
+    /// Replace only marked combo rows while preserving legacy script macro
+    /// rows byte-for-byte.
+    pub fn sync_combo_entries(&mut self, combos: &[crate::app::parity::ComboDefinition]) {
+        self.entries
+            .retain(|entry| entry.bytes[0] != COMBO_ENTRY_MARKER);
+        for combo in combos {
+            let mut entry = MacroEntry {
+                name: Some(combo.name.clone()),
+                field_a: combo
+                    .loop_start
+                    .map(|index| index as u32 + 1)
+                    .unwrap_or(0),
+                field_b: combo.actions.len().min(15) as u32,
+                dwords: [u32::MAX; 15],
+                bytes: [0; 15],
+                words: [0; 15],
+            };
+            entry.bytes[0] = COMBO_ENTRY_MARKER;
+            for (slot, action) in combo.actions.iter().take(15).enumerate() {
+                entry.dwords[slot] = action
+                    .action_id
+                    .map(|id| id as u32)
+                    .unwrap_or(u32::MAX);
+            }
+            self.entries.push(entry);
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<&MacroEntry> {

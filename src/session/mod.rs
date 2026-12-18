@@ -8,6 +8,7 @@
 //! See `docs/notes/session-implementation.md` for the ownership diagram,
 //! supported command/predicate table, loop rules, and save mapping.
 
+mod action_combo;
 mod ai_combat;
 mod animation;
 mod audio_state;
@@ -52,8 +53,13 @@ use crate::script::parser::{
 };
 use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptions};
 use crate::world::{MapsTable, WorldMap, WorldSnapshot};
+use action_combo::ActiveCombo;
 use ai_combat::PendingActionHit;
 
+pub use action_combo::{
+    ComboButtonOutcome, ComboRunSnapshot, ComboStartError, ComboStopReason, ComboStopRecord,
+    SidebarSlotOutcome,
+};
 pub use ai_combat::{
     CombatTargetInfo, CombatTargetState, PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE,
     PLAYER_INTERACT_RANGE, PlayerAttackOutcome, PlayerInteractOutcome, TargetSelectionOutcome,
@@ -202,6 +208,16 @@ pub struct GameSession {
     /// Selected action for the next player attack (set by the action sidebar
     /// or combos; transient).
     player_selected_action: Option<i32>,
+    /// Live action sidebar model (transient UI state).
+    action_sidebar: crate::app::parity::ActionSidebarState,
+    /// Live combo editor state (definitions persist via `MacroStore`).
+    combo_editor: crate::app::parity::ComboEditorState,
+    /// Active combo run, if any (transient).
+    active_combo: Option<ActiveCombo>,
+    /// Most recent combo stop reason for feedback/tests (transient).
+    last_combo_stop: Option<ComboStopRecord>,
+    /// Monotonic stop sequence used by the window.
+    combo_stop_sequence: u64,
     /// Pending action-driven hits applied when the active window opens.
     pending_action_hits: BTreeMap<crate::entity::CharacterId, PendingActionHit>,
     /// Manual/app combat target selection (transient; not saved).
@@ -340,6 +356,19 @@ impl GameSession {
             ai_attack_log: Vec::new(),
             actions,
             player_selected_action: None,
+            action_sidebar: {
+                let mut sidebar = crate::app::parity::ActionSidebarState::new();
+                sidebar.set_combos(vec!["Combo1".to_owned()]);
+                sidebar
+            },
+            combo_editor: {
+                let mut editor = crate::app::parity::ComboEditorState::default();
+                editor.set_open(false);
+                editor
+            },
+            active_combo: None,
+            last_combo_stop: None,
+            combo_stop_sequence: 0,
             pending_action_hits: BTreeMap::new(),
             combat_target_state: CombatTargetState::default(),
             pending_rewards: Vec::new(),
@@ -632,6 +661,15 @@ impl GameSession {
     /// outcome and logged; world spell/bomb callbacks and timed-effect ticking
     /// remain a later sub-wave.
     pub fn use_item(
+        &mut self,
+        character: &str,
+        object_id: &str,
+    ) -> Result<Option<ItemUseOutcome>, SessionError> {
+        self.cancel_combo_if_active(ComboStopReason::NewAction);
+        self.use_item_internal(character, object_id)
+    }
+
+    pub(crate) fn use_item_internal(
         &mut self,
         character: &str,
         object_id: &str,
@@ -1444,6 +1482,9 @@ impl GameSession {
         self.tick_ai_phase();
         // 3. Combat timers, cooldowns, and event drain.
         self.tick_combat_phase();
+        // 3b. Combo executor advances after combat phase updates.
+        self.tick_combo_phase();
+        self.refresh_action_sidebar();
         // 4. Entity tick (characters/objects/doors).
         let report = self.entities.tick();
         for transition in report.door_transitions {
@@ -1515,7 +1556,11 @@ impl GameSession {
             return false;
         }
         if self.riding_cart.is_some() {
-            return self.move_riding_cart_delta(dx, dy);
+            let moved = self.move_riding_cart_delta(dx, dy);
+            if moved {
+                self.cancel_combo_if_active(ComboStopReason::PlayerMoved);
+            }
+            return moved;
         }
         let Some(world) = self.world.as_ref() else {
             return false;
@@ -1575,6 +1620,7 @@ impl GameSession {
             character.facing = (moved_y as f32).atan2(moved_x as f32);
         }
         self.sync_ai_from_entities();
+        self.cancel_combo_if_active(ComboStopReason::PlayerMoved);
         true
     }
 

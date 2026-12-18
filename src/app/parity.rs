@@ -1818,6 +1818,10 @@ pub struct SidebarAction {
     pub markers: Vec<ActionMarker>,
     /// Greyed out when unavailable (for example insufficient mana).
     pub enabled: bool,
+    /// Decoded `actions.dat` action ID backing this sidebar row.
+    pub action_id: Option<i32>,
+    /// Object definition ID that supplies the action.
+    pub object_id: Option<String>,
 }
 
 impl SidebarAction {
@@ -1826,6 +1830,8 @@ impl SidebarAction {
             name: name.into(),
             markers: Vec::new(),
             enabled: true,
+            action_id: None,
+            object_id: None,
         }
     }
 
@@ -1837,6 +1843,26 @@ impl SidebarAction {
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    pub fn with_action_id(mut self, action_id: i32) -> Self {
+        self.action_id = Some(action_id);
+        self
+    }
+
+    pub fn with_object_id(mut self, object_id: impl Into<String>) -> Self {
+        self.object_id = Some(object_id.into());
+        self
+    }
+
+    /// Convert this sidebar row into a combo action carrying its markers.
+    pub fn to_combo_action(&self) -> ComboAction {
+        ComboAction {
+            name: self.name.clone(),
+            object_id: self.object_id.clone(),
+            action_id: self.action_id,
+            markers: self.markers.clone(),
+        }
     }
 }
 
@@ -1947,6 +1973,49 @@ impl ActionSidebarState {
     pub fn set_objects(&mut self, category: SidebarCategory, objects: Vec<SidebarObject>) {
         self.objects.insert(category, objects);
         self.clamp_selection();
+    }
+
+    /// Replace all category object lists while preserving the selected
+    /// category, the current object by name when possible, and the current
+    /// action index. Used to refresh the live sidebar after inventory changes.
+    pub fn replace_objects(&mut self, mut objects: BTreeMap<SidebarCategory, Vec<SidebarObject>>) {
+        let previous_object = self.current_object().map(|object| object.name.clone());
+        let previous_object_index = self.object_index;
+        let previous_action = self.current_action;
+        for category in SidebarCategory::ALL {
+            objects.entry(category).or_default();
+        }
+        self.objects = objects;
+        let list_len = self.objects(self.selected_category).len();
+        if list_len == 0 {
+            self.object_index = 0;
+            self.current_action = 0;
+            self.hovered_action = None;
+            return;
+        }
+        if let Some(name) = previous_object.as_deref() {
+            if let Some(index) = self
+                .objects(self.selected_category)
+                .iter()
+                .position(|object| object.name == name)
+            {
+                self.object_index = index;
+            } else {
+                self.object_index = previous_object_index.min(list_len - 1);
+            }
+        } else {
+            self.object_index = previous_object_index.min(list_len - 1);
+        }
+        let action_len = self.current_object().map(|o| o.actions.len()).unwrap_or(0);
+        if action_len == 0 {
+            self.current_action = 0;
+            self.hovered_action = None;
+        } else {
+            self.current_action = previous_action.min(action_len - 1);
+            if let Some(hovered) = self.hovered_action {
+                self.hovered_action = (hovered < action_len).then_some(hovered);
+            }
+        }
     }
 
     pub fn add_object(&mut self, category: SidebarCategory, object: SidebarObject) -> usize {
