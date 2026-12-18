@@ -59,8 +59,9 @@ fn character_hp(session: &GameSession, name: &str) -> i16 {
 fn add_closed_door_at(session: &mut GameSession, name: &str, x: u16, y: u16) {
     let component = DoorComponent {
         object_index: 0,
-        closed_position: [u32::from(x), u32::from(y), 0],
-        open_position: [u32::from(x), u32::from(y), 0],
+        // Serialized door component order is (x, height, y).
+        closed_position: [u32::from(x), 0, u32::from(y)],
+        open_position: [u32::from(x), 0, u32::from(y)],
         angle_1: 0.0,
         angle_2: 0.0,
     };

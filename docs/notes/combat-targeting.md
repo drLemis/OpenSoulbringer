@@ -90,30 +90,37 @@ segment. Proxy ids start at 1, and id 0 is reserved for the acting character.
 
 - Map cells: cells that fail `WorldMap::walkable_for_actor` near the segment
   bounding box become AABB proxies. Shape-9 pier ramp cells stay passable.
+  Shape-0 `.spt` cells with `hcoll == 0` are solid wall/roof cells.
+- Static `.dat` objects: sibling `.col` files with `CAN_COLLIDE` provide
+  oriented rect, polygon, and circle blockers. `IS_DOOR` objects use live door
+  state and pose instead.
 - Characters: living characters other than the excluded attacker/target become
   circle proxies.
 - Map objects: entity objects on the active level become circle proxies.
 - Doors: non-`NotADoor` doors on the active level with `closed_ratio > 0.05`
-  become circle proxies at the interpolated component position.
+  become proxies along their interpolated `.col` leaf, or a 32-unit center
+  fallback.
 - Carts: `PresentationState::carts` positions become circle proxies.
 
-`move_player` applies the destination walkability check and the shared segment
-sweep with player-radius padding. Diagonal movement keeps the existing X-only
-then Y-only wall slide order.
+`move_player` applies the walkability/step-height segment sweep and the shared
+segment collision check with player-radius padding. Diagonal movement keeps the
+existing X-only then Y-only wall slide order. Segment traversal checks every
+supercover cell, so a long step cannot tunnel across a wall cell.
 
 ## 4. Missing or approximate data
 
-- `.col` object collision resources are not parsed. Object blocking uses a
-  16-unit fallback circle at the placement center.
+- `.col` files are parsed in `src/world/col.rs` for `AXIS_RECTS`, `POLYS`,
+  `CIRCLES`, and `CAN_COLLIDE`/`IS_DOOR` flags. Object blocking uses `.col`
+  shapes with the placement transform; missing `.col` files leave the object
+  non-colliding.
 - Character collision extents are not decoded. Characters use a 16-unit
   fallback circle.
 - The original per-class narrow-phase `+0x50` shape math and the melee swing
   cone are open (`ghidra/notes/gameplay-gaps.md` section 2.5.2). The shared
   helper uses AABB and circle shapes and a 120-degree cone.
-- Door extents are not decoded. Each closed door component uses a 32-unit
-  fallback circle. Collision reads raw `closed_position` and `open_position`
-  values as world coordinates because real `doors.dat` values match world
-  positions (for example `eriv` `dallis` at 15491,384).
+- Door extents come from `.col` (`door1.col`, `smithdr.col`, `gate1.col`).
+  A 32-unit center fallback is used when a `.col` shape is absent. Closed and
+  locked doors use oriented leaf shapes.
 - Cart extents and collision flags are not decoded. Carts use a 32-unit
   fallback circle at the `rtr.dat`/`MoveCart` position.
 - Target-key context, screen-relative left/right ordering, and pointer hit

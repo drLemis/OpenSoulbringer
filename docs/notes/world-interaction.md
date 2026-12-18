@@ -54,14 +54,20 @@ pixel-parity work was done beyond a minimal selection marker.
 
 ### Doors and keys
 
-- Door ground coordinates use the observed retail `doors.dat` component order
-  `x, height, y` via `DoorComponent::ground_position_world()`.
+- Door component triples use the serialized raw order `(x, height, y)` and
+  ground order `(x, y, height)` via `DoorComponent::interpolated_position`.
+- Interaction and key range checks use the present component nearest to the
+  player. This handles multi-component doors such as the four-leaf `eriv`
+  smithy door `dhammer`.
 - Locked door interaction and `use_key_on_nearest_door()` find a matching key
   in the player backpack/equipment (`door.keys` from `AddDoorKey`/saved
   `DOORKEY` entries), then set the door open and emit `DoorTransition`.
-- `use_item` now handles the `KeyDoorHook` path: using a key item from the
-  player backpack unlocks and opens the nearest matching locked door in range.
+- Closed and locked doors block movement and line of sight with their oriented
+  `.col` leaf shape. Open doors do not block.
+- `use_item` handles the `KeyDoorHook` path: using a key item from the player
+  backpack unlocks and opens the nearest matching locked door in range.
 - `unlock_door_with_key(door_id, key_object_id)` is the explicit backend API.
+- See `docs/notes/collision-doors.md` for the collision and placement fix.
 
 ## Persistence
 

@@ -307,6 +307,10 @@ impl AiMapSource for WorldMap {
     fn passable_at(&self, x: u32, y: u32) -> bool {
         WorldMap::walkable_for_actor(self, x, y)
     }
+
+    fn height_at(&self, x: u32, y: u32) -> Option<i32> {
+        WorldMap::cell_surface_height(self, x, y)
+    }
 }
 
 /// Named-position resolver for AI script commands (`MoveC`, `MoveCDir`,
@@ -1226,6 +1230,31 @@ impl GameSession {
                 }
             }
         }
+        // Static `<code>.dat` object collision from `.col` files. Doors are
+        // skipped here because their collision follows the live door state
+        // in the door loop below.
+        if let Some(world) = self.world.as_ref() {
+            let (seg_min_x, seg_max_x) = (from.x.min(to.x), from.x.max(to.x));
+            let (seg_min_y, seg_max_y) = (from.y.min(to.y), from.y.max(to.y));
+            for collider in world.colliders() {
+                if collider.is_door {
+                    continue;
+                }
+                for (position, radius) in collider.proxy_circles(circle_padding) {
+                    if position.x + radius < seg_min_x
+                        || position.x - radius > seg_max_x
+                        || position.y + radius < seg_min_y
+                        || position.y - radius > seg_max_y
+                    {
+                        continue;
+                    }
+                    blockers.push(CollisionProxy::circle(
+                        next_id, 0, 0, position, radius, 0,
+                    ));
+                    next_id = next_id.wrapping_add(1).max(1);
+                }
+            }
+        }
         for character in self.entities.characters() {
             if !character.is_alive() || exclude_characters.contains(&character.id) {
                 continue;
@@ -1271,38 +1300,44 @@ impl GameSession {
                 if !component.is_present() {
                     continue;
                 }
-                // `doors.dat` component positions are raw world coordinates
-                // (for example `eriv` `dallis` is 15491,384). `closed_position_world`
-                // divides by 256 into cell units, so collision uses the raw
-                // component coordinates here.
-                let closed_x = component.closed_position[0] as f32;
-                let closed_y = component.closed_position[1] as f32;
-                let open_x = component.open_position[0] as f32;
-                let open_y = component.open_position[1] as f32;
-                let position =
-                    if closed_x == 0.0 && closed_y == 0.0 && open_x == 0.0 && open_y == 0.0 {
-                        self.world
-                            .as_ref()
-                            .and_then(|world| world.object(component.object_index as usize))
-                            .map(|object| (object.x as f32, object.y as f32))
-                    } else {
-                        Some((
-                            closed_x * ratio + open_x * (1.0 - ratio),
-                            closed_y * ratio + open_y * (1.0 - ratio),
-                        ))
-                    };
-                if let Some((x, y)) = position {
-                    if x.is_finite() && y.is_finite() {
+                // `doors.dat` component tokens are `x, height, y` in raw
+                // world units. `interpolated_position` returns ground order
+                // `(x, y, height)`.
+                let position = component.interpolated_position(ratio);
+                let angle = component.interpolated_angle(ratio);
+                let collider = self
+                    .world
+                    .as_ref()
+                    .and_then(|world| world.collider_for_object(component.object_index as usize));
+                if let Some(collider) = collider {
+                    for (point, radius) in collider.proxy_circles_with_pose(
+                        circle_padding,
+                        position[0],
+                        position[1],
+                        angle,
+                    ) {
+                        if point.x + radius < from.x.min(to.x)
+                            || point.x - radius > from.x.max(to.x)
+                            || point.y + radius < from.y.min(to.y)
+                            || point.y - radius > from.y.max(to.y)
+                        {
+                            continue;
+                        }
                         blockers.push(CollisionProxy::circle(
-                            next_id,
-                            0,
-                            0,
-                            WorldPoint::new(x, y),
-                            DOOR_COLLISION_RADIUS + circle_padding.max(0.0),
-                            0,
+                            next_id, 0, 0, point, radius, 0,
                         ));
                         next_id = next_id.wrapping_add(1).max(1);
                     }
+                } else if position[0].is_finite() && position[1].is_finite() {
+                    blockers.push(CollisionProxy::circle(
+                        next_id,
+                        0,
+                        0,
+                        WorldPoint::new(position[0], position[1]),
+                        DOOR_COLLISION_RADIUS + circle_padding.max(0.0),
+                        0,
+                    ));
+                    next_id = next_id.wrapping_add(1).max(1);
                 }
             }
         }

@@ -127,7 +127,7 @@ impl DoorComponent {
     /// Observed retail `doors.dat` component triples store the height in the
     /// middle field (`x, height, y`), so this helper swaps the last two values
     /// for map-ground X/Y queries while [`Self::closed_position_world`] keeps
-    /// the raw token order.
+    /// the raw token order and the `/256` fixed-point conversion.
     pub fn ground_position_world(&self) -> [f32; 3] {
         [
             self.closed_position[0] as f32 / 256.0,
@@ -136,29 +136,63 @@ impl DoorComponent {
         ]
     }
 
-    /// Interpolated world position in `.dat` placement units.
-    ///
-    /// `closed_ratio` `1.0` selects the closed position and `0.0` selects the
-    /// open position. Door component positions use the same world-unit scale
-    /// as `<code>.dat` object placements.
-    pub fn interpolated_position(&self, closed_ratio: f32) -> [f32; 3] {
-        let open_weight = 1.0 - closed_ratio.clamp(0.0, 1.0);
+    /// Closed component position in raw world units, ground order `(x, y, z)`.
+    pub fn closed_ground_position(&self) -> [f32; 3] {
         [
-            self.closed_position[0] as f32
-                + (self.open_position[0] as f32 - self.closed_position[0] as f32) * open_weight,
-            self.closed_position[1] as f32
-                + (self.open_position[1] as f32 - self.closed_position[1] as f32) * open_weight,
-            self.closed_position[2] as f32
-                + (self.open_position[2] as f32 - self.closed_position[2] as f32) * open_weight,
+            self.closed_position[0] as f32,
+            self.closed_position[2] as f32,
+            self.closed_position[1] as f32,
+        ]
+    }
+
+    /// Open component position in raw world units, ground order `(x, y, z)`.
+    pub fn open_ground_position(&self) -> [f32; 3] {
+        [
+            self.open_position[0] as f32,
+            self.open_position[2] as f32,
+            self.open_position[1] as f32,
+        ]
+    }
+
+    /// Interpolated world position in raw world units, ground order
+    /// `(x, y, height)`.
+    ///
+    /// The serialized component triple is `(x, height, y)`; this helper
+    /// swaps the middle and last fields so presentation and collision use
+    /// world ground coordinates. `closed_ratio` `1.0` selects the closed
+    /// position and `0.0` selects the open position.
+    pub fn interpolated_position(&self, closed_ratio: f32) -> [f32; 3] {
+        let closed_ratio = closed_ratio.clamp(0.0, 1.0);
+        let closed = self.closed_ground_position();
+        let open = self.open_ground_position();
+        let open_weight = 1.0 - closed_ratio;
+        [
+            closed[0] + (open[0] - closed[0]) * open_weight,
+            closed[1] + (open[1] - closed[1]) * open_weight,
+            closed[2] + (open[2] - closed[2]) * open_weight,
         ]
     }
 
     /// Interpolated rotation in radians. `closed_ratio` `1.0` selects
-    /// `angle_1` and `0.0` selects `angle_2`.
+    /// `angle_1` and `0.0` selects `angle_2`, using the shortest wrap between
+    /// the two component angles.
     pub fn interpolated_angle(&self, closed_ratio: f32) -> f32 {
-        let open_weight = 1.0 - closed_ratio.clamp(0.0, 1.0);
-        self.angle_1 + (self.angle_2 - self.angle_1) * open_weight
+        let closed_ratio = closed_ratio.clamp(0.0, 1.0);
+        let difference = wrap_angle(self.angle_1 - self.angle_2);
+        self.angle_2 + difference * closed_ratio
     }
+}
+
+fn wrap_angle(mut value: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    let two_pi = std::f32::consts::TAU;
+    while value > pi {
+        value -= two_pi;
+    }
+    while value < -pi {
+        value += two_pi;
+    }
+    value
 }
 
 /// Parameters for adding a door to the entity store.
@@ -337,6 +371,21 @@ impl Door {
     /// True when bit 0 of the door flags is set (`NotADoor`).
     pub fn is_not_a_door(&self) -> bool {
         self.flags & DOOR_FLAG_NOT_A_DOOR != 0
+    }
+
+    /// Ground position of the present component nearest to `(world_x, world_y)`
+    /// using the door's current interpolated pose.
+    pub fn nearest_ground_position(&self, world_x: f32, world_y: f32) -> Option<[f32; 3]> {
+        let ratio = self.closed_ratio.clamp(0.0, 1.0);
+        self.components
+            .iter()
+            .filter(|component| component.is_present())
+            .map(|component| component.interpolated_position(ratio))
+            .min_by(|a, b| {
+                let da = (a[0] - world_x).powi(2) + (a[1] - world_y).powi(2);
+                let db = (b[0] - world_x).powi(2) + (b[1] - world_y).powi(2);
+                da.total_cmp(&db)
+            })
     }
 
     /// Open immediately: state `Open`, closed ratio `0.0`.

@@ -15,6 +15,8 @@ mod animation;
 mod combat_action_timing;
 #[path = "cases/core_data/combat_targeting.rs"]
 mod combat_targeting;
+#[path = "cases/core_data/collision_doors.rs"]
+mod collision_doors;
 #[path = "cases/core_data/combat_timing.rs"]
 mod combat_timing;
 #[path = "cases/core_data/combat.rs"]

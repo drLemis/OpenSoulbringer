@@ -1403,7 +1403,7 @@ fn update_move_to(
     if actor.position.distance(controller.destination) <= stop + ARRIVAL_EPSILON {
         return complete_move_to(controller, actor);
     }
-    let outcome = steer_toward(
+    let outcome = steer_toward_ignoring_steps(
         actor,
         controller.destination,
         stop,
@@ -1474,6 +1474,7 @@ fn actor_speed(actor: &AiActor, config: &AiConfig, force_run: Option<bool>) -> f
     base * config.speed_scale
 }
 
+#[allow(clippy::too_many_arguments)]
 fn steer_toward(
     actor: &mut AiActor,
     target: WorldPoint,
@@ -1482,6 +1483,57 @@ fn steer_toward(
     movement: &mut MovementState,
     config: &AiConfig,
     nav: Option<&dyn PathProvider>,
+    dt: f32,
+) -> MoveOutcome {
+    steer_toward_inner(
+        actor,
+        target,
+        stop_distance,
+        force_run,
+        movement,
+        config,
+        nav,
+        true,
+        dt,
+    )
+}
+
+/// Scripted `MoveC`/`MoveCDir` traversal ignores vertical step limits so
+/// cutscene movement remains usable across arbitrary terrain steps.
+#[allow(clippy::too_many_arguments)]
+fn steer_toward_ignoring_steps(
+    actor: &mut AiActor,
+    target: WorldPoint,
+    stop_distance: f32,
+    force_run: Option<bool>,
+    movement: &mut MovementState,
+    config: &AiConfig,
+    nav: Option<&dyn PathProvider>,
+    dt: f32,
+) -> MoveOutcome {
+    steer_toward_inner(
+        actor,
+        target,
+        stop_distance,
+        force_run,
+        movement,
+        config,
+        nav,
+        false,
+        dt,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn steer_toward_inner(
+    actor: &mut AiActor,
+    target: WorldPoint,
+    stop_distance: f32,
+    force_run: Option<bool>,
+    movement: &mut MovementState,
+    config: &AiConfig,
+    nav: Option<&dyn PathProvider>,
+    enforce_step_limits: bool,
     dt: f32,
 ) -> MoveOutcome {
     if !target.is_finite() || !actor.position.is_finite() {
@@ -1515,10 +1567,20 @@ fn steer_toward(
         if let Some(nav) = nav {
             // FUN_10020a40 / FUN_10021220 try direct-segment queries before
             // falling back to the grid/graph path search.
-            if let Some(direct) = nav.find_direct_path(actor.position, target) {
+            let direct = if enforce_step_limits {
+                nav.find_direct_path(actor.position, target)
+            } else {
+                nav.find_direct_path_ignoring_steps(actor.position, target)
+            };
+            if let Some(direct) = direct {
                 movement.path = Some(direct);
             } else {
-                match nav.find_path(actor.position, target) {
+                let path = if enforce_step_limits {
+                    nav.find_path(actor.position, target)
+                } else {
+                    nav.find_path_ignoring_steps(actor.position, target)
+                };
+                match path {
                     Ok(path) => movement.path = Some(path),
                     Err(_) => movement.path_failed = true,
                 }
@@ -1588,6 +1650,14 @@ fn steer_toward(
         }
     }
     let delta = position - old_position;
+    if enforce_step_limits {
+        if let Some(nav) = nav {
+            if !nav.step_allowed(old_position, position) {
+                actor.velocity = WorldPoint::ZERO;
+                return MoveOutcome::Blocked;
+            }
+        }
+    }
     let moved = delta.length_sq() > 1.0e-12;
     actor.position = position;
     if moved {
