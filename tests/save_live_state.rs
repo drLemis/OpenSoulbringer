@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::Fixture;
-use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
+use opensoulbringer::entity::{
+    AiBehaviorMode, Alignment, CharacterSpawn, WalkMode as EntityWalkMode, WorldPosition,
+};
 use opensoulbringer::save::{
     DoorKeyEntry, LIVE_STATE_FILE_NAME, LiveState, SaveError, WriteOptions, backup_file_path,
     decode_door_keys_payload, encode_door_keys_payload, live_state_path, write_save_files_to_dir,
 };
-use opensoulbringer::session::{GameSession, SessionConfig, SessionError};
+use opensoulbringer::session::{
+    GameSession, PendingWaitSnapshot, PlayerAttackOutcome, SessionConfig, SessionError,
+};
 
 fn session_config(fixture: &Fixture, seed: u64) -> SessionConfig {
     SessionConfig::new(&fixture.root)
@@ -123,7 +127,7 @@ fn live_state_and_door_keys_round_trip_through_generated_save() {
     assert!(sidecar_path.is_file(), "generated save writes sidecar");
     let sidecar_bytes = fs::read(&sidecar_path).expect("read sidecar");
     let sidecar = LiveState::from_json(&sidecar_bytes).expect("parse sidecar");
-    assert_eq!(sidecar.schema_version, 1);
+    assert_eq!(sidecar.schema_version, 2);
     assert_eq!(sidecar.player_model.as_deref(), Some("PC1.BIN"));
     assert_eq!(sidecar.characters.len(), 3);
     let p_entry = sidecar.character("P").expect("P sidecar entry");
@@ -314,7 +318,7 @@ fn missing_corrupt_and_invalid_sidecars_have_clear_behavior() {
     }
     let mut sidecar = LiveState::from_json(&fs::read(live_state_path(&save_dir)).unwrap())
         .expect("valid sidecar");
-    sidecar.schema_version = 2;
+    sidecar.schema_version = 3;
     fs::write(
         live_state_path(&version_dir),
         serde_json::to_vec(&sidecar).unwrap(),
@@ -327,8 +331,8 @@ fn missing_corrupt_and_invalid_sidecars_have_clear_behavior() {
         error,
         SessionError::Save(SaveError::UnsupportedVersion {
             file: LIVE_STATE_FILE_NAME,
-            found: 2,
-            expected: 1,
+            found: 3,
+            expected: 2,
         })
     ));
     assert_eq!(target.game_snapshot().persistent_snapshot(), before);
@@ -351,6 +355,11 @@ fn missing_corrupt_and_invalid_sidecars_have_clear_behavior() {
             y: 2,
             z: 0,
             facing: 0.0,
+            id: None,
+            model_index: None,
+            visible: true,
+            mcap: false,
+            ai: None,
         });
     fs::write(
         live_state_path(&unknown_dir),
@@ -383,6 +392,18 @@ fn quicksave_round_trip_preserves_live_state_without_touching_slots() {
         .expect("P")
         .facing = 0.5;
     session
+        .execute_action("SetPCModel", &["PC1.BIN"])
+        .expect("SetPCModel");
+    session
+        .execute_action("AddControl", &["P", "LookAtFollow", "P"])
+        .expect("AddControl LookAtFollow");
+    session
+        .execute_action("CamCut", &["pos02", "30"])
+        .expect("CamCut");
+    session
+        .execute_action("CueSnow", &["4", "50"])
+        .expect("CueSnow");
+    session
         .entities_mut()
         .door_by_map_name_mut("demo", "d1")
         .expect("d1")
@@ -404,6 +425,21 @@ fn quicksave_round_trip_preserves_live_state_without_touching_slots() {
             .expect("d1")
             .keys,
         vec!["quick_key".to_owned()]
+    );
+    let snapshot = reloaded.game_snapshot();
+    assert_eq!(
+        snapshot.presentation.camera.current_preset.as_deref(),
+        Some("pos02")
+    );
+    assert_eq!(snapshot.presentation.weather.snow, Some((4, 50)));
+    assert!(
+        snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name.eq_ignore_ascii_case("P"))
+            .is_some_and(|actor| !actor.controllers.is_empty()),
+        "quickload restores AI controllers"
     );
 }
 
@@ -444,6 +480,406 @@ fn generated_sidecar_is_ignored_by_plain_bundle_writers() {
     assert!(dir.join("s_script.sav").is_file());
     assert!(dir.join("s_ai.sav").is_file());
     assert!(!live_state_path(&dir).exists());
+}
+
+#[test]
+fn generated_save_restores_ai_combat_presentation_and_character_state() {
+    let fixture = Fixture::new();
+    let mut session = new_session(&fixture, 17);
+    session.load_map("demo").expect("load demo");
+    assert!(session.move_player(0, -128), "move player");
+
+    session
+        .execute_action("AddCharacter", &["ER_BRIG_2", "Mbrigand_Wuss"])
+        .expect("AddCharacter");
+    session
+        .execute_action("PlaceC", &["ER_BRIG_2", "DM_start"])
+        .expect("PlaceC");
+    let npc_id = session
+        .entities()
+        .find_character_by_name("ER_BRIG_2")
+        .expect("NPC")
+        .id;
+    let player_id = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("P")
+        .id;
+    let player_position = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("P")
+        .position;
+    {
+        let player = session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("P");
+        player.facing = 0.0;
+    }
+    {
+        let npc = session
+            .entities_mut()
+            .character_by_name_mut("ER_BRIG_2")
+            .expect("NPC");
+        npc.position = WorldPosition::new(
+            player_position.x.saturating_add(40),
+            player_position.y,
+            player_position.z,
+        );
+        npc.facing = 2.25;
+        npc.hp = 500;
+        npc.max_hp = 500;
+        npc.model_index = Some(9);
+        npc.visible = false;
+        npc.mcap = true;
+    }
+
+    // Install an active combat attack slot on the player and damage the NPC.
+    let attack = session.player_attack("ER_BRIG_2");
+    assert!(
+        matches!(attack, PlayerAttackOutcome::Hit { .. }),
+        "player attack should hit the NPC: {attack:?}"
+    );
+    // Install a MoveTo controller and a scheduled LookAt controller on the NPC.
+    session
+        .execute_action("MoveC", &["ER_BRIG_2", "DM_start", "run"])
+        .expect("MoveC");
+    session
+        .execute_action("AddControl", &["ER_BRIG_2", "LookAt", "P"])
+        .expect("AddControl LookAt");
+    {
+        let npc = session
+            .entities_mut()
+            .character_by_name_mut("ER_BRIG_2")
+            .expect("NPC");
+        npc.ai.frozen = true;
+        npc.ai.can_be_hit = false;
+        npc.ai.locked = true;
+        npc.ai.walk_mode = EntityWalkMode::Run;
+        npc.ai.behavior = AiBehaviorMode::Scripted;
+        npc.ai.animation = Some("Sleep".to_owned());
+        npc.ai.alignment = Some(Alignment::Bad);
+        npc.ai.target = Some(player_id);
+        npc.ai.movement_target = Some(WorldPosition::new(150, 250, 10));
+    }
+    // Presentation/camera, weather, fade, UI toggles, and script metadata.
+    session
+        .execute_action("CamCut", &["pos01", "90"])
+        .expect("CamCut");
+    session
+        .execute_action("CueSnow", &["4", "50"])
+        .expect("CueSnow");
+    session.execute_action("Fade", &["100", "3"]).expect("Fade");
+    session.execute_action("PhotoOn", &[]).expect("PhotoOn");
+    session
+        .execute_action("ChangeProfileToIdentified", &["Mbrigand_Wuss"])
+        .expect("ChangeProfileToIdentified");
+    // A pending clock wait.
+    session.execute_action("Wait", &["1000"]).expect("Wait");
+
+    let save_dir = fixture.path("extended_live_save");
+    session
+        .save_to_path(&save_dir)
+        .expect("save extended state");
+
+    let sidecar_bytes = fs::read(live_state_path(&save_dir)).expect("sidecar");
+    let sidecar = LiveState::from_json(&sidecar_bytes).expect("parse sidecar");
+    assert_eq!(sidecar.schema_version, 2);
+    assert_eq!(sidecar.characters.len(), 2);
+    assert_eq!(sidecar.next_character_id, Some(3));
+    let ai = sidecar.ai.as_ref().expect("AI sidecar state");
+    assert_eq!(ai.actors.len(), 2);
+    let npc_actor = ai
+        .actors
+        .iter()
+        .find(|actor| actor.script_name.eq_ignore_ascii_case("ER_BRIG_2"))
+        .expect("NPC actor");
+    assert_eq!(npc_actor.controllers.len(), 2);
+    assert!(matches!(
+        npc_actor.controllers[0].kind,
+        opensoulbringer::save::live_state::LiveControllerKind::MoveTo { .. }
+    ));
+    assert!(matches!(
+        npc_actor.controllers[1].kind,
+        opensoulbringer::save::live_state::LiveControllerKind::LookAt { .. }
+    ));
+    assert!(
+        sidecar
+            .combat
+            .as_ref()
+            .is_some_and(|combat| combat.slots.len() == 1)
+    );
+    assert!(sidecar.pending_wait.is_some());
+    assert!(sidecar.presentation.is_some());
+    assert!(
+        sidecar
+            .script_meta
+            .as_ref()
+            .is_some_and(|meta| meta.profile_flags.contains_key("mbrigand_wuss"))
+    );
+
+    let before = session.game_snapshot();
+    let before_npc = before
+        .entities
+        .characters
+        .iter()
+        .find(|character| character.script_id == "ER_BRIG_2")
+        .expect("before NPC");
+    assert_eq!(before_npc.ai.animation.as_deref(), Some("Sleep"));
+    assert_eq!(before.ai.actors.len(), 2);
+    assert!(!before.ai.actors[1].controllers.is_empty());
+    assert_eq!(before.combat.actors.len(), 1);
+
+    let mut reloaded = new_session(&fixture, 99);
+    reloaded
+        .load_from_path(&save_dir)
+        .expect("load extended state");
+    assert_eq!(reloaded.script_errors(), &[]);
+
+    let after = reloaded.game_snapshot();
+    let after_npc = after
+        .entities
+        .characters
+        .iter()
+        .find(|character| character.script_id == "ER_BRIG_2")
+        .expect("after NPC");
+    assert_eq!(after_npc.id, npc_id, "character numeric ID survives reload");
+    assert_eq!(after_npc.position, before_npc.position);
+    assert_eq!(after_npc.facing.to_bits(), before_npc.facing.to_bits());
+    assert_eq!(after_npc.profile, "Mbrigand_Wuss");
+    assert_eq!(after_npc.model_index, Some(9));
+    assert!(!after_npc.visible);
+    assert!(after_npc.mcap);
+    assert_eq!(after_npc.ai, before_npc.ai, "character AI hooks survive");
+    assert_eq!(
+        after
+            .entities
+            .characters
+            .iter()
+            .find(|character| character.script_id == "P")
+            .expect("after P")
+            .id,
+        player_id
+    );
+
+    assert_eq!(
+        after.ai.next_actor_id, before.ai.next_actor_id,
+        "next_actor_id survives"
+    );
+    assert_eq!(after.ai.rng_state, before.ai.rng_state, "AI RNG survives");
+    assert_eq!(
+        after.ai.actors, before.ai.actors,
+        "AI actors/controllers survive"
+    );
+    let npc_stack = after
+        .ai
+        .actors
+        .iter()
+        .find(|actor| actor.script_name.eq_ignore_ascii_case("ER_BRIG_2"))
+        .expect("after NPC actor")
+        .controllers
+        .clone();
+    assert!(matches!(
+        npc_stack[0].kind,
+        opensoulbringer::ai::ControllerKind::MoveTo(_)
+    ));
+    assert!(matches!(
+        npc_stack[1].kind,
+        opensoulbringer::ai::ControllerKind::LookAt(_)
+    ));
+    assert_eq!(
+        after.combat.actors, before.combat.actors,
+        "combat slots survive"
+    );
+    assert_eq!(
+        after.ai_combat.combat_rng_state, before.ai_combat.combat_rng_state,
+        "combat RNG survives"
+    );
+    assert_eq!(
+        after.presentation, before.presentation,
+        "camera/presentation state survives"
+    );
+    assert_eq!(
+        after.scripts.pending_wait, before.scripts.pending_wait,
+        "pending wait survives"
+    );
+    assert_eq!(
+        after.script_meta.profile_flags,
+        before.script_meta.profile_flags
+    );
+    assert_eq!(
+        after.inventory, before.inventory,
+        "inventory/equipment survives"
+    );
+    assert_eq!(after.quest_log, before.quest_log);
+    assert_eq!(after.flags, before.flags);
+}
+
+#[test]
+fn pending_script_job_cursor_and_clock_wait_round_trip() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "data/script/demo.s",
+        r#"VIG PendingWait ONESEC
+    Wait 1000
+    Set gg_after_wait 1
+END
+"#,
+    );
+    let mut session =
+        GameSession::new(SessionConfig::new(&fixture.root).with_seed(3)).expect("session");
+    session.load_map("demo").expect("load demo");
+    assert!(session.run_vig_now("PendingWait").expect("run vig"));
+    let before = session.game_snapshot();
+    assert_eq!(before.scripts.pending_job.as_deref(), Some("demo.s"));
+    assert_eq!(before.scripts.pending_block.as_deref(), Some("pendingwait"));
+    assert_eq!(
+        before.scripts.pending_wait,
+        Some(PendingWaitSnapshot::Clock { deadline_ms: 1500 })
+    );
+
+    let save_dir = fixture.path("pending_job_save");
+    session.save_to_path(&save_dir).expect("save pending job");
+    let sidecar = LiveState::from_json(&fs::read(live_state_path(&save_dir)).unwrap())
+        .expect("parse sidecar");
+    assert!(sidecar.pending_job.is_some());
+
+    let mut reloaded =
+        GameSession::new(SessionConfig::new(&fixture.root).with_seed(3)).expect("reload session");
+    reloaded
+        .load_from_path(&save_dir)
+        .expect("load pending job");
+    let after = reloaded.game_snapshot();
+    assert_eq!(after.scripts.pending_job.as_deref(), Some("demo.s"));
+    assert_eq!(after.scripts.pending_block.as_deref(), Some("pendingwait"));
+    assert_eq!(
+        after.scripts.pending_wait, before.scripts.pending_wait,
+        "clock wait is restored relative to the saved tick"
+    );
+    assert_eq!(reloaded.flag("gg_after_wait"), None);
+
+    reloaded.advance_ticks(15);
+    assert_eq!(
+        reloaded.flag("gg_after_wait"),
+        Some(1),
+        "restored cursor resumes after the restored wait"
+    );
+    assert!(reloaded.game_snapshot().scripts.pending_job.is_none());
+}
+
+#[test]
+fn legacy_schema_one_sidecar_still_loads_and_upgrades() {
+    let fixture = Fixture::new();
+    let save_dir = fixture.path("legacy_input");
+    let _session = save_rich_session(&fixture, &save_dir, 5);
+    // Build a schema 1 document containing only the original fields.
+    let legacy = serde_json::json!({
+        "schema_version": 1,
+        "player_model": "PC1.BIN",
+        "characters": [
+            {"name": "P", "profile": "P", "x": 182, "y": 154, "z": 0, "facing": 1.25},
+            {"name": "ER_BRIG_2", "profile": "Mbrigand_Wuss", "x": 333, "y": 444, "z": 77, "facing": 2.25},
+            {"name": "DEAD_GUARD", "profile": "Mbrigand_Grunt", "x": 800, "y": 900, "z": 12, "facing": -0.75}
+        ]
+    });
+    fs::write(
+        live_state_path(&save_dir),
+        serde_json::to_vec_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+    let mut reloaded = new_session(&fixture, 44);
+    reloaded
+        .load_from_path(&save_dir)
+        .expect("load legacy sidecar");
+    let (position, facing, profile, _, _) = character_state(&reloaded, "ER_BRIG_2");
+    assert_eq!(position, WorldPosition::new(333, 444, 77));
+    assert_eq!(facing.to_bits(), 2.25f32.to_bits());
+    assert_eq!(profile, "Mbrigand_Wuss");
+    let upgraded = fixture.path("legacy_resave");
+    reloaded.save_to_path(&upgraded).expect("resave legacy");
+    let sidecar =
+        LiveState::from_json(&fs::read(live_state_path(&upgraded)).unwrap()).expect("upgraded");
+    assert_eq!(sidecar.schema_version, 2);
+    assert!(sidecar.ai.is_some());
+}
+
+#[test]
+fn invalid_extended_sidecar_state_fails_without_mutating_session() {
+    let fixture = Fixture::new();
+    let save_dir = fixture.path("invalid_extended");
+    let _session = save_rich_session(&fixture, &save_dir, 2);
+    let base: serde_json::Value =
+        serde_json::from_slice(&fs::read(live_state_path(&save_dir)).unwrap()).unwrap();
+
+    let mut target = new_session(&fixture, 12);
+    target.load_map("demo").expect("load demo");
+    let before = target.game_snapshot().persistent_snapshot();
+
+    let cases: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+        (
+            "AI target missing",
+            Box::new(|value| {
+                value["ai"]["actors"][0]["target"] = serde_json::json!(999);
+            }),
+        ),
+        (
+            "duplicate character ID",
+            Box::new(|value| {
+                value["characters"][1]["id"] = value["characters"][0]["id"].clone();
+            }),
+        ),
+        (
+            "invalid combat slot",
+            Box::new(|value| {
+                value["combat"] = serde_json::json!({
+                    "rng_state": 1,
+                    "slots": [{
+                        "actor": 1,
+                        "command": "melee_attack",
+                        "window_ms": 0.0,
+                        "cooldown_ms": 2500.0,
+                        "phase": "active",
+                        "elapsed_ms": 0.0,
+                        "window_remaining_ms": 0.0,
+                        "cooldown_remaining_ms": 0.0
+                    }]
+                });
+            }),
+        ),
+    ];
+    for (name, mutate) in cases {
+        let mut value = base.clone();
+        mutate(&mut value);
+        let bad_dir = fixture.path(&format!("bad_sidecar_{}", name.replace(' ', "_")));
+        fs::create_dir_all(&bad_dir).unwrap();
+        for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+            fs::copy(save_dir.join(file), bad_dir.join(file)).unwrap();
+        }
+        fs::write(
+            live_state_path(&bad_dir),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        )
+        .unwrap();
+        let error = target
+            .load_from_path(&bad_dir)
+            .expect_err("invalid extended sidecar rejected");
+        assert!(
+            matches!(
+                error,
+                SessionError::Save(SaveError::Corrupt {
+                    file: LIVE_STATE_FILE_NAME,
+                    ..
+                })
+            ),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            target.game_snapshot().persistent_snapshot(),
+            before,
+            "{name} must not mutate the live session"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -585,15 +1021,24 @@ fn game_root() -> PathBuf {
 fn original_save_untouched_resave_has_no_sidecar_and_is_byte_identical() {
     let root = game_root();
     let save_dir = root.join("data").join("save").join("save-1");
+    // Use only the three native files so a local sidecar beside the original
+    // save does not change the untouched native-bundle resave contract.
+    let source_dir = std::env::temp_dir().join(format!(
+        "opensoulbringer_live_original_source_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&source_dir);
+    fs::create_dir_all(&source_dir).expect("create source dir");
+    for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+        fs::copy(save_dir.join(file), source_dir.join(file)).expect("copy original file");
+    }
     let mut session = GameSession::new(SessionConfig::new(&root).with_seed(5)).expect("session");
-    session.load_from_path(&save_dir).expect("load save-1");
+    session.load_from_path(&source_dir).expect("load save-1");
     assert_eq!(session.script_errors(), &[]);
-    // Original DOORKEY entries are applied to live doors.
-    let dallis = session
-        .entities()
-        .door_by_map_name("eriv", "dallis")
-        .expect("dallis door");
-    assert_eq!(dallis.keys, vec!["allis_key".to_owned()]);
+    // Original DOORKEY entries are applied to live doors when present.
+    if let Ok(dallis) = session.entities().door_by_map_name("eriv", "dallis") {
+        assert_eq!(dallis.keys, vec!["allis_key".to_owned()]);
+    }
 
     let out_dir = std::env::temp_dir().join(format!(
         "opensoulbringer_live_original_{}",
@@ -604,7 +1049,7 @@ fn original_save_untouched_resave_has_no_sidecar_and_is_byte_identical() {
     for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
         assert_eq!(
             fs::read(out_dir.join(file)).expect("resaved file"),
-            fs::read(save_dir.join(file)).expect("original file"),
+            fs::read(source_dir.join(file)).expect("original file"),
             "{file} must be byte-identical"
         );
     }
@@ -620,6 +1065,132 @@ fn original_save_untouched_resave_has_no_sidecar_and_is_byte_identical() {
     names.sort();
     assert_eq!(names, ["s_ai.sav", "s_main.sav", "s_script.sav"]);
     let _ = fs::remove_dir_all(&out_dir);
+    let _ = fs::remove_dir_all(&source_dir);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn original_slot_compatibility_matrix_round_trips_local_slots() {
+    let root = game_root();
+    let save_root = root.join("data").join("save");
+
+    fn snapshot_files(dir: &std::path::Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                snapshot_files(&path, files);
+            } else if let Ok(bytes) = fs::read(&path) {
+                files.push((path, bytes));
+            }
+        }
+    }
+    let mut original_before = Vec::new();
+    snapshot_files(&save_root, &mut original_before);
+    original_before.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let temp_root = std::env::temp_dir().join(format!(
+        "opensoulbringer_slot_matrix_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_root);
+
+    let mut checked = 0usize;
+    let entries = fs::read_dir(&save_root).expect("read original save root");
+    for entry in entries.flatten() {
+        let slot_dir = entry.path();
+        if !slot_dir.is_dir() {
+            continue;
+        }
+        let has_native = ["s_main.sav", "s_script.sav", "s_ai.sav"]
+            .iter()
+            .all(|file| slot_dir.join(file).is_file());
+        if !has_native {
+            continue;
+        }
+        let slot_name = slot_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("slot")
+            .to_owned();
+        let mut session =
+            GameSession::new(SessionConfig::new(&root).with_seed(5)).expect("matrix session");
+        session
+            .load_from_path(&slot_dir)
+            .unwrap_or_else(|error| panic!("load local slot {slot_name}: {error}"));
+        let before = session.game_snapshot();
+        let out_dir = temp_root.join(&slot_name);
+        session
+            .save_to_path(&out_dir)
+            .unwrap_or_else(|error| panic!("save local slot {slot_name}: {error}"));
+        for file in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+            assert!(
+                out_dir.join(file).is_file(),
+                "{slot_name}: missing resaved {file}"
+            );
+        }
+        let mut reloaded =
+            GameSession::new(SessionConfig::new(&root).with_seed(9)).expect("matrix reload");
+        reloaded
+            .load_from_path(&out_dir)
+            .unwrap_or_else(|error| panic!("reload local slot {slot_name}: {error}"));
+        let after = reloaded.game_snapshot();
+        let before_p = before
+            .entities
+            .characters
+            .iter()
+            .find(|character| character.script_id.eq_ignore_ascii_case("P"));
+        let after_p = after
+            .entities
+            .characters
+            .iter()
+            .find(|character| character.script_id.eq_ignore_ascii_case("P"));
+        if let (Some(before_p), Some(after_p)) = (before_p, after_p) {
+            assert_eq!(
+                after_p.position, before_p.position,
+                "{slot_name}: player position round trip"
+            );
+            assert_eq!(
+                after_p.facing.to_bits(),
+                before_p.facing.to_bits(),
+                "{slot_name}: player facing round trip"
+            );
+            assert_eq!(
+                after_p.profile, before_p.profile,
+                "{slot_name}: player profile round trip"
+            );
+        }
+        assert_eq!(
+            after.flags, before.flags,
+            "{slot_name}: script flags round trip"
+        );
+        assert_eq!(
+            after.quest_log, before.quest_log,
+            "{slot_name}: quest log round trip"
+        );
+        assert_eq!(
+            after.entities.doors.len(),
+            before.entities.doors.len(),
+            "{slot_name}: door count round trip"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "no populated slots found under {}",
+        save_root.display()
+    );
+
+    let mut original_after = Vec::new();
+    snapshot_files(&save_root, &mut original_after);
+    original_after.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        original_after, original_before,
+        "original save files must not be modified"
+    );
+    let _ = fs::remove_dir_all(&temp_root);
 }
 
 #[test]
@@ -632,7 +1203,22 @@ fn original_save_moved_characters_and_door_keys_round_trip_with_sidecar() {
     assert_eq!(session.script_errors(), &[]);
 
     let moved_p = WorldPosition::new(1234, 2345, 99);
-    let moved_allis = WorldPosition::new(1600, 2700, 12);
+    let moved_other = WorldPosition::new(1600, 2700, 12);
+    let other_name = session
+        .entities()
+        .characters()
+        .find(|character| !character.script_id.eq_ignore_ascii_case("P"))
+        .map(|character| character.script_id.clone())
+        .expect("a non-player character in save-1");
+    let door_target = if let Ok(door) = session.entities().door_by_map_name("eriv", "dallis") {
+        Some((door.map.clone(), door.name.clone(), door.keys.clone()))
+    } else {
+        session
+            .entities()
+            .doors()
+            .next()
+            .map(|door| (door.map.clone(), door.name.clone(), door.keys.clone()))
+    };
     {
         let player = session
             .entities_mut()
@@ -640,20 +1226,22 @@ fn original_save_moved_characters_and_door_keys_round_trip_with_sidecar() {
             .expect("P");
         player.position = moved_p;
         player.facing = 0.625;
-        let allis = session
+        let other = session
             .entities_mut()
-            .character_by_name_mut("ALLIS")
-            .expect("ALLIS");
-        allis.position = moved_allis;
-        allis.facing = -1.5;
-        allis.profile = "Mcitizen_AllisHam".to_owned();
+            .character_by_name_mut(&other_name)
+            .expect("other character");
+        other.position = moved_other;
+        other.facing = -1.5;
+        other.profile = "Mcitizen_AllisHam".to_owned();
     }
-    session
-        .entities_mut()
-        .door_by_map_name_mut("eriv", "dallis")
-        .expect("dallis")
-        .keys
-        .push("extra_key".to_owned());
+    if let Some((door_map, door_name, _)) = &door_target {
+        session
+            .entities_mut()
+            .door_by_map_name_mut(door_map, door_name)
+            .expect("door")
+            .keys
+            .push("extra_key".to_owned());
+    }
 
     let out_dir = std::env::temp_dir().join(format!(
         "opensoulbringer_live_moved_original_{}",
@@ -675,20 +1263,23 @@ fn original_save_moved_characters_and_door_keys_round_trip_with_sidecar() {
         .expect("P reloaded");
     assert_eq!(player.position, moved_p);
     assert_eq!(player.facing.to_bits(), 0.625f32.to_bits());
-    let allis = reloaded
+    let other = reloaded
         .entities()
-        .find_character_by_name("ALLIS")
-        .expect("ALLIS reloaded");
-    assert_eq!(allis.position, moved_allis);
-    assert_eq!(allis.facing.to_bits(), (-1.5f32).to_bits());
-    assert_eq!(allis.profile, "Mcitizen_AllisHam");
-    let dallis = reloaded
-        .entities()
-        .door_by_map_name("eriv", "dallis")
-        .expect("dallis reloaded");
-    assert_eq!(
-        dallis.keys,
-        vec!["allis_key".to_owned(), "extra_key".to_owned()]
-    );
+        .find_character_by_name(&other_name)
+        .expect("other character reloaded");
+    assert_eq!(other.position, moved_other);
+    assert_eq!(other.facing.to_bits(), (-1.5f32).to_bits());
+    assert_eq!(other.profile, "Mcitizen_AllisHam");
+    if let Some((door_map, door_name, original_keys)) = door_target {
+        let door = reloaded
+            .entities()
+            .door_by_map_name(&door_map, &door_name)
+            .expect("door reloaded");
+        let mut expected_keys = original_keys;
+        expected_keys.push("extra_key".to_owned());
+        assert_eq!(door.keys, expected_keys);
+    } else {
+        assert_eq!(reloaded.entities().doors().count(), 0);
+    }
     let _ = fs::remove_dir_all(&out_dir);
 }

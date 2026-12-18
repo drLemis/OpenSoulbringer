@@ -317,7 +317,7 @@ and stale fixed-buffer bytes are preserved:
 | `s_script.sav` flags | VM variables; baseline flag order/name spelling preserved for existing flags, removed flags dropped, new flags appended sorted by lowercase name |
 | `s_script.sav` script files | Baseline list preserved; fresh saves use scanned/loaded file names |
 | `s_script.sav` opaque sections | Baseline payloads preserved byte-for-byte |
-| `s_ai.sav` | Baseline raw image preserved; fresh saves use `AiSave::minimal()` |
+| `s_ai.sav` | Baseline raw image preserved; fresh saves use `AiSave::minimal()`; live AI state is in `s_live.json` schema 2 |
 
 `load_from_path(dir)` / `load_slot(slot)` parse the three files, load the
 active world from `HEADER.area`, reset live entities (keeping definitions),
@@ -355,7 +355,9 @@ Fields that are not round-tripped after live mutation:
   record encoding; synthetic saves should avoid relying on snapshotting
   deleted-slot definitions.
 - `s_ai.sav` body is opaque and only preserved from a loaded baseline; a fresh
-  save writes the minimal synthetic image.
+  save writes the minimal synthetic image. Live AI actors, controllers, combat
+  slots, script waits, and presentation state restore from `s_live.json`
+  schema 2 (see `docs/notes/save-live-state.md`).
 
 ## 6. AI / combat extension hooks
 

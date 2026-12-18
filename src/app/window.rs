@@ -83,6 +83,20 @@ const WINDOWED_START_MAP: &str = "eriv";
 /// approximation until the original target-key context rule is captured.
 const TARGET_CONTEXT_RANGE: f32 = 1200.0;
 
+/// How the windowed session entered play. Only a fresh New Game uses the
+/// preview start point; saved games keep their saved or original position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GameEntryOrigin {
+    NewGame,
+    Load,
+}
+
+impl GameEntryOrigin {
+    fn places_windowed_preview_start(self) -> bool {
+        matches!(self, Self::NewGame)
+    }
+}
+
 /// Run `opensoulbringer [play] ...` with a winit window.
 pub fn run(args: &PlayArgs) -> AppResult<()> {
     let cli = CliOverrides {
@@ -695,7 +709,7 @@ impl GameWindowApp {
             Ok(_) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::NewGame);
             }
             Err(error) => {
                 self.in_game = false;
@@ -710,7 +724,7 @@ impl GameWindowApp {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::Load);
                 println!("window: loaded save {description}");
             }
             Err(error) => {
@@ -720,7 +734,7 @@ impl GameWindowApp {
         }
     }
 
-    fn enter_game(&mut self) {
+    fn enter_game(&mut self, origin: GameEntryOrigin) {
         self.in_game = true;
         self.screens.clear();
         self.hovered_dialogue_row = None;
@@ -748,7 +762,9 @@ impl GameWindowApp {
         } else {
             self.status = None;
         }
-        self.place_windowed_preview_start();
+        if origin.places_windowed_preview_start() {
+            self.place_windowed_preview_start();
+        }
         self.session.refresh_world_target();
     }
 
@@ -781,14 +797,13 @@ impl GameWindowApp {
         self.status = Some(self.gamma.label());
     }
 
-    /// Windowed play only: start `eriv` on the pier at `pP_TALK` instead of the
-    /// save/original new-game boat position `pP_START`.
+    /// Windowed New Game only: start `eriv` on the pier at `pP_TALK` instead of
+    /// the original new-game boat position `pP_START`.
     ///
-    /// The original ferry sequence (`eriv.s` "Get off boat" -> `MoveC P
-    /// pP_TALK`) is not executed by the preview, and generated-save reload
-    /// still lacks live character positions (P7-BUG-001/003/004). Replay and
-    /// headless paths never call this. The terrain follow view was prepared
-    /// before this placement, so re-center it when the player moved.
+    /// Loaded saves (slot/directory load or quickload) never call this, so
+    /// saved and original positions are preserved. Replay and headless paths
+    /// never call this. The terrain follow view was prepared before this
+    /// placement, so re-center it when the player moved.
     fn place_windowed_preview_start(&mut self) {
         let on_start_map = self
             .session
@@ -956,7 +971,7 @@ impl GameWindowApp {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::Load);
                 println!("window: loaded save {description}");
             }
             Err(error) => {
@@ -2689,4 +2704,16 @@ pub(crate) fn render_menu_frame(
     renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GameEntryOrigin, WINDOWED_START_MAP};
+
+    #[test]
+    fn only_fresh_new_game_uses_windowed_preview_start() {
+        assert!(GameEntryOrigin::NewGame.places_windowed_preview_start());
+        assert!(!GameEntryOrigin::Load.places_windowed_preview_start());
+        assert_eq!(WINDOWED_START_MAP, "eriv");
+    }
 }

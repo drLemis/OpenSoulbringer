@@ -1429,6 +1429,7 @@ fn original_generated_save_reload_gap_diagnostic() {
         ));
     }
     eprintln!("KNOWN GENERATED-SAVE RELOAD GAPS: {gaps:#?}");
+    assert!(gaps.is_empty(), "generated-save reload gaps: {gaps:#?}");
     assert_eq!(
         reload_equivalence_state(&session),
         reload_equivalence_state(&reloaded),

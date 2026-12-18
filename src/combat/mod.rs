@@ -36,9 +36,10 @@ pub use state::{
     ATTACK_WRAPPER_COOLDOWN_MAX_MS, ATTACK_WRAPPER_COOLDOWN_MIN_MS, ATTACK_WRAPPER_COOLDOWN_MS,
     ATTACK_WRAPPER_ENGAGE_DISTANCE, ATTACK_WRAPPER_WINDOW_MS, AttackActorSnapshot, AttackCommand,
     AttackIssueOutcome, AttackPhase, AttackRequest, AttackTiming, CombatCommandResult, CombatEvent,
-    CombatSnapshot, CombatState, CombatTickReport, CombatWorld, DEFAULT_ATTACK_COOLDOWN_MS,
-    DEFAULT_ATTACK_WINDOW_MS, DamageOutcome, DamageSkipReason, RewardHook,
-    select_death_animation_code, select_death_animation_code_with_flag, wrapper_attack_timing,
+    CombatSlotState, CombatSnapshot, CombatState, CombatTickReport, CombatWorld,
+    DEFAULT_ATTACK_COOLDOWN_MS, DEFAULT_ATTACK_WINDOW_MS, DamageOutcome, DamageSkipReason,
+    RewardHook, select_death_animation_code, select_death_animation_code_with_flag,
+    wrapper_attack_timing,
 };
 pub use types::{
     CombatantId, DamageMode, DamageWeights, DefenseGroup, DefenseProfile, Element,
