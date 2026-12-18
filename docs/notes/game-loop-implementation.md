@@ -954,7 +954,8 @@ opensoulbringer replay `
 
 `parity/inputs/eriv-arrival.txt` does not change. At the current tree state
 (P6.4 dialogue changes), the existing script leaves line `Hx0001` active at
-tick 100, so the text dialogue overlay dims the frame. The samples below use
+tick 100, so the text dialogue overlay is shown over the frame. The samples
+below use
 `captures/game_loop/eriv-arrival-quiet.txt`, which is the parity input plus
 `skip_dialogue` at ticks `22..=100` to reach the post-dialogue reference state.
 When the parity script/state closes dialogue at tick 100, the command above

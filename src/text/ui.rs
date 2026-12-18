@@ -332,7 +332,9 @@ fn gauge_fill(base: Rect, v0: f32, v1: f32, value: f32) -> Option<HudFill> {
 /// 640 x 480 conversation/dialogue layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DialogueLayout {
-    /// Full-screen dim overlay rect.
+    /// Legacy full-screen overlay rect. Retained for layout compatibility; the
+    /// original conversation screen draws no dimming overlay, so this rect is
+    /// not drawn.
     pub overlay: Rect,
     /// Top letterbox band.
     pub letterbox_top: Rect,
@@ -342,23 +344,33 @@ pub struct DialogueLayout {
     pub portrait: Rect,
     /// Mirrored left-hand speaker portrait rect.
     pub portrait_left: Rect,
-    /// Example one-line dialogue box `(353.0, 65.8)` to `(467.2, 116.4)`.
-    /// Real boxes are sized to their wrapped text with right edge `467.2`.
+    /// Minimum/example one-line dialogue box `(353.0, 65.8)` to
+    /// `(467.2, 116.4)`. Real boxes keep the right edge at `467.2`, wrap to
+    /// at most [`DialogueLayout::TEXT_WRAP_WIDTH`], and grow left/vertically to
+    /// fit all wrapped lines.
     pub text_box: Rect,
     /// Left x of choice rows (`1.0` per note).
     pub choice_x: f32,
     /// Top y of the first choice row. Placeholder approximation below the
     /// dialogue box; exact geometry is Open in the note.
     pub choice_top: f32,
-    /// Height of one choice row. Placeholder approximation.
+    /// Minimum height of one choice row. Placeholder approximation.
     pub choice_row_height: f32,
-    /// Vertical step between choice rows. Placeholder approximation.
+    /// Vertical step between minimum-height choice rows.
     pub choice_row_step: f32,
     /// Width of the choice row area. Placeholder approximation.
     pub choice_row_width: f32,
 }
 
 impl DialogueLayout {
+    /// Maximum wrapped dialogue text width before the box extends further
+    /// left. Fits the three-line reference ferryman line
+    /// (`Right. I've marked your map / with where the inn and the / road to
+    /// your uncle's cabin.`) at the original layout.
+    pub const TEXT_WRAP_WIDTH: f32 = 200.0;
+    /// Inset between the dialogue box edge and its text on each side.
+    pub const TEXT_PADDING: f32 = 3.0;
+
     /// Standard dialogue layout from `text-ui.md` section 3.4.
     pub const fn standard() -> Self {
         Self {
@@ -376,7 +388,26 @@ impl DialogueLayout {
         }
     }
 
+    /// Compute the dialogue box for wrapped text of `content_width` by
+    /// `content_height` (the measured `TextMetrics` of the wrapped text).
+    ///
+    /// The right edge stays at the example box right edge (`467.2`). Width and
+    /// height never shrink below the example one-line box. Taller boxes grow
+    /// around the example box's vertical center but clamp their top edge just
+    /// above the top letterbox band so long lines stay readable.
+    pub fn text_box_for_content(&self, content_width: f32, content_height: f32) -> Rect {
+        let width = (content_width + Self::TEXT_PADDING * 2.0).max(self.text_box.width);
+        let height = (content_height + Self::TEXT_PADDING * 2.0).max(self.text_box.height);
+        let center_y = self.text_box.y + self.text_box.height * 0.5;
+        let min_top = self.letterbox_top.bottom() - 2.0;
+        let y = (center_y - height * 0.5).max(min_top);
+        Rect::new(self.text_box.right() - width, y, width, height)
+    }
+
     /// Return the row area for choice `index` (0-based, up to 16 choices).
+    ///
+    /// This uses the fixed minimum-height rows. The renderer uses measured
+    /// per-row boxes so wrapped choices grow instead of clipping.
     pub fn choice_row(&self, index: usize) -> Rect {
         Rect::new(
             self.choice_x,

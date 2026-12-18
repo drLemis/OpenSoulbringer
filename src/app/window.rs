@@ -45,11 +45,12 @@ use super::camera::{
 use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
-    configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
-    dialogue_view_from_session, draw_fade_overlay, draw_hud_message_overlay,
-    draw_session_dialogue_overlay_with_options, draw_session_overlays_with_options,
-    draw_teleport_names_overlay, frame_limit_interval, load_ui_assets_for_language,
-    present_options_from_display, present_rgba_frame, render_session_frame, resolve_intro_path,
+    configure_session_audio, cursor_to_canvas, decide_intro, dialogue_choice_rects_from_session,
+    dialogue_render_options_from_qol, dialogue_view_from_session, draw_fade_overlay,
+    draw_hud_message_overlay, draw_session_dialogue_overlay_with_options,
+    draw_session_overlays_with_options, draw_teleport_names_overlay, frame_limit_interval,
+    hud_visible_from_session, load_ui_assets_for_language, present_options_from_display,
+    present_rgba_frame, render_session_frame, resolve_intro_path,
 };
 use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
@@ -1790,8 +1791,14 @@ impl GameWindowApp {
         }
         if self.session.dialogue().menu_active() {
             let count = self.session.dialogue().choice_count();
-            let hit =
-                (0..count).find(|&index| UI_LAYOUT.dialogue.choice_row(index).contains(cx, cy));
+            let choice_rects = dialogue_choice_rects_from_session(
+                &self.session,
+                self.ui.as_ref(),
+                self.number_choices,
+            );
+            let hit = (0..count)
+                .zip(choice_rects.iter())
+                .find_map(|(index, rect)| rect.contains(cx, cy).then_some(index));
             if let Some(row) = hit {
                 if let Err(error) = self.session.choose_row(row) {
                     self.set_feedback(format!("choice row {} failed: {error}", row + 1));
@@ -1827,8 +1834,14 @@ impl GameWindowApp {
         }
         if self.session.dialogue().menu_active() {
             let count = self.session.dialogue().choice_count();
-            self.hovered_dialogue_row =
-                (0..count).find(|&index| UI_LAYOUT.dialogue.choice_row(index).contains(cx, cy));
+            let choice_rects = dialogue_choice_rects_from_session(
+                &self.session,
+                self.ui.as_ref(),
+                self.number_choices,
+            );
+            self.hovered_dialogue_row = (0..count)
+                .zip(choice_rects.iter())
+                .find_map(|(index, rect)| rect.contains(cx, cy).then_some(index));
             self.hovered_target = None;
         } else {
             self.hovered_dialogue_row = None;
@@ -2501,9 +2514,6 @@ fn draw_fallback_dialogue(
     if dialogue_view_from_session(session, hovered_row, number_choices).is_none() {
         return Ok(());
     }
-    renderer
-        .draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 140))
-        .map_err(|error| error.to_string())?;
     let count = session.dialogue().choice_count();
     for index in 0..count {
         let row = UI_LAYOUT.dialogue.choice_row(index);
@@ -2741,7 +2751,9 @@ fn draw_game_frame(
                 .map_err(|error| error.to_string())?;
         }
     }
-    draw_status_line(renderer, ui, options.status)?;
+    if hud_visible_from_session(session) {
+        draw_status_line(renderer, ui, options.status)?;
+    }
     draw_screen_stack(
         renderer,
         ui,
@@ -2902,7 +2914,9 @@ pub(crate) fn render_replay_frame(
         }
     }
     draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
-    draw_status_line(renderer, ui, status).map_err(AppError::runtime)?;
+    if hud_visible_from_session(session) {
+        draw_status_line(renderer, ui, status).map_err(AppError::runtime)?;
+    }
     draw_screen_stack(
         renderer,
         ui,

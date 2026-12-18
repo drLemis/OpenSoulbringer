@@ -429,9 +429,9 @@ screenshots/captures):
 
 ### 3.4 Conversation / dialogue UI (from `dialogue.md` + Reference frame capture)
 
-- HUD hidden. Full-screen overlay/letterbox material `0x4D` (solid black fill
-  from `tpage77`): full-screen dim/overlay quad 0-640 x 0-480 and letterbox
-  bands y 0-60 and y 420-480 (drawn in their own flush).
+- HUD hidden. The reference capture shows no dimming scrim over the world:
+  letterbox bands y 0-60 and y 420-480 use material `0x4D` (solid black fill
+  from `tpage77`). The legacy full-screen overlay rect is not drawn.
 - Portrait: one sprite via `0x4A9195` in bucket 2, material `0x6D`/`0x6E`/
   `0x6F` (cached `data\ports\*.bin` page), canvas rect x 470.5-614.5,
   y 19.1-163.1 (144x144) including the gold frame. Player portrait mirrors
@@ -585,8 +585,9 @@ screenshots/captures):
      and tooltips/messages in `hbut`; placeholder icons optional (3D icons can
      be omitted in the first pass; the baked `tpage73` icons are background
      tile art, the dynamic item/weapon icons are 3D models).
-5. **Dialogue UI (rough)**: black overlay + letterbox bands (material `0x4D`
-   black pixel), portrait panel at (470.5,19.1)-(614.5,163.1) using
+5. **Dialogue UI (rough)**: letterbox bands (material `0x4D` black pixel, no
+   visible dimming scrim in the reference capture), portrait panel at
+   (470.5,19.1)-(614.5,163.1) using
    `data\ports\*.bin` or placeholder, black dialogue box near (353,66)-(467,116)
    sized to text, `magc` right-aligned wrapped text, choice rows top-left.
 6. **Data/text**: reuse `src/data/lang.rs` to load `e_panel.uni` keys and

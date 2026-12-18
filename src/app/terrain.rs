@@ -439,7 +439,7 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
         weapon_sword: presentation.sword.presented_drawn(),
         weapon,
         messages: hud_messages_from_session(session),
-        cursor: if presentation.ui_toggles.mouse_visible {
+        cursor: if presentation.ui_toggles.mouse_visible && hud_visible_from_session(session) {
             cursor
         } else {
             None

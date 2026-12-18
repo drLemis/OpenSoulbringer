@@ -20,7 +20,7 @@ use super::fnt::{FontRole, FontSet};
 use super::layout::{TextAlign, TextStyle, draw_layout, layout_text, measure_text};
 use super::localize::Localizer;
 use super::page::{FontAtlas, GlyphPages, QUAD_PIXEL_BIAS, find_file_case_insensitive};
-use super::ui::{HudFill, HudTile, MainMenuState, UI_LAYOUT};
+use super::ui::{DialogueLayout, HudFill, HudTile, MainMenuState, UI_LAYOUT};
 
 /// Width of the pre-composed main-menu background texture.
 pub const MAIN_MENU_BACKGROUND_WIDTH: u32 = 640;
@@ -995,11 +995,81 @@ pub fn draw_dialogue_screen(
     draw_dialogue_screen_with_options(renderer, assets, view, &DialogueRenderOptions::default())
 }
 
+/// Measured rectangles for one dialogue screen frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogueScreenRects {
+    /// Dialogue box rectangle sized to the wrapped text.
+    pub text_box: Rect,
+    /// Text layout rectangle inset from [`Self::text_box`].
+    pub text_rect: Rect,
+    /// One box rectangle per choice row, stacked below the dialogue box.
+    pub choice_rects: Vec<Rect>,
+}
+
+/// Compute the dialogue box, text rect, and per-choice row rectangles for
+/// `view` using the loaded font metrics. Wrapped lines never shrink the box
+/// below the reference one-line box, and long lines/choices grow the box
+/// instead of clipping content.
+pub fn dialogue_screen_rects(assets: &TextUiAssets, view: &DialogueView) -> DialogueScreenRects {
+    let layout = UI_LAYOUT.dialogue;
+    let screen_width = 640u32;
+    let text = assets.localizer.resolve(&view.text);
+    let choices: Vec<String> = view
+        .choices
+        .iter()
+        .map(|key| assets.localizer.resolve(key).into_owned())
+        .collect();
+    let font = assets.fonts.role(FontRole::MainMenu, screen_width);
+    let text_style = TextStyle::right().with_color(UI_TEXT_NORMAL);
+    let (text_box, text_rect) = match font {
+        Some(font) => {
+            let metrics = measure_text(
+                font,
+                &text,
+                &text_style,
+                Some(DialogueLayout::TEXT_WRAP_WIDTH),
+            );
+            let box_rect = layout.text_box_for_content(metrics.width, metrics.height);
+            let text_rect = inset(box_rect, DialogueLayout::TEXT_PADDING);
+            (box_rect, text_rect)
+        }
+        None => (layout.text_box, inset(layout.text_box, 3.0)),
+    };
+    let choice_rects = match font {
+        Some(font) => {
+            let style = TextStyle::left().with_color(UI_TEXT_NORMAL);
+            let wrap_width = (layout.choice_row_width - 8.0).max(1.0);
+            let mut y = layout.choice_top.max(text_box.bottom() + 1.0);
+            choices
+                .iter()
+                .map(|choice| {
+                    let metrics = measure_text(font, choice, &style, Some(wrap_width));
+                    let box_width = (metrics.width + 8.0)
+                        .min(layout.choice_row_width)
+                        .max(24.0);
+                    let box_height = (metrics.height + 1.0).max(layout.choice_row_height);
+                    let rect = Rect::new(layout.choice_x, y, box_width, box_height);
+                    y += box_height + (layout.choice_row_step - layout.choice_row_height);
+                    rect
+                })
+                .collect()
+        }
+        None => (0..choices.len())
+            .map(|index| layout.choice_row(index))
+            .collect(),
+    };
+    DialogueScreenRects {
+        text_box,
+        text_rect,
+        choice_rects,
+    }
+}
+
 /// Draw the conversation overlay with presentation-only QoL options.
 ///
-/// With [`DialogueRenderOptions::default`] this follows the exact original
-/// draw sequence (overlay, bands, portrait, box, text, choices) and produces
-/// byte-identical quads.
+/// With [`DialogueRenderOptions::default`] this follows the original draw
+/// sequence (letterbox bands, portrait, sized box, text, choices) and draws no
+/// full-screen dimming overlay.
 pub fn draw_dialogue_screen_with_options(
     renderer: &mut Renderer,
     assets: &TextUiAssets,
@@ -1008,10 +1078,8 @@ pub fn draw_dialogue_screen_with_options(
 ) -> Result<(), TextError> {
     let layout = UI_LAYOUT.dialogue;
     let screen_width = 640u32;
+    let rects = dialogue_screen_rects(assets, view);
 
-    renderer
-        .draw_ui_rect(layout.overlay, Color::rgba(0, 0, 0, 140))
-        .map_err(renderer_error)?;
     renderer
         .draw_ui_rect(layout.letterbox_top, Color::BLACK)
         .map_err(renderer_error)?;
@@ -1040,17 +1108,17 @@ pub fn draw_dialogue_screen_with_options(
     }
 
     let text = assets.localizer.resolve(&view.text);
-    let plan = dialogue_text_contrast_plan(options.contrast, layout.text_box);
+    let plan = dialogue_text_contrast_plan(options.contrast, rects.text_box);
     if let (Some(backing), Some(color)) = (plan.backing, plan.backing_color) {
         draw_box(renderer, backing, color, None)?;
     }
     draw_box(
         renderer,
-        layout.text_box,
+        rects.text_box,
         UI_BOX_FILL,
         Some(UI_PLACEHOLDER_BORDER),
     )?;
-    let text_rect = inset(layout.text_box, 3.0);
+    let text_rect = rects.text_rect;
     let text_style = TextStyle::right().with_color(UI_TEXT_NORMAL);
     if !plan.outline_offsets.is_empty() {
         let shadow_style = text_style.with_color(Color::BLACK);
@@ -1082,19 +1150,15 @@ pub fn draw_dialogue_screen_with_options(
         &text_style,
     )?;
 
-    let font = assets.fonts.role(FontRole::MainMenu, screen_width);
     for (index, key) in view.choices.iter().enumerate() {
-        let row = layout.choice_row(index);
+        let row = rects
+            .choice_rects
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| layout.choice_row(index));
         let choice = assets.localizer.resolve(key);
         let style = TextStyle::left().with_color(UI_TEXT_NORMAL);
-        let box_width = match font {
-            Some(font) => {
-                let metrics = measure_text(font, &choice, &style, Some((row.width - 8.0).max(1.0)));
-                (metrics.width + 8.0).min(row.width).max(24.0)
-            }
-            None => 160.0f32.min(row.width),
-        };
-        let box_rect = Rect::new(row.x, row.y, box_width, row.height);
+        let box_rect = row;
         let hovered = view.hovered_choice == Some(index);
         draw_box(
             renderer,
@@ -1111,7 +1175,7 @@ pub fn draw_dialogue_screen_with_options(
             }),
         )?;
         // Keep the full row height for text: `magc` has a 19 px line box and
-        // the 20 px row leaves no room for vertical padding.
+        // the 20 px minimum row leaves no room for vertical padding.
         let text_rect = Rect::new(
             box_rect.x + 3.0,
             box_rect.y,
