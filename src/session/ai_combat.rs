@@ -825,6 +825,7 @@ impl GameSession {
             None => AiEngine::new(config),
         };
         self.ai = ai;
+        self.animations.clear();
         self.combat = CombatState::new();
         self.combat_rng = MsVcRand::new(seed as u32);
         self.ai_actor_for_character.clear();
@@ -1016,6 +1017,7 @@ impl GameSession {
                 actor.target = target;
             }
         }
+        self.sync_animations_from_world();
     }
 
     /// Copy AI actor movement and state into the linked entity characters.
@@ -1254,6 +1256,7 @@ impl GameSession {
             return;
         }
         for event in events {
+            self.record_combat_event_animation(&event);
             if let CombatEvent::Reward { hook } = &event {
                 self.pending_rewards.push(hook.clone());
             }

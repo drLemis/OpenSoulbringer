@@ -5,6 +5,7 @@
 //! settings, session, renderer, text/UI, audio, and save modules.
 
 pub mod ai;
+pub mod animation;
 pub mod app;
 pub mod audio;
 pub mod combat;

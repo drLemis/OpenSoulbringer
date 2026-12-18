@@ -9,6 +9,7 @@
 //! supported command/predicate table, loop rules, and save mapping.
 
 mod ai_combat;
+mod animation;
 mod audio_state;
 mod config;
 mod error;
@@ -27,6 +28,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest};
+use crate::animation::{AnimationRuntime, SESSION_TICK_MS};
 use crate::audio::{AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, WavTable, WsfxTable};
 use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
@@ -151,6 +153,9 @@ pub struct GameSession {
     rng: DeterministicRng,
     last_random: u64,
     ai: AiEngine,
+    /// Deterministic per-actor animation state (outside `GameSnapshot` so
+    /// existing replay checkpoint hashes stay stable).
+    animations: AnimationRuntime,
     combat: CombatState,
     combat_rng: MsVcRand,
     /// Global level-up point counter analogous to `DAT_006b84b4`.
@@ -268,6 +273,7 @@ impl GameSession {
             rng,
             last_random: 0,
             ai,
+            animations: AnimationRuntime::new(),
             combat: CombatState::new(),
             combat_rng,
             skill_points: 0,
@@ -1001,6 +1007,7 @@ impl GameSession {
         self.audio.advance(TimerAtoms::TICK_MILLIS);
         self.sync_script_index_for_active_map();
         self.presentation.tick_clocks();
+        self.advance_animations(SESSION_TICK_MS);
         // 1. Input / dialogue waits / choice state.
         self.dialogue.tick();
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
@@ -1043,6 +1050,7 @@ impl GameSession {
             self.poll_vigs();
         }
         self.consume_message_queue();
+        self.sync_animations_from_world();
         // 7. Collect events into the bounded event log.
         self.process_pending_events();
         self.audio.drain();
@@ -2129,6 +2137,7 @@ impl GameSession {
         }
         self.apply_pending_flag_sets();
         self.rebuild_script_index_if_dirty();
+        self.sync_animations_from_world();
         self.audio.drain();
         Ok(())
     }
@@ -2185,6 +2194,7 @@ impl GameSession {
         }
         self.apply_pending_flag_sets();
         self.rebuild_script_index_if_dirty();
+        self.sync_animations_from_world();
         self.audio.drain();
         Ok(())
     }
