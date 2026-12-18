@@ -106,6 +106,7 @@ fn defaults_match_original_behavior() {
 
     assert!(!config.qol.key_rebinding);
     assert_eq!(config.qol.mouse_sensitivity, 1.0);
+    assert!(!config.qol.invert_x);
     assert!(!config.qol.invert_y);
     assert!(!config.qol.pointer_capture);
     assert!(!config.qol.dialogue_log);
@@ -192,6 +193,7 @@ current = "french"
 [qol]
 key_rebinding = true
 mouse_sensitivity = 2.5
+invert_x = true
 invert_y = true
 pointer_capture = true
 dialogue_log = true
@@ -210,6 +212,8 @@ piece = "preserved-profile-key"
 dialogue_log = true
 "#;
     let loaded = Config::parse_toml(text).expect("parse config with unknown keys");
+    assert!(loaded.config.qol.invert_x);
+    assert!(loaded.config.qol.invert_y);
     assert!(
         loaded
             .config
@@ -243,6 +247,7 @@ dialogue_log = true
     assert!(serialized.contains("future_section"));
     assert!(serialized.contains("future_render_flag"));
     assert!(serialized.contains("future_qol_hook"));
+    assert!(serialized.contains("invert_x = true"));
     assert!(serialized.contains("piece"));
 
     let round_trip = Config::parse_toml(&serialized).expect("round trip parse");
@@ -585,6 +590,7 @@ fn parity_registry_and_guard_derived_from_metadata() {
         ("display.frame_limit", "60", "display.frame_limit=60"),
         ("qol.key_rebinding", "true", "qol.key_rebinding=true"),
         ("qol.mouse_sensitivity", "2.0", "qol.mouse_sensitivity=2"),
+        ("qol.invert_x", "true", "qol.invert_x=true"),
         ("qol.invert_y", "true", "qol.invert_y=true"),
         ("qol.dialogue_log", "true", "qol.dialogue_log=true"),
         ("qol.number_choices", "true", "qol.number_choices=true"),
@@ -674,6 +680,10 @@ fn set_overrides_validate_and_typed_cli_conflicts() {
     assert_eq!(effective.audio.music, 0.5);
     apply_set(&mut effective, "qol.subtitle_contrast", "outline").unwrap();
     assert_eq!(effective.qol.subtitle_contrast, SubtitleContrast::Outline);
+    apply_set(&mut effective, "qol.invert_x", "true").unwrap();
+    assert!(effective.qol.invert_x);
+    apply_set(&mut effective, "qol.invert_x", "false").unwrap();
+    assert!(!effective.qol.invert_x);
     apply_set(&mut effective, "language.current", "german").unwrap();
     assert_eq!(effective.language.current, LanguageSetting::German);
 
@@ -682,6 +692,8 @@ fn set_overrides_validate_and_typed_cli_conflicts() {
     let err = apply_set(&mut effective, "audio.music", "2").expect_err("loud");
     assert!(matches!(err, ConfigError::InvalidSet { .. }));
     let err = apply_set(&mut effective, "qol.dialogue_log", "maybe").expect_err("bad bool");
+    assert!(matches!(err, ConfigError::InvalidSet { .. }));
+    let err = apply_set(&mut effective, "qol.invert_x", "maybe").expect_err("bad invert bool");
     assert!(matches!(err, ConfigError::InvalidSet { .. }));
     let err = apply_set(&mut effective, "nope.key", "1").expect_err("unknown key");
     assert!(matches!(err, ConfigError::InvalidSet { .. }));
@@ -704,6 +716,52 @@ fn set_overrides_validate_and_typed_cli_conflicts() {
     write(&request.cli.config.clone().unwrap(), "schema_version = 1\n");
     let err = Config::resolve(&request).expect_err("headless+windowed conflict");
     assert!(err.to_string().contains("headless"));
+}
+
+#[test]
+fn invert_x_parses_overrides_and_cli_set() {
+    let temp = TempDir::new("invert-x");
+    let config_path = temp.path().join("config.toml");
+    write(
+        &config_path,
+        r#"schema_version = 1
+profile = "default"
+
+[qol]
+invert_x = true
+invert_y = false
+
+[profiles.mirrored.qol]
+invert_x = false
+"#,
+    );
+    let request = resolve_with_config(&temp, &config_path, CliOverrides::default());
+    let resolved = Config::resolve(&request).expect("base invert_x");
+    assert!(resolved.effective.qol.invert_x);
+    assert!(!resolved.effective.qol.invert_y);
+
+    let request = resolve_with_config(
+        &temp,
+        &config_path,
+        CliOverrides {
+            profile: Some("mirrored".to_owned()),
+            ..Default::default()
+        },
+    );
+    let resolved = Config::resolve(&request).expect("profile invert_x override");
+    assert!(!resolved.effective.qol.invert_x);
+
+    let request = resolve_with_config(
+        &temp,
+        &config_path,
+        CliOverrides {
+            profile: Some("mirrored".to_owned()),
+            sets: vec![parse_set_argument("qol.invert_x=true").unwrap()],
+            ..Default::default()
+        },
+    );
+    let resolved = Config::resolve(&request).expect("cli --set invert_x");
+    assert!(resolved.effective.qol.invert_x);
 }
 
 #[test]
@@ -785,6 +843,7 @@ fn commit_effective_changes_targets_base_or_profile() {
     let mut edited = before.clone();
     edited.render.width = 1024;
     edited.qol.dialogue_log = true;
+    edited.qol.invert_x = true;
     edited.qol.invert_y = false; // unchanged
     config
         .commit_effective_changes("run", &before, &edited)
@@ -793,6 +852,7 @@ fn commit_effective_changes_targets_base_or_profile() {
     let run = config.profiles.get("run").unwrap();
     assert_eq!(run.render.as_ref().unwrap().width, Some(1024));
     assert_eq!(run.qol.as_ref().unwrap().dialogue_log, Some(true));
+    assert_eq!(run.qol.as_ref().unwrap().invert_x, Some(true));
     assert_eq!(run.qol.as_ref().unwrap().invert_y, None);
     assert_eq!(
         config.effective_for_profile("run").unwrap().render.width,
@@ -802,11 +862,13 @@ fn commit_effective_changes_targets_base_or_profile() {
     let before_default = config.effective_for_profile("default").unwrap();
     let mut edited_default = before_default.clone();
     edited_default.audio.music = 0.5;
+    edited_default.qol.invert_x = true;
     config
         .commit_effective_changes("default", &before_default, &edited_default)
         .expect("commit base");
     assert_eq!(config.audio.music, 0.5);
     assert_eq!(config.render.width, 800);
+    assert!(config.qol.invert_x);
 }
 
 #[test]

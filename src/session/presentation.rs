@@ -6,12 +6,14 @@
 //! are modeled as deterministic session state; see
 //! `docs/notes/script-closure-implementation.md` for the exact rules.
 
+use serde::{Deserialize, Serialize};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::Alignment;
 
 /// One typed `QUESTLOG` entry: three counted strings plus two `u32` fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestEntry {
     pub id: String,
     pub title: String,
@@ -41,7 +43,7 @@ impl QuestEntry {
 /// Ordered quest log store. Duplicate ids update the existing entry in place,
 /// matching the save section's list-of-entries shape while keeping order
 /// deterministic.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestLog {
     entries: Vec<QuestEntry>,
 }
@@ -92,8 +94,12 @@ impl QuestLog {
     }
 }
 
+/// Default duration in session ticks (`100 ms` each) for automatic map,
+/// teleport, load, and window transition fades.
+pub const TRANSITION_FADE_TICKS: u32 = 4;
+
 /// Screen fade state (`Fade` / `UUFade` / `PalFade`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct FadeState {
     /// Current opacity level (`0` transparent .. `100` opaque).
     pub level: i32,
@@ -126,6 +132,49 @@ impl FadeState {
         }
     }
 
+    /// Restart a fade from an explicit opacity level.
+    pub fn restart_from(&mut self, from: i32, target: i32, duration_ticks: u32) {
+        self.level = from.clamp(0, 100);
+        self.from = self.level;
+        self.target = target;
+        self.duration_ticks = duration_ticks;
+        self.elapsed_ticks = 0;
+        self.fade_count = self.fade_count.saturating_add(1);
+        if duration_ticks == 0 {
+            self.level = target;
+            self.active = false;
+        } else {
+            self.active = true;
+        }
+    }
+
+    /// Snap to a settled opacity level without starting a fade.
+    pub fn snap_to(&mut self, level: i32) {
+        let level = level.clamp(0, 100);
+        self.level = level;
+        self.from = level;
+        self.target = level;
+        self.duration_ticks = 0;
+        self.elapsed_ticks = 0;
+        self.active = false;
+    }
+
+    /// Overlay alpha (`0..=255`) for the current opacity level.
+    pub fn alpha(&self) -> u8 {
+        let level = self.level.clamp(0, 100) as u32;
+        ((level * 255 + 50) / 100) as u8
+    }
+
+    /// True when the fade overlay changes any pixel in the current state.
+    pub fn is_visible(&self) -> bool {
+        self.level > 0
+    }
+
+    /// True when the overlay is fully opaque.
+    pub fn is_opaque(&self) -> bool {
+        self.level >= 100
+    }
+
     pub fn tick(&mut self) {
         if !self.active {
             return;
@@ -144,7 +193,7 @@ impl FadeState {
 }
 
 /// Camera follow mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CameraMode {
     #[default]
     Normal,
@@ -164,7 +213,7 @@ impl CameraMode {
 
 /// Session camera presentation state (`CamCut`, `CamPan`, `CamCentre`,
 /// `SetCamMove*`, `FreeCam`, `NormalCam`, `CamNLock`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CameraState {
     pub mode: CameraMode,
     pub lock_angle: Option<i32>,
@@ -180,6 +229,8 @@ pub struct CameraState {
     pub moving: bool,
     /// Ticks remaining in the active camera move.
     pub move_remaining_ticks: u32,
+    /// Total ticks of the active camera move.
+    pub move_total_ticks: u32,
     pub cut_count: u64,
     pub pan_count: u64,
     pub centre_count: u64,
@@ -192,16 +243,24 @@ impl CameraState {
     pub fn cut(&mut self, args: &[String]) {
         self.current_preset = args.first().cloned();
         self.target_preset = None;
+        self.centre_target = None;
         self.moving = false;
         self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
+        self.lock_angle = args
+            .get(1)
+            .and_then(|token| token.trim().parse::<i32>().ok());
         self.cut_count = self.cut_count.saturating_add(1);
         self.last_cut_args = args.to_vec();
     }
 
     pub fn pan(&mut self, args: &[String]) {
         self.target_preset = args.first().cloned();
+        self.centre_target = None;
         self.moving = true;
-        self.move_remaining_ticks = 1;
+        let duration = self.move_constant.unwrap_or(1).clamp(1, 60) as u32;
+        self.move_total_ticks = duration;
+        self.move_remaining_ticks = duration;
         self.pan_count = self.pan_count.saturating_add(1);
         self.last_pan_args = args.to_vec();
     }
@@ -214,8 +273,21 @@ impl CameraState {
     pub fn set_move_normal(&mut self, value: Option<i32>) {
         self.mode = CameraMode::Normal;
         self.move_constant = value;
+        self.target_preset = None;
         self.moving = false;
         self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
+    }
+
+    pub fn normal_cam(&mut self) {
+        self.mode = CameraMode::Normal;
+        self.lock_angle = None;
+        self.current_preset = None;
+        self.target_preset = None;
+        self.centre_target = None;
+        self.moving = false;
+        self.move_remaining_ticks = 0;
+        self.move_total_ticks = 0;
     }
 
     pub fn tick(&mut self) {
@@ -235,7 +307,7 @@ impl CameraState {
 }
 
 /// Presentation/UI toggles controlled by scripts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiToggles {
     pub photo_mode: bool,
     pub teleport_names_visible: bool,
@@ -253,14 +325,14 @@ impl Default for UiToggles {
 }
 
 /// One timed notification queued by `Capture` / `TDCapture`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureNotification {
     pub delay_ms: u32,
     pub vig: String,
 }
 
 /// Last or active capture animation record.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CaptureRecord {
     pub character: String,
     pub animation: String,
@@ -272,7 +344,7 @@ pub struct CaptureRecord {
 }
 
 /// A VIG body queued to run at an absolute session clock time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledNotification {
     pub due_ms: u64,
     pub vig: String,
@@ -280,7 +352,7 @@ pub struct ScheduledNotification {
 }
 
 /// Sword draw/remember state.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SwordState {
     pub drawn: bool,
     pub remembered: Option<bool>,
@@ -298,10 +370,16 @@ impl SwordState {
         self.drawn = drawn;
         self.operations = self.operations.saturating_add(1);
     }
+
+    /// Visible weapon state. Before any script sword command the legacy HUD
+    /// draws the sword silhouette; afterwards the scripted state controls it.
+    pub fn presented_drawn(&self) -> bool {
+        self.operations == 0 || self.drawn
+    }
 }
 
 /// Active/queued weather cue state.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WeatherState {
     pub rain: Option<(i32, i32)>,
     pub hail: Option<(i32, i32)>,
@@ -315,7 +393,7 @@ pub struct WeatherState {
     pub active_cues: Vec<WeatherCue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeatherCue {
     pub kind: String,
     pub values: Vec<i32>,
@@ -371,7 +449,7 @@ impl WeatherState {
 }
 
 /// One `SetLiquid` surface entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiquidState {
     pub surface: String,
     pub level: i32,
@@ -380,14 +458,14 @@ pub struct LiquidState {
 }
 
 /// One `AddBigFire` record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FireRecord {
     pub x: i32,
     pub y: i32,
 }
 
 /// One `MoveCart` record (diamond mine cart logic).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CartState {
     pub id: i32,
     pub last_direction: String,
@@ -397,14 +475,14 @@ pub struct CartState {
 }
 
 /// One generic `FX_*` effect invocation record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectRecord {
     pub name: String,
     pub args: Vec<String>,
 }
 
 /// One `MoveC_1tel` teleport move record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeleportMoveRecord {
     pub character: String,
     pub teleport: String,
@@ -414,7 +492,7 @@ pub struct TeleportMoveRecord {
 }
 
 /// Teleport/mover enable state and move history.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TeleportState {
     pub enabled: BTreeMap<String, bool>,
     pub movers: BTreeMap<String, bool>,
@@ -422,7 +500,7 @@ pub struct TeleportState {
 }
 
 /// One `AddFilter` entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterRecord {
     pub character: String,
     pub kind: String,
@@ -434,7 +512,7 @@ pub struct FilterRecord {
 
 /// One `AddControl <char> FILTER timeout N SetScriptFlagControl <flag>`
 /// wrapper state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterControlRecord {
     pub character: String,
     pub flag: Option<String>,
@@ -446,7 +524,7 @@ pub struct FilterControlRecord {
 }
 
 /// One recorded `AddControl` entry.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ControlSpec {
     pub character: String,
     pub subcommand: String,
@@ -454,7 +532,7 @@ pub struct ControlSpec {
 }
 
 /// Deterministic sequence selection mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SequenceMode {
     #[default]
     None,
@@ -473,7 +551,7 @@ impl SequenceMode {
 }
 
 /// Resolved control sequence for one character.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SequenceState {
     pub character: String,
     pub mode: SequenceMode,
@@ -483,14 +561,14 @@ pub struct SequenceState {
 }
 
 /// UI panel request state (`ShopPanel`, etc.).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UiPanelState {
     pub kind: String,
     pub fields: Vec<String>,
 }
 
 /// Typed shop panel request (`ShopPanel <shop> <a> <b> <keeper> <mode>`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ShopPanelState {
     pub shop: String,
     /// First integer percent factor argument.
@@ -504,7 +582,7 @@ pub struct ShopPanelState {
 }
 
 /// Typed spell panel request (`SpellPanel <school>`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SpellPanelState {
     pub school: String,
     pub fields: Vec<String>,
@@ -513,7 +591,7 @@ pub struct SpellPanelState {
 }
 
 /// Typed message-pump request (`MessagePumpLongGreen <id>` and variants).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MessagePumpState {
     pub kind: String,
     pub message_id: String,
@@ -522,7 +600,7 @@ pub struct MessagePumpState {
 }
 
 /// One active HUD message created by `Message` / `MessageId`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HudMessage {
     pub text: String,
     /// Raw duration argument from the script command, when present.
@@ -531,7 +609,7 @@ pub struct HudMessage {
 }
 
 /// Completed HUD message kept for inspection (bounded).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HudMessageRecord {
     pub text: String,
     pub duration: Option<i64>,
@@ -539,7 +617,7 @@ pub struct HudMessageRecord {
 }
 
 /// One `sglcredit` line request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditLineRecord {
     pub align: String,
     pub duration: i64,
@@ -548,7 +626,7 @@ pub struct CreditLineRecord {
 }
 
 /// Epilogue, credits, and game-over intent state.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EpilogueState {
     pub active: bool,
     pub text_key: Option<String>,
@@ -572,7 +650,7 @@ pub struct EpilogueState {
 }
 
 /// Light-radius override state (`SetInsideLightRadius` etc.).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LightRadiusState {
     pub inside_value: Option<i32>,
     pub inside_mode: Option<i32>,
@@ -585,7 +663,7 @@ pub struct LightRadiusState {
 }
 
 /// One placed ambient prop/creature/insect record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AmbientRecord {
     pub kind: String,
     pub name: String,
@@ -594,7 +672,7 @@ pub struct AmbientRecord {
 }
 
 /// One dove state for `PlaceDove` / `MoveDove` / `CircleDove` / `RemoveDove`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DoveState {
     pub name: String,
     pub position: Option<String>,
@@ -607,7 +685,7 @@ pub struct DoveState {
 }
 
 /// One `SetMCap` animation configuration entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McapOverride {
     pub character: String,
     pub animation: String,
@@ -616,7 +694,7 @@ pub struct McapOverride {
 }
 
 /// Recorded `StealAllPlayersEquipmentAndPlaceAt` intent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EquipmentTheftRecord {
     pub character: String,
     pub position: String,
@@ -627,7 +705,7 @@ pub struct EquipmentTheftRecord {
 }
 
 /// One inline `Filter <char> <kind> <action...>` wrapper state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineFilterRecord {
     pub character: String,
     pub kind: String,
@@ -643,7 +721,7 @@ pub struct InlineFilterRecord {
 }
 
 /// One delayed control record (`DelayControl <char> <a> <b>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelayedControlRecord {
     pub character: String,
     pub first: i32,
@@ -653,7 +731,7 @@ pub struct DelayedControlRecord {
 }
 
 /// Typed push/pop controller stack for one character.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ControllerStackState {
     pub character: String,
     pub frames: Vec<Vec<ControlSpec>>,
@@ -662,7 +740,7 @@ pub struct ControllerStackState {
 }
 
 /// One `SwitchOnSightOfPlayer <char> <action...>` trigger.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SightTriggerRecord {
     pub character: String,
     pub subcommand: String,
@@ -673,7 +751,7 @@ pub struct SightTriggerRecord {
 }
 
 /// One special control record (spider commands, sync, notification, etc.).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpecialControlRecord {
     pub character: String,
     pub kind: String,
@@ -681,7 +759,7 @@ pub struct SpecialControlRecord {
 }
 
 /// Model/object swap record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwapRecord {
     pub command: String,
     pub from: String,
@@ -689,7 +767,7 @@ pub struct SwapRecord {
 }
 
 /// All presentation and script-driven world state owned by the session.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PresentationState {
     pub fade: FadeState,
     pub camera: CameraState,
@@ -757,6 +835,16 @@ impl PresentationState {
         *self = Self::default();
         self.player_model = player_model;
         self.hook_history = hook_history;
+    }
+
+    /// Start an automatic transition fade-in from black. A script fade that
+    /// already targets opaque black is preserved so the script keeps control
+    /// of when the screen becomes visible again.
+    pub fn begin_transition_fade_in(&mut self, duration_ticks: u32) {
+        if self.fade.target >= 100 || (self.fade.is_opaque() && !self.fade.active) {
+            return;
+        }
+        self.fade.restart_from(100, 0, duration_ticks);
     }
 
     pub fn tick_clocks(&mut self) {

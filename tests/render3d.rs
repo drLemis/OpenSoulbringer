@@ -28,8 +28,9 @@ use opensoulbringer::render3d::pages::{
     decode_b16_page_rgba, quantize_rgb565_buffer,
 };
 use opensoulbringer::render3d::sprites::{
-    CharacterProfile, Ty7Part, compose_character_sprites, parse_parameter_text,
-    select_profile_frames, sprite_quad_for_part,
+    CharacterAnimationPose, CharacterProfile, Ty7Part, compose_character_sprites,
+    compose_character_sprites_animated, parse_parameter_text, select_profile_frames,
+    sprite_quad_for_part,
 };
 use opensoulbringer::render3d::terrain::{
     ShadeOptions, TerrainRenderOptions, build_terrain, normalized_uv, render_terrain, shade_color,
@@ -577,6 +578,24 @@ fn ty7_parser_frame_selection_and_character_layout() {
     assert_eq!(single.dest.x, 10.0);
     assert_eq!(single.page_slot, 36);
     assert!(compose_character_sprites(&profile, 0.0, 1.9635, [0.0, 0.0], 0.0).is_empty());
+
+    // Idle frame 0 matches the static layout; facing selects another `.ty7`
+    // record and animation frames alter the documented part offset.
+    let idle = CharacterAnimationPose::idle(0.0, 1.9635);
+    assert_eq!(
+        compose_character_sprites_animated(&profile, &idle, [267.0, 290.0], 60.0),
+        quads
+    );
+    let mut facing = idle.clone();
+    facing.rotation = PI;
+    let turned = compose_character_sprites_animated(&profile, &facing, [267.0, 290.0], 60.0);
+    assert!(turned.iter().all(|quad| quad.page_slot == 37));
+    let mut walk = idle.clone();
+    walk.clip_kind = opensoulbringer::animation::AnimationClipKind::Walk;
+    walk.frame_count = 6;
+    walk.frame_index = 1;
+    let walk_quad = compose_character_sprites_animated(&profile, &walk, [267.0, 290.0], 60.0);
+    assert_ne!(walk_quad, quads, "walk frame changes the composed sprite");
 }
 
 #[test]

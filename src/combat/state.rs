@@ -461,6 +461,19 @@ impl AttackSlot {
     }
 }
 
+/// Persisted attack-slot fields used by session save/load.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CombatSlotState {
+    pub actor: CombatantId,
+    pub command: AttackCommand,
+    pub window_ms: f64,
+    pub cooldown_ms: f64,
+    pub phase: AttackPhase,
+    pub elapsed_ms: f64,
+    pub window_remaining_ms: f64,
+    pub cooldown_remaining_ms: f64,
+}
+
 /// Mutable combat runtime state.
 #[derive(Debug, Clone, Default)]
 pub struct CombatState {
@@ -472,6 +485,72 @@ impl CombatState {
     /// Create empty combat state.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Export active attack slots in ascending actor order.
+    pub fn slot_states(&self) -> Vec<CombatSlotState> {
+        self.attacks
+            .iter()
+            .map(|(actor, slot)| CombatSlotState {
+                actor: *actor,
+                command: slot.command,
+                window_ms: slot.timing.window_ms,
+                cooldown_ms: slot.timing.cooldown_ms,
+                phase: slot.phase,
+                elapsed_ms: slot.elapsed_ms,
+                window_remaining_ms: slot.window_remaining_ms,
+                cooldown_remaining_ms: slot.cooldown_remaining_ms,
+            })
+            .collect()
+    }
+
+    /// Validate and restore active attack slots from saved state.
+    pub fn restore_slot_states(&mut self, slots: &[CombatSlotState]) -> Result<(), CombatError> {
+        for slot in slots {
+            if !slot.window_ms.is_finite()
+                || slot.window_ms <= 0.0
+                || !slot.cooldown_ms.is_finite()
+                || slot.cooldown_ms < 0.0
+                || !slot.elapsed_ms.is_finite()
+                || slot.elapsed_ms < 0.0
+                || !slot.window_remaining_ms.is_finite()
+                || slot.window_remaining_ms < 0.0
+                || !slot.cooldown_remaining_ms.is_finite()
+                || slot.cooldown_remaining_ms < 0.0
+            {
+                return Err(CombatError::InvalidArgument {
+                    command: "attack".to_owned(),
+                    message: "saved attack slot timing is invalid".to_owned(),
+                });
+            }
+            if slot.phase == AttackPhase::Idle {
+                return Err(CombatError::InvalidArgument {
+                    command: "attack".to_owned(),
+                    message: "saved attack slot cannot be idle".to_owned(),
+                });
+            }
+            if self.attacks.contains_key(&slot.actor) {
+                return Err(CombatError::InvalidArgument {
+                    command: "attack".to_owned(),
+                    message: format!("duplicate saved attack slot for actor {}", slot.actor),
+                });
+            }
+            self.attacks.insert(
+                slot.actor,
+                AttackSlot {
+                    command: slot.command,
+                    timing: AttackTiming {
+                        window_ms: slot.window_ms,
+                        cooldown_ms: slot.cooldown_ms,
+                    },
+                    phase: slot.phase,
+                    elapsed_ms: slot.elapsed_ms,
+                    window_remaining_ms: slot.window_remaining_ms,
+                    cooldown_remaining_ms: slot.cooldown_remaining_ms,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Return all pending events in order.
@@ -934,12 +1013,25 @@ impl CombatState {
         target: CombatantId,
         rng: &mut dyn CombatRng,
     ) -> Result<DamageOutcome, CombatError> {
+        self.apply_hit_198_with_bonus(world, target, rng, 0)
+    }
+
+    /// Callback `+0x198` with an additive equipment damage bonus. With a zero
+    /// bonus this is identical to [`CombatState::apply_hit_198`].
+    pub fn apply_hit_198_with_bonus(
+        &mut self,
+        world: &mut dyn CombatWorld,
+        target: CombatantId,
+        rng: &mut dyn CombatRng,
+        damage_bonus: i32,
+    ) -> Result<DamageOutcome, CombatError> {
+        let base = CONTACT_198_BASE_DAMAGE.saturating_add(damage_bonus);
         self.apply_armored_hit_mode(
             world,
             None,
             target,
             DamageMode::Mode1,
-            CONTACT_198_BASE_DAMAGE,
+            base,
             CONTACT_198_WEIGHTS,
             rng,
             false,

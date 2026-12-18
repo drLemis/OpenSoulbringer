@@ -12,7 +12,7 @@
 //! the window is focused, the game is unpaused, and the right mouse button is
 //! dragging the camera.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use winit::keyboard::KeyCode;
 
@@ -53,14 +53,31 @@ pub enum InputAction {
     MoveDown,
     /// Attack the nearest living character in range (also left click).
     Attack,
-    /// Talk/interact with the nearest living character in range.
+    /// Talk/interact with the nearest living character, object, container,
+    /// door, or loose item in range.
     Interact,
+    /// Examine the nearest interactable target in range.
+    Examine,
+    /// Take all items from the currently searched container.
+    TakeAll,
+    /// Use a matching key on the nearest locked door.
+    UseKey,
+    /// Drop the first backpack item at the player's position.
+    Drop,
     /// Toggle the windowed inventory overlay.
     ToggleInventory,
     /// Toggle the read-only journal/quest log overlay.
     ToggleJournal,
     /// Cycle the view-only inventory category filter.
     InventoryFilterCycle,
+    /// Equip the selected inventory item (weapon to held, armor/ring to slot).
+    InventoryEquip,
+    /// Unequip the selected inventory item from its slot or hand pointer.
+    InventoryUnequip,
+    /// Drop the selected inventory item to the current map.
+    InventoryDrop,
+    /// Examine the selected inventory item (mark examined and show description).
+    InventoryExamine,
     /// Save to the current slot (or auto slot).
     Save,
     /// Save to the dedicated QoL quicksave slot.
@@ -152,9 +169,17 @@ impl InputAction {
             Self::MoveDown,
             Self::Attack,
             Self::Interact,
+            Self::Examine,
+            Self::TakeAll,
+            Self::UseKey,
+            Self::Drop,
             Self::ToggleInventory,
             Self::ToggleJournal,
             Self::InventoryFilterCycle,
+            Self::InventoryEquip,
+            Self::InventoryUnequip,
+            Self::InventoryDrop,
+            Self::InventoryExamine,
             Self::Save,
             Self::Quicksave,
             Self::Quickload,
@@ -217,9 +242,17 @@ impl InputAction {
             Self::MoveDown => "move_down".to_owned(),
             Self::Attack => "attack".to_owned(),
             Self::Interact => "interact".to_owned(),
+            Self::Examine => "examine".to_owned(),
+            Self::TakeAll => "take_all".to_owned(),
+            Self::UseKey => "use_key".to_owned(),
+            Self::Drop => "drop".to_owned(),
             Self::ToggleInventory => "toggle_inventory".to_owned(),
             Self::ToggleJournal => "toggle_journal".to_owned(),
             Self::InventoryFilterCycle => "inventory_filter_cycle".to_owned(),
+            Self::InventoryEquip => "inventory_equip".to_owned(),
+            Self::InventoryUnequip => "inventory_unequip".to_owned(),
+            Self::InventoryDrop => "inventory_drop".to_owned(),
+            Self::InventoryExamine => "inventory_examine".to_owned(),
             Self::Save => "save".to_owned(),
             Self::Quicksave => "quicksave".to_owned(),
             Self::Quickload => "quickload".to_owned(),
@@ -278,9 +311,17 @@ impl InputAction {
             "move_down" | "down_move" => Self::MoveDown,
             "attack" | "attack_nearest" => Self::Attack,
             "interact" | "talk" | "use" => Self::Interact,
+            "examine" | "examine_nearest" | "inspect" => Self::Examine,
+            "take_all" | "takeall" | "loot" => Self::TakeAll,
+            "use_key" | "unlock" | "unlock_door" => Self::UseKey,
+            "drop" | "drop_item" => Self::Drop,
             "toggle_inventory" | "inventory" => Self::ToggleInventory,
             "toggle_journal" | "journal" | "quest_log" => Self::ToggleJournal,
             "inventory_filter_cycle" | "cycle_inventory_filter" => Self::InventoryFilterCycle,
+            "inventory_equip" | "equip_selected" => Self::InventoryEquip,
+            "inventory_unequip" | "unequip_selected" => Self::InventoryUnequip,
+            "inventory_drop" | "drop_selected" => Self::InventoryDrop,
+            "inventory_examine" | "examine_selected" => Self::InventoryExamine,
             "save" => Self::Save,
             "quicksave" | "quick_save" => Self::Quicksave,
             "quickload" | "quick_load" => Self::Quickload,
@@ -404,9 +445,17 @@ impl BindingMap {
         map.add_binding(InputAction::MoveDown, KeyCode::KeyS);
         map.bind(InputAction::Attack, KeyCode::KeyF);
         map.bind(InputAction::Interact, KeyCode::KeyE);
+        map.bind(InputAction::Examine, KeyCode::KeyX);
+        map.bind(InputAction::TakeAll, KeyCode::KeyG);
+        map.bind(InputAction::UseKey, KeyCode::KeyQ);
+        map.bind(InputAction::Drop, KeyCode::KeyB);
         map.bind(InputAction::ToggleInventory, KeyCode::KeyI);
         map.bind(InputAction::ToggleJournal, KeyCode::KeyJ);
         map.bind(InputAction::InventoryFilterCycle, KeyCode::KeyF);
+        map.bind(InputAction::InventoryEquip, KeyCode::KeyE);
+        map.bind(InputAction::InventoryUnequip, KeyCode::KeyU);
+        map.bind(InputAction::InventoryDrop, KeyCode::KeyG);
+        map.bind(InputAction::InventoryExamine, KeyCode::KeyX);
         map.bind(InputAction::Save, KeyCode::F6);
         map.bind(InputAction::Quicksave, KeyCode::F5);
         map.bind(InputAction::Quickload, KeyCode::F9);
@@ -622,6 +671,35 @@ impl BindingMap {
         }
         (map, warnings)
     }
+
+    /// Resolve held movement keys into raw input `(right, down)`.
+    ///
+    /// `MoveLeft`/`MoveRight` produce `-1`/`+1` on the first component.
+    /// `MoveUp`/`MoveDown` produce `-1`/`+1` on the second component.
+    /// Opposite keys cancel to zero.
+    pub fn movement_input(&self, held_keys: &HashSet<KeyCode>) -> (f32, f32) {
+        let mut left = false;
+        let mut right = false;
+        let mut up = false;
+        let mut down = false;
+        for &key in held_keys {
+            if self.is_bound(InputAction::MoveLeft, key) {
+                left = true;
+            }
+            if self.is_bound(InputAction::MoveRight, key) {
+                right = true;
+            }
+            if self.is_bound(InputAction::MoveUp, key) {
+                up = true;
+            }
+            if self.is_bound(InputAction::MoveDown, key) {
+                down = true;
+            }
+        }
+        let dx = (if right { 1.0f32 } else { 0.0 }) - (if left { 1.0f32 } else { 0.0 });
+        let dy = (if down { 1.0f32 } else { 0.0 }) - (if up { 1.0f32 } else { 0.0 });
+        (dx, dy)
+    }
 }
 
 /// Which printed source to follow for the contradictory combat target arrows.
@@ -632,13 +710,22 @@ impl BindingMap {
 ///   page 18: Up selects the nearest enemy, Down cancels the target.
 ///
 /// Left/Right always cycle the target to the left/right enemy. The original
-/// executable behavior is not yet captured, so no policy is the default.
+/// executable behavior is not yet captured. [`Self::DEFAULT`] follows the
+/// page-12 shortcut table because the manual quick-start route also says to
+/// press Down Arrow to target the brigand. `BindingMap::original` still leaves
+/// target arrows unbound so callers choose the policy explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetArrowPolicy {
     /// Printed shortcut table (page 12).
     ShortcutTable,
     /// Printed combat chapter prose (page 18).
     CombatProse,
+}
+
+impl Default for TargetArrowPolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Semantic target-arrow command from the manual.
@@ -663,6 +750,9 @@ impl TargetArrowCommand {
 }
 
 impl TargetArrowPolicy {
+    /// Preferred in-game policy: the printed shortcut table (page 12).
+    pub const DEFAULT: Self = Self::ShortcutTable;
+
     /// Physical key mapped to the command under this policy.
     pub fn keys_for(self, command: TargetArrowCommand) -> &'static [KeyCode] {
         match (self, command) {
@@ -800,11 +890,13 @@ pub fn parse_key_name(name: &str) -> Option<KeyCode> {
     Some(code)
 }
 
-/// Mouse sensitivity and invert-Y settings mapped from `[qol]`.
+/// Mouse sensitivity and invert settings mapped from `[qol]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseSettings {
     /// Relative motion multiplier (`0.1..=10.0`; default `1.0`).
     pub sensitivity: f32,
+    /// Invert horizontal relative motion.
+    pub invert_x: bool,
     /// Invert vertical relative motion.
     pub invert_y: bool,
 }
@@ -813,6 +905,7 @@ impl Default for MouseSettings {
     fn default() -> Self {
         Self {
             sensitivity: 1.0,
+            invert_x: false,
             invert_y: false,
         }
     }
@@ -829,21 +922,28 @@ impl MouseSettings {
             };
         Self {
             sensitivity,
+            invert_x: qol.invert_x,
             invert_y: qol.invert_y,
         }
     }
 
     /// True for the original 1.0 / non-inverted behavior.
     pub fn is_default(&self) -> bool {
-        (self.sensitivity - 1.0).abs() < f32::EPSILON && !self.invert_y
+        (self.sensitivity - 1.0).abs() < f32::EPSILON && !self.invert_x && !self.invert_y
     }
 
-    /// Scale relative mouse motion by sensitivity and optionally invert Y.
-    /// Default settings return the input delta unchanged.
+    /// Scale relative mouse motion by sensitivity and invert X and Y
+    /// independently. Default settings return the input delta unchanged.
     pub fn apply_delta(&self, delta: (f32, f32)) -> (f32, f32) {
-        let dx = delta.0 * self.sensitivity;
-        let dy = delta.1 * self.sensitivity;
-        (dx, if self.invert_y { -dy } else { dy })
+        let mut dx = delta.0 * self.sensitivity;
+        let mut dy = delta.1 * self.sensitivity;
+        if self.invert_x {
+            dx = -dx;
+        }
+        if self.invert_y {
+            dy = -dy;
+        }
+        (dx, dy)
     }
 }
 
@@ -1007,26 +1107,62 @@ mod tests {
         assert!(original.is_default());
         assert_eq!(original.apply_delta((10.0, -4.0)), (10.0, -4.0));
 
+        let invert_x = MouseSettings {
+            invert_x: true,
+            ..MouseSettings::default()
+        };
+        assert!(!invert_x.is_default());
+        assert_eq!(invert_x.apply_delta((10.0, -4.0)), (-10.0, -4.0));
+
+        let invert_y = MouseSettings {
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert!(!invert_y.is_default());
+        assert_eq!(invert_y.apply_delta((10.0, -4.0)), (10.0, 4.0));
+
+        let both = MouseSettings {
+            invert_x: true,
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(both.apply_delta((10.0, -4.0)), (-10.0, 4.0));
+
         let scaled = MouseSettings {
             sensitivity: 2.5,
+            invert_x: false,
             invert_y: false,
         };
         assert_eq!(scaled.apply_delta((10.0, -4.0)), (25.0, -10.0));
 
-        let inverted = MouseSettings {
-            sensitivity: 0.5,
+        let scaled_inverted = MouseSettings {
+            sensitivity: 2.5,
+            invert_x: true,
             invert_y: true,
         };
-        assert_eq!(inverted.apply_delta((10.0, -4.0)), (5.0, 2.0));
+        assert_eq!(scaled_inverted.apply_delta((10.0, -4.0)), (-25.0, 10.0));
+
+        let partial = MouseSettings {
+            sensitivity: 0.5,
+            invert_x: true,
+            invert_y: false,
+        };
+        assert_eq!(partial.apply_delta((10.0, -4.0)), (-5.0, -2.0));
 
         let mut qol = QolSection::default();
         qol.mouse_sensitivity = 3.0;
+        qol.invert_x = true;
         qol.invert_y = true;
         let settings = MouseSettings::from_qol(&qol);
         assert_eq!(settings.sensitivity, 3.0);
+        assert!(settings.invert_x);
         assert!(settings.invert_y);
+        assert_eq!(settings.apply_delta((10.0, -4.0)), (-30.0, 12.0));
         qol.mouse_sensitivity = f32::NAN;
-        assert_eq!(MouseSettings::from_qol(&qol).sensitivity, 1.0);
+        let sanitized = MouseSettings::from_qol(&qol);
+        assert_eq!(sanitized.sensitivity, 1.0);
+        assert!(sanitized.invert_x);
+        assert!(sanitized.invert_y);
     }
 
     #[test]

@@ -10,20 +10,24 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ai::{
     ActorId, ActorKind, ActorSpawn, AiConfig, AiEngine, AiError, AiMapSource, AiSurface,
-    AttackRequest as AiAttackRequest, AttackStyle, CharacterRef, CommandOutcome, ControllerKind,
-    ControllerLabel, ScriptWorld, WalkMode as AiWalkMode, WorldPoint,
+    AttackRequest as AiAttackRequest, AttackStyle, CharacterRef, CollisionProxy, CommandOutcome,
+    ControllerKind, ControllerLabel, ScriptWorld, WalkMode as AiWalkMode, WorldPoint, angle_to,
+    normalize_angle,
 };
 use crate::combat::{
-    ATTACK_WRAPPER_ATTACK_DISTANCE, AttackCommand, AttackIssueOutcome, AttackPhase,
-    AttackRequest as CombatAttackRequest, AttackTiming, CombatEvent, CombatState, CombatWorld,
-    DamageSkipReason, DefenseGroup, DefenseProfile, Element, MsVcRand,
+    ATTACK_WRAPPER_ATTACK_DISTANCE, AttackCommand, AttackGeometryMiss, AttackIssueOutcome,
+    AttackPhase, AttackRequest as CombatAttackRequest, AttackTiming, CART_COLLISION_RADIUS,
+    CHARACTER_COLLISION_RADIUS, CombatEvent, CombatState, CombatWorld, DOOR_COLLISION_RADIUS,
+    DamageSkipReason, DefenseGroup, DefenseProfile, Element, MELEE_ATTACK_HALF_ARC, MsVcRand,
+    OBJECT_COLLISION_RADIUS, check_attack_range_and_arc, line_of_sight_clear,
 };
 use crate::dialogue::{Profile, ProfileRegistry};
 use crate::entity::{
     Character, CharacterId, EP_LEVEL_UP_POINTS, WalkMode as EntityWalkMode, WorldPosition,
 };
 use crate::inventory::{
-    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, ItemEffectEvent, ItemEffectTickAction,
+    AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, EquipmentCombatStats,
+    ItemEffectEvent, ItemEffectTickAction,
 };
 use crate::world::WorldMap;
 
@@ -35,11 +39,80 @@ const MAX_AI_ATTACK_LOG: usize = 64;
 const MAX_COMBAT_EVENT_LOG: usize = 128;
 
 /// Maximum world-unit distance for the windowed player attack action.
-pub const PLAYER_ATTACK_RANGE: f32 = ATTACK_WRAPPER_ATTACK_DISTANCE;
+///
+/// This is the unified melee reach shared with the AI attack bridge. The
+/// wrapper's `1200.0` field is an approach/cooldown exit distance, not melee
+/// hit reach (see `combat::spatial`).
+pub const PLAYER_ATTACK_RANGE: f32 = crate::combat::MELEE_ATTACK_REACH;
 /// Maximum world-unit distance for the windowed player talk/interact action.
+///
+/// Interaction remains a separate conversation-range rule and still uses the
+/// verified wrapper distance (`1200.0` world units).
 pub const PLAYER_INTERACT_RANGE: f32 = ATTACK_WRAPPER_ATTACK_DISTANCE;
 /// Attack command used by the deterministic player attack action.
 pub const PLAYER_ATTACK_COMMAND: AttackCommand = AttackCommand::MeleeAttack;
+
+/// Result of a combat target selection command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetSelectionOutcome {
+    /// The named or cycled target is now selected.
+    Selected {
+        target: CharacterId,
+        target_name: String,
+    },
+    /// The current target was cleared (or was already clear).
+    Cleared,
+    /// No living non-player character is available to target.
+    NoTargetAvailable,
+    /// An explicit target name did not resolve to a character, or named `P`.
+    UnknownTarget { name: String },
+    /// An explicit target exists but is dead.
+    TargetNotAlive {
+        target: CharacterId,
+        target_name: String,
+    },
+}
+
+/// Read-only details for the selected combat target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CombatTargetInfo {
+    pub id: CharacterId,
+    pub name: String,
+    pub hp: i16,
+    pub max_hp: i16,
+    pub position: WorldPosition,
+    pub distance: f32,
+    pub in_range: bool,
+    pub line_of_sight: bool,
+    pub in_arc: bool,
+}
+
+/// Session-owned combat target selection state.
+///
+/// The state stores the selected character id only. Dead or missing targets
+/// are pruned on tick and before selection commands. The app mirrors this
+/// state in its status line and target indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CombatTargetState {
+    selected: Option<CharacterId>,
+}
+
+impl CombatTargetState {
+    /// Currently selected character id, if any.
+    pub fn selected(&self) -> Option<CharacterId> {
+        self.selected
+    }
+
+    /// Set or clear the selected character id.
+    pub fn set(&mut self, target: Option<CharacterId>) {
+        self.selected = target;
+    }
+
+    /// Clear the current target.
+    pub fn clear(&mut self) {
+        self.selected = None;
+    }
+}
 
 /// Result of [`GameSession::player_attack_nearest`] /
 /// [`GameSession::player_attack`].
@@ -80,6 +153,16 @@ pub enum PlayerAttackOutcome {
         target: CharacterId,
         target_name: String,
         range: f32,
+    },
+    /// Target is within reach but a blocker breaks line of sight.
+    TargetOutOfLineOfSight {
+        target: CharacterId,
+        target_name: String,
+    },
+    /// Target is within reach but outside the attacker's swing arc.
+    TargetOutOfArc {
+        target: CharacterId,
+        target_name: String,
     },
     /// Player already has an active attack or cooldown, or the AI busy guard
     /// blocks a new request.
@@ -201,6 +284,7 @@ pub(crate) struct SessionCombatWorld<'a> {
     pub variables: &'a HashMap<String, i64>,
     pub profiles: &'a mut ProfileRegistry,
     pub skill_points: &'a mut u32,
+    pub equipment: &'a BTreeMap<CharacterId, EquipmentCombatStats>,
 }
 
 impl SessionCombatWorld<'_> {
@@ -240,14 +324,32 @@ impl CombatWorld for SessionCombatWorld<'_> {
         };
         let floats = &character.profile_floats;
         let stat = |index: usize| packed_stat_from_float(floats[index]);
+        let mut groups = [
+            DefenseGroup::new(character.unknown_3c as i16, floats[0], floats[1], floats[2]),
+            DefenseGroup::new(stat(3), floats[4], floats[5], floats[6]),
+            DefenseGroup::new(stat(7), floats[8], floats[9], floats[10]),
+            DefenseGroup::new(stat(11), floats[12], floats[13], floats[14]),
+        ];
+        if let Some(equipment) = self.equipment.get(&CharacterId(id)) {
+            if equipment.armor_pieces > 0
+                || equipment.defense != 0
+                || equipment.coefficients.iter().any(|value| *value != 0.0)
+            {
+                let defense = equipment
+                    .defense
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                for group in &mut groups {
+                    group.stat = group.stat.saturating_add(defense);
+                    group.f0 += equipment.coefficients[0];
+                    group.f1 += equipment.coefficients[1];
+                    group.f2 += equipment.coefficients[2];
+                }
+            }
+        }
         DefenseProfile {
             level: character.stats[6] as i16,
-            groups: [
-                DefenseGroup::new(character.unknown_3c as i16, floats[0], floats[1], floats[2]),
-                DefenseGroup::new(stat(3), floats[4], floats[5], floats[6]),
-                DefenseGroup::new(stat(7), floats[8], floats[9], floats[10]),
-                DefenseGroup::new(stat(11), floats[12], floats[13], floats[14]),
-            ],
+            groups,
         }
     }
 
@@ -494,21 +596,43 @@ fn behavior_for_label(label: ControllerLabel) -> crate::entity::AiBehaviorMode {
 }
 
 impl GameSession {
-    /// Attack the nearest living non-player character within
-    /// [`PLAYER_ATTACK_RANGE`] using the deterministic combat attack timing,
-    /// busy guard, hit callback `+0x198`, and combat RNG stream.
+    /// Precompute live equipment combat stats keyed by entity ID.
+    fn equipment_combat_map(&self) -> BTreeMap<CharacterId, EquipmentCombatStats> {
+        let mut map = BTreeMap::new();
+        for character in self.entities.characters() {
+            let Some(entry) = self.inventory.find(&character.script_id) else {
+                continue;
+            };
+            let Ok(bonuses) = entry.equipment.bonuses(&self.items, &self.item_db) else {
+                continue;
+            };
+            map.insert(character.id, bonuses.combat_stats());
+        }
+        map
+    }
+
+    /// Attack the current combat target, or auto-select the nearest living
+    /// non-player character within [`PLAYER_ATTACK_RANGE`] when no target is
+    /// selected.
     ///
-    /// On success a melee attack controller is installed on the player via
-    /// [`CombatState::issue_attack_request`] (same `1200 ms` window and
-    /// `2500 ms` cooldown wrapper defaults as the AI attack bridge) and the
-    /// target is hit immediately with `apply_hit_198`. Combat events are
-    /// drained into the session event/log and AI entities are mirrored.
-    pub fn player_attack_nearest(&mut self) -> PlayerAttackOutcome {
+    /// Target selection drives the attack: a target chosen with the target
+    /// keys or pointer overrides the nearest character. An explicit target
+    /// outside reach, outside the swing arc, or behind a blocker leaves the
+    /// target unharmed and starts no attack. On success a melee attack
+    /// controller is installed via [`CombatState::issue_attack_request`] and
+    /// `apply_hit_198` applies the hit.
+    pub fn player_attack_current(&mut self) -> PlayerAttackOutcome {
         self.perform_player_attack(None)
     }
 
+    /// Alias for [`GameSession::player_attack_current`] kept for callers that
+    /// use the old nearest-target name.
+    pub fn player_attack_nearest(&mut self) -> PlayerAttackOutcome {
+        self.player_attack_current()
+    }
+
     /// Attack a named living non-player character within
-    /// [`PLAYER_ATTACK_RANGE`]. See [`GameSession::player_attack_nearest`].
+    /// [`PLAYER_ATTACK_RANGE`]. See [`GameSession::player_attack_current`].
     pub fn player_attack(&mut self, target_name: &str) -> PlayerAttackOutcome {
         self.perform_player_attack(Some(target_name))
     }
@@ -516,6 +640,410 @@ impl GameSession {
     /// Alias for [`GameSession::player_attack`].
     pub fn player_attack_target(&mut self, target_name: &str) -> PlayerAttackOutcome {
         self.player_attack(target_name)
+    }
+
+    /// Currently selected combat target id, if the target is still alive.
+    pub fn combat_target(&self) -> Option<CharacterId> {
+        let id = self.combat_target_state.selected()?;
+        let target = self.entities.find_character(id)?;
+        (target.is_alive() && !target.script_id.eq_ignore_ascii_case("P")).then_some(id)
+    }
+
+    /// Selected target details for HUD and tests.
+    pub fn combat_target_info(&self) -> Option<CombatTargetInfo> {
+        let id = self.combat_target()?;
+        let target = self.entities.find_character(id)?;
+        self.combat_target_info_for(target)
+    }
+
+    /// Select a target by script name.
+    pub fn target_select(&mut self, target_name: &str) -> TargetSelectionOutcome {
+        let Some(target) = self.entities.find_character_by_name(target_name) else {
+            return TargetSelectionOutcome::UnknownTarget {
+                name: target_name.to_owned(),
+            };
+        };
+        if target.script_id.eq_ignore_ascii_case("P") {
+            return TargetSelectionOutcome::UnknownTarget {
+                name: target_name.to_owned(),
+            };
+        }
+        if !target.is_alive() {
+            return TargetSelectionOutcome::TargetNotAlive {
+                target: target.id,
+                target_name: target.script_id.clone(),
+            };
+        }
+        let outcome = TargetSelectionOutcome::Selected {
+            target: target.id,
+            target_name: target.script_id.clone(),
+        };
+        self.combat_target_state.set(Some(target.id));
+        outcome
+    }
+
+    /// Select a target by character id.
+    pub fn target_select_id(&mut self, target: CharacterId) -> TargetSelectionOutcome {
+        let Some(character) = self.entities.find_character(target) else {
+            return TargetSelectionOutcome::UnknownTarget {
+                name: target.0.to_string(),
+            };
+        };
+        if character.script_id.eq_ignore_ascii_case("P") {
+            return TargetSelectionOutcome::UnknownTarget {
+                name: character.script_id.clone(),
+            };
+        }
+        if !character.is_alive() {
+            return TargetSelectionOutcome::TargetNotAlive {
+                target: character.id,
+                target_name: character.script_id.clone(),
+            };
+        }
+        let outcome = TargetSelectionOutcome::Selected {
+            target: character.id,
+            target_name: character.script_id.clone(),
+        };
+        self.combat_target_state.set(Some(character.id));
+        outcome
+    }
+
+    /// Select the nearest living non-player character to the player.
+    pub fn target_nearest(&mut self) -> TargetSelectionOutcome {
+        self.prune_combat_target();
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            self.combat_target_state.clear();
+            return TargetSelectionOutcome::NoTargetAvailable;
+        };
+        let player_position = player.position;
+        let mut best: Option<(f64, CharacterId, String)> = None;
+        for character in self.entities.characters() {
+            if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                continue;
+            }
+            let distance = world_position_distance_sq(character.position, player_position);
+            let better = match &best {
+                None => true,
+                Some((best_distance, best_id, _)) => {
+                    distance < *best_distance
+                        || (distance == *best_distance && character.id < *best_id)
+                }
+            };
+            if better {
+                best = Some((distance, character.id, character.script_id.clone()));
+            }
+        }
+        let Some((_, id, name)) = best else {
+            self.combat_target_state.clear();
+            return TargetSelectionOutcome::NoTargetAvailable;
+        };
+        self.combat_target_state.set(Some(id));
+        TargetSelectionOutcome::Selected {
+            target: id,
+            target_name: name,
+        }
+    }
+
+    /// Cycle the target to the next living enemy in angular order around the
+    /// player (`right` on the y-down game plane).
+    pub fn target_next(&mut self) -> TargetSelectionOutcome {
+        self.target_cycle(1)
+    }
+
+    /// Cycle the target to the previous living enemy (manual left arrow).
+    pub fn target_left(&mut self) -> TargetSelectionOutcome {
+        self.target_cycle(-1)
+    }
+
+    /// Cycle the target to the next living enemy (manual right arrow).
+    pub fn target_right(&mut self) -> TargetSelectionOutcome {
+        self.target_cycle(1)
+    }
+
+    /// Cycle the target by `delta` entries in angular order around the
+    /// player. With no current target, left/right selects the nearest living
+    /// enemy. Left/right ordering follows `angle_to` on the y-down game plane.
+    pub fn target_cycle(&mut self, delta: isize) -> TargetSelectionOutcome {
+        self.prune_combat_target();
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            self.combat_target_state.clear();
+            return TargetSelectionOutcome::NoTargetAvailable;
+        };
+        let player_position = player.position;
+        let from = position_to_point(player_position);
+        let mut candidates: Vec<(CharacterId, String, f32, f64)> = self
+            .entities
+            .characters()
+            .filter(|character| {
+                character.is_alive() && !character.script_id.eq_ignore_ascii_case("P")
+            })
+            .map(|character| {
+                let to = position_to_point(character.position);
+                let angle = angle_to(from, to);
+                let distance = world_position_distance_sq(character.position, player_position);
+                (character.id, character.script_id.clone(), angle, distance)
+            })
+            .collect();
+        if candidates.is_empty() {
+            self.combat_target_state.clear();
+            return TargetSelectionOutcome::NoTargetAvailable;
+        }
+        candidates.sort_by(|a, b| {
+            a.2.total_cmp(&b.2)
+                .then_with(|| a.3.total_cmp(&b.3))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let current = self.combat_target();
+        let Some(index) = current.and_then(|selected| {
+            candidates
+                .iter()
+                .position(|candidate| candidate.0 == selected)
+        }) else {
+            return self.select_nearest_candidate(&candidates);
+        };
+        let len = candidates.len() as isize;
+        let next = (index as isize + delta).rem_euclid(len) as usize;
+        let (id, name, _, _) = &candidates[next];
+        self.combat_target_state.set(Some(*id));
+        TargetSelectionOutcome::Selected {
+            target: *id,
+            target_name: name.clone(),
+        }
+    }
+
+    fn select_nearest_candidate(
+        &mut self,
+        candidates: &[(CharacterId, String, f32, f64)],
+    ) -> TargetSelectionOutcome {
+        let Some((id, name, _, _)) = candidates
+            .iter()
+            .min_by(|a, b| a.3.total_cmp(&b.3).then_with(|| a.0.cmp(&b.0)))
+        else {
+            self.combat_target_state.clear();
+            return TargetSelectionOutcome::NoTargetAvailable;
+        };
+        self.combat_target_state.set(Some(*id));
+        TargetSelectionOutcome::Selected {
+            target: *id,
+            target_name: name.clone(),
+        }
+    }
+
+    /// Cancel the current combat target.
+    pub fn target_cancel(&mut self) -> TargetSelectionOutcome {
+        self.combat_target_state.clear();
+        TargetSelectionOutcome::Cleared
+    }
+
+    /// Nearest living non-player character to a world-space point within
+    /// `max_distance`. Tie-break is distance then character id.
+    pub fn character_at_world_point(
+        &self,
+        point: WorldPoint,
+        max_distance: f32,
+    ) -> Option<CharacterId> {
+        if !point.is_finite() || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let max_sq = max_distance * max_distance;
+        let mut best: Option<(f32, CharacterId)> = None;
+        for character in self.entities.characters() {
+            if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                continue;
+            }
+            let distance = point.distance_sq(position_to_point(character.position));
+            if distance > max_sq {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((best_distance, best_id)) => {
+                    distance < best_distance
+                        || (distance == best_distance && character.id < best_id)
+                }
+            };
+            if better {
+                best = Some((distance, character.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn combat_target_info_for(&self, target: &Character) -> Option<CombatTargetInfo> {
+        let player = self.entities.find_character_by_name("P")?;
+        let from = position_to_point(player.position);
+        let to = position_to_point(target.position);
+        let distance = from.distance(to);
+        let in_range = distance <= PLAYER_ATTACK_RANGE + crate::combat::ATTACK_RANGE_EPSILON;
+        let in_arc = distance <= f32::EPSILON
+            || normalize_angle(angle_to(from, to) - player.facing).abs()
+                <= MELEE_ATTACK_HALF_ARC + 1.0e-4;
+        let blockers = self.combat_blockers(from, to, &[player.id, target.id], 0.0);
+        let self_proxy = CollisionProxy::circle(0, 0, 0, from, CHARACTER_COLLISION_RADIUS, 0);
+        let line_of_sight = line_of_sight_clear(from, to, &self_proxy, &blockers);
+        Some(CombatTargetInfo {
+            id: target.id,
+            name: target.script_id.clone(),
+            hp: target.hp,
+            max_hp: target.max_hp,
+            position: target.position,
+            distance,
+            in_range,
+            line_of_sight,
+            in_arc,
+        })
+    }
+
+    pub(crate) fn prune_combat_target(&mut self) {
+        let Some(id) = self.combat_target_state.selected() else {
+            return;
+        };
+        let valid = self.entities.find_character(id).is_some_and(|character| {
+            character.is_alive() && !character.script_id.eq_ignore_ascii_case("P")
+        });
+        if !valid {
+            self.combat_target_state.clear();
+        }
+    }
+
+    /// Deterministic collision proxies for map walls, characters, map objects,
+    /// closed doors, and carts near the segment `from -> to`. Character and
+    /// map ids are assigned in stable iteration order starting at 1; proxy id
+    /// 0 is reserved for the acting character.
+    pub(crate) fn combat_blockers(
+        &self,
+        from: WorldPoint,
+        to: WorldPoint,
+        exclude_characters: &[CharacterId],
+        circle_padding: f32,
+    ) -> Vec<CollisionProxy> {
+        let mut blockers = Vec::new();
+        let mut next_id = 1u32;
+        let cell_size = crate::ai::WORLD_UNITS_PER_CELL;
+        if let Some(world) = self.world.as_ref() {
+            let width = world.width() as i32;
+            let height = world.height() as i32;
+            if width > 0 && height > 0 {
+                let min_cell_x = ((from.x.min(to.x) / cell_size).floor() as i32).max(0);
+                let max_cell_x = ((from.x.max(to.x) / cell_size).floor() as i32).min(width - 1);
+                let min_cell_y = ((from.y.min(to.y) / cell_size).floor() as i32).max(0);
+                let max_cell_y = ((from.y.max(to.y) / cell_size).floor() as i32).min(height - 1);
+                for y in min_cell_y..=max_cell_y {
+                    for x in min_cell_x..=max_cell_x {
+                        if !world.walkable_for_actor(x as u32, y as u32) {
+                            let center = WorldPoint::new(
+                                (x as f32 + 0.5) * cell_size,
+                                (y as f32 + 0.5) * cell_size,
+                            );
+                            blockers.push(CollisionProxy::aabb(
+                                next_id,
+                                0,
+                                0,
+                                center,
+                                cell_size * 0.5 - 0.5,
+                                cell_size * 0.5 - 0.5,
+                                0,
+                            ));
+                            next_id = next_id.wrapping_add(1).max(1);
+                        }
+                    }
+                }
+            }
+        }
+        for character in self.entities.characters() {
+            if !character.is_alive() || exclude_characters.contains(&character.id) {
+                continue;
+            }
+            blockers.push(CollisionProxy::circle(
+                next_id,
+                0,
+                0,
+                position_to_point(character.position),
+                CHARACTER_COLLISION_RADIUS + circle_padding.max(0.0),
+                0,
+            ));
+            next_id = next_id.wrapping_add(1).max(1);
+        }
+        let active_level = self.active_level();
+        for object in self.entities.objects() {
+            if let Some(level) = active_level.as_deref() {
+                if !object.map.eq_ignore_ascii_case(level) {
+                    continue;
+                }
+            }
+            blockers.push(CollisionProxy::circle(
+                next_id,
+                0,
+                0,
+                WorldPoint::new(f32::from(object.x), f32::from(object.y)),
+                OBJECT_COLLISION_RADIUS + circle_padding.max(0.0),
+                0,
+            ));
+            next_id = next_id.wrapping_add(1).max(1);
+        }
+        for door in self.entities.doors() {
+            if let Some(level) = active_level.as_deref() {
+                if !door.map.eq_ignore_ascii_case(level) {
+                    continue;
+                }
+            }
+            if door.is_not_a_door() || door.closed_ratio <= 0.05 {
+                continue;
+            }
+            let ratio = door.closed_ratio.clamp(0.0, 1.0);
+            for component in &door.components {
+                if !component.is_present() {
+                    continue;
+                }
+                // `doors.dat` component positions are raw world coordinates
+                // (for example `eriv` `dallis` is 15491,384). `closed_position_world`
+                // divides by 256 into cell units, so collision uses the raw
+                // component coordinates here.
+                let closed_x = component.closed_position[0] as f32;
+                let closed_y = component.closed_position[1] as f32;
+                let open_x = component.open_position[0] as f32;
+                let open_y = component.open_position[1] as f32;
+                let position =
+                    if closed_x == 0.0 && closed_y == 0.0 && open_x == 0.0 && open_y == 0.0 {
+                        self.world
+                            .as_ref()
+                            .and_then(|world| world.object(component.object_index as usize))
+                            .map(|object| (object.x as f32, object.y as f32))
+                    } else {
+                        Some((
+                            closed_x * ratio + open_x * (1.0 - ratio),
+                            closed_y * ratio + open_y * (1.0 - ratio),
+                        ))
+                    };
+                if let Some((x, y)) = position {
+                    if x.is_finite() && y.is_finite() {
+                        blockers.push(CollisionProxy::circle(
+                            next_id,
+                            0,
+                            0,
+                            WorldPoint::new(x, y),
+                            DOOR_COLLISION_RADIUS + circle_padding.max(0.0),
+                            0,
+                        ));
+                        next_id = next_id.wrapping_add(1).max(1);
+                    }
+                }
+            }
+        }
+        for cart in self.presentation.carts.values() {
+            if let Some((x, y)) = cart.position {
+                blockers.push(CollisionProxy::circle(
+                    next_id,
+                    0,
+                    0,
+                    WorldPoint::new(x as f32, y as f32),
+                    CART_COLLISION_RADIUS + circle_padding.max(0.0),
+                    0,
+                ));
+                next_id = next_id.wrapping_add(1).max(1);
+            }
+        }
+        blockers
     }
 
     fn perform_player_attack(&mut self, target_name: Option<&str>) -> PlayerAttackOutcome {
@@ -528,6 +1056,7 @@ impl GameSession {
         }
         let player_id = player.id;
         let player_position = player.position;
+        let player_facing = player.facing;
         let default_cooldown_ms = AttackTiming::wrapper().cooldown_ms;
         if let Some(slot) = self.combat.attack_snapshot(player_id.0) {
             if slot.busy {
@@ -557,63 +1086,120 @@ impl GameSession {
                         target_name: target.script_id.clone(),
                     };
                 }
-                if world_position_distance_sq(target.position, player_position) > range_sq {
-                    return PlayerAttackOutcome::TargetOutOfRange {
-                        target: target.id,
-                        target_name: target.script_id.clone(),
-                        range: PLAYER_ATTACK_RANGE,
-                    };
-                }
                 (target.id, target.script_id.clone(), target.position)
             }
             None => {
-                let mut best: Option<(f64, CharacterId, String, WorldPosition)> = None;
-                for character in self.entities.characters() {
-                    if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
-                        continue;
-                    }
-                    let distance = world_position_distance_sq(character.position, player_position);
-                    if distance > range_sq {
-                        continue;
-                    }
-                    let better = match &best {
-                        None => true,
-                        Some((best_distance, best_id, _, _)) => {
-                            distance < *best_distance
-                                || (distance == *best_distance && character.id < *best_id)
-                        }
-                    };
-                    if better {
-                        best = Some((
-                            distance,
-                            character.id,
-                            character.script_id.clone(),
-                            character.position,
-                        ));
-                    }
-                }
-                match best {
-                    Some((_, id, name, position)) => (id, name, position),
-                    None => {
+                self.prune_combat_target();
+                if let Some(selected) = self.combat_target() {
+                    if let Some(target) = self.entities.find_character(selected) {
+                        (target.id, target.script_id.clone(), target.position)
+                    } else {
                         return PlayerAttackOutcome::NoTargetInRange {
                             range: PLAYER_ATTACK_RANGE,
                         };
+                    }
+                } else {
+                    let mut best: Option<(f64, CharacterId, String, WorldPosition)> = None;
+                    for character in self.entities.characters() {
+                        if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                            continue;
+                        }
+                        let distance =
+                            world_position_distance_sq(character.position, player_position);
+                        if distance > range_sq {
+                            continue;
+                        }
+                        let better = match &best {
+                            None => true,
+                            Some((best_distance, best_id, _, _)) => {
+                                distance < *best_distance
+                                    || (distance == *best_distance && character.id < *best_id)
+                            }
+                        };
+                        if better {
+                            best = Some((
+                                distance,
+                                character.id,
+                                character.script_id.clone(),
+                                character.position,
+                            ));
+                        }
+                    }
+                    match best {
+                        Some((_, id, name, position)) => {
+                            self.combat_target_state.set(Some(id));
+                            (id, name, position)
+                        }
+                        None => {
+                            return PlayerAttackOutcome::NoTargetInRange {
+                                range: PLAYER_ATTACK_RANGE,
+                            };
+                        }
                     }
                 }
             }
         };
 
+        let from = position_to_point(player_position);
+        let to = position_to_point(target_position);
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        let target_facing = if dx != 0.0 || dy != 0.0 {
+            dy.atan2(dx)
+        } else {
+            player_facing
+        };
+        match check_attack_range_and_arc(
+            from,
+            player_facing,
+            to,
+            PLAYER_ATTACK_RANGE,
+            MELEE_ATTACK_HALF_ARC,
+        ) {
+            Ok(_) => {}
+            Err(AttackGeometryMiss::OutOfRange) => {
+                return PlayerAttackOutcome::TargetOutOfRange {
+                    target: target_id,
+                    target_name,
+                    range: PLAYER_ATTACK_RANGE,
+                };
+            }
+            Err(AttackGeometryMiss::OutOfArc) => {
+                return PlayerAttackOutcome::TargetOutOfArc {
+                    target: target_id,
+                    target_name,
+                };
+            }
+            Err(AttackGeometryMiss::LineOfSightBlocked) => {
+                return PlayerAttackOutcome::TargetOutOfLineOfSight {
+                    target: target_id,
+                    target_name,
+                };
+            }
+        }
+        let blockers = self.combat_blockers(from, to, &[player_id, target_id], 0.0);
+        let self_proxy = CollisionProxy::circle(0, 0, 0, from, CHARACTER_COLLISION_RADIUS, 0);
+        if !line_of_sight_clear(from, to, &self_proxy, &blockers) {
+            return PlayerAttackOutcome::TargetOutOfLineOfSight {
+                target: target_id,
+                target_name,
+            };
+        }
+
         // Face the target before installing the attack controller.
-        let dx = f32::from(target_position.x) - f32::from(player_position.x);
-        let dy = f32::from(target_position.y) - f32::from(player_position.y);
         if dx != 0.0 || dy != 0.0 {
             if let Ok(player) = self.entities.character_mut(player_id) {
-                player.facing = dy.atan2(dx);
+                player.facing = target_facing;
             }
             self.sync_ai_from_entities();
         }
 
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
+        let damage_bonus = equipment_map
+            .get(&player_id)
+            .map(EquipmentCombatStats::damage_bonus)
+            .unwrap_or(0);
         let outcome = {
             let GameSession {
                 entities,
@@ -632,6 +1218,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             let request = CombatAttackRequest {
                 actor: player_id.0,
@@ -641,7 +1228,12 @@ impl GameSession {
             let issued = combat.issue_attack_request(&mut world, request);
             let mut hit = None;
             if matches!(issued, Ok(AttackIssueOutcome::Started { .. })) {
-                match combat.apply_hit_198(&mut world, target_id.0, combat_rng) {
+                match combat.apply_hit_198_with_bonus(
+                    &mut world,
+                    target_id.0,
+                    combat_rng,
+                    damage_bonus,
+                ) {
                     Ok(damage) => {
                         if damage.applied && !damage.died && !damage.respawned {
                             if let (Some(&target_actor), Some(&player_actor)) = (
@@ -660,6 +1252,7 @@ impl GameSession {
         };
         self.drain_combat_events_into_session();
         self.mirror_ai_to_entities();
+        self.prune_combat_target();
         match outcome {
             (Ok(AttackIssueOutcome::Started { command, .. }), Some(Ok(damage))) => {
                 let cooldown_ms = self
@@ -825,6 +1418,7 @@ impl GameSession {
             None => AiEngine::new(config),
         };
         self.ai = ai;
+        self.animations.clear();
         self.combat = CombatState::new();
         self.combat_rng = MsVcRand::new(seed as u32);
         self.ai_actor_for_character.clear();
@@ -832,6 +1426,7 @@ impl GameSession {
         self.pending_rewards.clear();
         self.combat_event_log.clear();
         self.item_effects.clear();
+        self.combat_target_state.clear();
         Ok(())
     }
 
@@ -1016,6 +1611,7 @@ impl GameSession {
                 actor.target = target;
             }
         }
+        self.sync_animations_from_world();
     }
 
     /// Copy AI actor movement and state into the linked entity characters.
@@ -1219,6 +1815,7 @@ impl GameSession {
         self.sync_ai_from_entities();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
                 entities,
@@ -1237,6 +1834,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             combat.handle_command(command, &refs, &mut world, combat_rng)
         };
@@ -1254,6 +1852,7 @@ impl GameSession {
             return;
         }
         for event in events {
+            self.record_combat_event_animation(&event);
             if let CombatEvent::Reward { hook } = &event {
                 self.pending_rewards.push(hook.clone());
             }
@@ -1274,6 +1873,7 @@ impl GameSession {
         variables: &HashMap<String, i64>,
     ) -> Result<bool, SessionError> {
         self.sync_ai_from_entities();
+        let equipment_map = self.equipment_combat_map();
         let GameSession {
             entities,
             ai,
@@ -1290,6 +1890,7 @@ impl GameSession {
             variables,
             profiles: dialogue.profiles_mut(),
             skill_points,
+            equipment: &equipment_map,
         };
         combat
             .handle_predicate(atom, &world)
@@ -1324,20 +1925,55 @@ impl GameSession {
         let Some(command) = attack_style_to_command(request.style) else {
             return;
         };
-        let hit_target = request.target.and_then(|target_actor| {
-            if target_actor == request.attacker {
-                return None;
+        let mut hit_target = None;
+        if let Some(target_actor) = request.target {
+            if target_actor != request.attacker {
+                if let Some(actor) = self.ai.actor(target_actor) {
+                    if actor.alive && actor.can_be_hit {
+                        let target_character = CharacterId(actor.character.0);
+                        let target_position = actor.position;
+                        if check_attack_range_and_arc(
+                            request.origin,
+                            request.facing,
+                            target_position,
+                            request.range,
+                            MELEE_ATTACK_HALF_ARC,
+                        )
+                        .is_ok()
+                        {
+                            let blockers = self.combat_blockers(
+                                request.origin,
+                                target_position,
+                                &[attacker, target_character],
+                                0.0,
+                            );
+                            let self_proxy = CollisionProxy::circle(
+                                0,
+                                0,
+                                0,
+                                request.origin,
+                                CHARACTER_COLLISION_RADIUS,
+                                0,
+                            );
+                            if line_of_sight_clear(
+                                request.origin,
+                                target_position,
+                                &self_proxy,
+                                &blockers,
+                            ) {
+                                hit_target = Some(target_character);
+                            }
+                        }
+                    }
+                }
             }
-            let actor = self.ai.actor(target_actor)?;
-            if !actor.alive || !actor.can_be_hit {
-                return None;
-            }
-            if request.origin.distance(actor.position) > request.range + 1.0e-3 {
-                return None;
-            }
-            Some(CharacterId(actor.character.0))
-        });
+        }
         let variables = self.vm.variables().clone();
+        let equipment_map = self.equipment_combat_map();
+        let damage_bonus = equipment_map
+            .get(&attacker)
+            .map(EquipmentCombatStats::damage_bonus)
+            .unwrap_or(0);
         let mut hit_warning = None;
         let outcome = {
             let GameSession {
@@ -1357,6 +1993,7 @@ impl GameSession {
                 variables: &variables,
                 profiles: dialogue.profiles_mut(),
                 skill_points,
+                equipment: &equipment_map,
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,
@@ -1371,7 +2008,12 @@ impl GameSession {
                     // `+0x198` (base 30, weights 0.1/0.1/0.8). Actor kind 4 no
                     // longer diverts to the AI debug overlay callback `+0xc8`.
                     let result = combat
-                        .apply_hit_198(&mut world, target.0, &mut *combat_rng)
+                        .apply_hit_198_with_bonus(
+                            &mut world,
+                            target.0,
+                            &mut *combat_rng,
+                            damage_bonus,
+                        )
                         .map(Some);
                     match result {
                         Ok(Some(damage)) => {
@@ -1411,6 +2053,7 @@ impl GameSession {
         self.ai.tick(dt);
         self.process_ai_attack_requests();
         self.mirror_ai_to_entities();
+        self.prune_combat_target();
     }
 
     /// Combat update phase of `GameSession::tick()`.

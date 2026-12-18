@@ -855,6 +855,7 @@ impl GameSession {
                 }
                 self.player_model = Some(args[0].clone());
                 self.presentation.player_model = Some(args[0].clone());
+                self.animations.set_player_model(Some(args[0].as_str()));
                 return Ok(ActionOutcome::Continue);
             }
             "addmacroentry" | "addmacroentryloop" => {
@@ -1268,6 +1269,8 @@ impl GameSession {
             .captures
             .insert(character.to_ascii_lowercase(), animation.to_owned());
         self.presentation.last_capture = Some(record);
+        self.animations
+            .start_capture(character, animation, duration_ticks);
         for notification in notifications {
             let due_ms = self
                 .clock_ms()
@@ -1327,11 +1330,6 @@ impl GameSession {
             "camcut" => {
                 expect_arg_range(lower, args, 1, 3)?;
                 self.presentation.camera.cut(args);
-                if let Some(second) = args.get(1) {
-                    if let Ok(angle) = second.parse::<i32>() {
-                        self.presentation.camera.lock_angle = Some(angle);
-                    }
-                }
                 continue_outcome(ActionOutcome::Continue)
             }
             "campan" => {
@@ -1369,10 +1367,7 @@ impl GameSession {
             }
             "normalcam" => {
                 expect_arg_range(lower, args, 0, 1)?;
-                self.presentation.camera.mode = CameraMode::Normal;
-                self.presentation.camera.lock_angle = None;
-                self.presentation.camera.current_preset = None;
-                self.presentation.camera.moving = false;
+                self.presentation.camera.normal_cam();
                 continue_outcome(ActionOutcome::Continue)
             }
             "camnlock" => {
@@ -1559,7 +1554,8 @@ impl GameSession {
                         move_count: 0,
                         position: None,
                     });
-                let (mut x, mut y) = entry.position.unwrap_or((0, 0));
+                let (old_x, old_y) = entry.position.unwrap_or((0, 0));
+                let (mut x, mut y) = (old_x, old_y);
                 let step = crate::world::WORLD_CELL_SIZE as i32;
                 match direction.as_str() {
                     "n" => y = y.saturating_sub(step),
@@ -1568,9 +1564,14 @@ impl GameSession {
                     "w" => x = x.saturating_sub(step),
                     _ => {}
                 }
-                entry.position = Some((x.max(0), y.max(0)));
+                let (new_x, new_y) = (x.max(0), y.max(0));
+                entry.position = Some((new_x, new_y));
                 entry.last_direction = direction;
                 entry.move_count = entry.move_count.saturating_add(1);
+                let moved = new_x != old_x || new_y != old_y;
+                if moved && self.riding_cart == Some(id) {
+                    self.sync_riding_cart_player(id);
+                }
                 continue_outcome(ActionOutcome::Continue)
             }
             "capture" => {
@@ -1825,6 +1826,8 @@ impl GameSession {
                         mode: args[3].clone(),
                     },
                 );
+                self.animations
+                    .set_mcap(&args[0], &args[1], value, &args[3]);
                 continue_outcome(ActionOutcome::Continue)
             }
             "setgoodbad" => {

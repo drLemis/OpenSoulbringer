@@ -39,15 +39,17 @@
 use std::fmt;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 /// A parsed script file.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Script {
     /// Top-level `SETUP` and `VIG` blocks in source order.
     pub blocks: Vec<Block>,
 }
 
 /// A top-level `SETUP` or `VIG` block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     /// The block header kind and header data.
     pub kind: BlockKind,
@@ -58,7 +60,7 @@ pub struct Block {
 }
 
 /// The header of a top-level block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockKind {
     /// `SETUP` block.
     Setup,
@@ -74,7 +76,7 @@ pub enum BlockKind {
 }
 
 /// One statement inside a block body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Statement {
     /// Simple command line: a command name and zero or more arguments.
     Command(Command),
@@ -112,7 +114,7 @@ pub enum Statement {
 }
 
 /// A simple command statement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
     /// Canonical ASCII-lowercase command name.
     pub name: String,
@@ -125,7 +127,7 @@ pub struct Command {
 }
 
 /// One command argument.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Argument {
     /// A decimal integer with an optional leading minus sign.
     Int(i64),
@@ -136,7 +138,7 @@ pub enum Argument {
 }
 
 /// A `CASE` clause inside a `SWITCH` statement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchCase {
     /// Non-negative decimal case label.
     pub label: i64,
@@ -147,7 +149,7 @@ pub struct SwitchCase {
 }
 
 /// A `DEFAULT` clause inside a `SWITCH` statement.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchDefault {
     /// 1-based source line number of the `DEFAULT` line.
     pub line: usize,
@@ -156,7 +158,7 @@ pub struct SwitchDefault {
 }
 
 /// The expression after `SWITCH`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SwitchExpr {
     /// `RAND-<n>`: random value with `n` choices.
     Rand(i64),
@@ -171,7 +173,7 @@ pub enum SwitchExpr {
 }
 
 /// A boolean condition expression.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
     /// Logical OR (`||`).
     Or(Box<Expr>, Box<Expr>),
@@ -196,7 +198,7 @@ pub enum Expr {
 }
 
 /// Comparison operator in a condition expression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompareOp {
     /// `=`
     Eq,

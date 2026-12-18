@@ -42,7 +42,98 @@ pub struct CartView {
     pub position: Option<(i32, i32)>,
 }
 
+/// Number of session ticks used by the map-transition fade-in hook.
+///
+/// The session owns the fade state (`presentation.fade`). The window/render
+/// layer decides how to draw it (issue #65 owns the overlay pixels).
+pub const MAP_ARRIVAL_FADE_TICKS: u32 = 4;
+
+/// Session-side record of the latest map arrival or teleport.
+///
+/// This is transient UI/lifecycle state. It is not written to save files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapArrival {
+    /// Monotonic arrival counter for change detection.
+    pub sequence: u64,
+    /// Map id left by the transition (same as `to_map` for in-map teleports).
+    pub from_map: String,
+    /// Map id entered.
+    pub to_map: String,
+    /// Entry/named point used on the destination map.
+    pub entry: String,
+    /// Player position after placement.
+    pub player_position: WorldPosition,
+    /// Session tick at which the arrival happened.
+    pub tick: u64,
+    /// True when the arrival started the transition fade hook.
+    pub fade_started: bool,
+}
+
+impl MapArrival {
+    /// True when the transition stayed on the same map id.
+    pub fn is_same_map(&self) -> bool {
+        self.from_map.eq_ignore_ascii_case(&self.to_map)
+    }
+
+    /// Short status line for windowed feedback.
+    pub fn status_message(&self) -> String {
+        if self.is_same_map() {
+            format!("Moved to {}", self.entry)
+        } else {
+            format!("Entered {} ({})", self.to_map, self.entry)
+        }
+    }
+}
+
 impl GameSession {
+    /// Latest map arrival record, if a map was loaded or a teleport fired.
+    pub fn last_map_arrival(&self) -> Option<&MapArrival> {
+        self.last_arrival.as_ref()
+    }
+
+    /// Monotonic map-arrival counter for window change detection.
+    pub fn arrival_sequence(&self) -> u64 {
+        self.arrival_sequence
+    }
+
+    /// Start the session-side transition fade hook (`100 -> 0` over
+    /// [`MAP_ARRIVAL_FADE_TICKS`] ticks). Returns true when a fade started.
+    ///
+    /// A script fade that already targets opaque black is preserved so the
+    /// script keeps control of when the screen becomes visible again.
+    pub fn start_transition_fade(&mut self) -> bool {
+        self.presentation
+            .begin_transition_fade_in(MAP_ARRIVAL_FADE_TICKS);
+        self.presentation.fade.active
+    }
+
+    pub(crate) fn record_map_arrival(
+        &mut self,
+        from_map: String,
+        to_map: String,
+        entry: String,
+        player_position: WorldPosition,
+        start_fade: bool,
+    ) -> MapArrival {
+        self.arrival_sequence = self.arrival_sequence.wrapping_add(1);
+        let fade_started = if start_fade {
+            self.start_transition_fade()
+        } else {
+            false
+        };
+        let arrival = MapArrival {
+            sequence: self.arrival_sequence,
+            from_map,
+            to_map,
+            entry,
+            player_position,
+            tick: self.tick,
+            fade_started,
+        };
+        self.last_arrival = Some(arrival.clone());
+        arrival
+    }
+
     /// Travel to a map by its identifier (level name like `eriv`, `faith`, etc.)
     /// and optionally resolve a specific entry point. The entry point can be a
     /// `tele.dat` name, a `spos.dat` name, or `maps.dat` entry_point. If
@@ -62,15 +153,34 @@ impl GameSession {
             .map(|m| m.clone())
             .unwrap_or_default();
 
-        // Load the target map first to resolve the entry point.
-        let world = self.load_map(map_id)?;
+        // Travel keeps player/party inventories, gold, and shops. `load_map`
+        // builds fresh map state, so merge the previous inventory back over
+        // the freshly created defaults.
+        let previous_inventory = std::mem::take(&mut self.inventory);
+        if let Err(error) = self.load_map_impl(map_id, false) {
+            self.inventory = previous_inventory;
+            return Err(error);
+        }
+        let loaded_inventory = std::mem::replace(&mut self.inventory, previous_inventory);
+        for entry in loaded_inventory.characters {
+            if self.inventory.find_index(&entry.name).is_none() {
+                self.inventory.insert(&entry.name, entry.inventory);
+            }
+        }
+        self.sync_inventory_gold_to_entities();
 
         let entry_name = if let Some(entry) = entry_point {
             entry.to_owned()
-        } else if let Some(entry_start) = world.entry_start() {
-            entry_start.name.clone()
-        } else if let Some(player_start) = world.player_start() {
-            player_start.name.clone()
+        } else if let Some(world) = self.world.as_ref() {
+            if let Some(entry_start) = world.entry_start() {
+                entry_start.name.clone()
+            } else if let Some(player_start) = world.player_start() {
+                player_start.name.clone()
+            } else {
+                return Err(SessionError::InvalidState(format!(
+                    "no entry point found for map {map_id}"
+                )));
+            }
         } else {
             return Err(SessionError::InvalidState(format!(
                 "no entry point found for map {map_id}"
@@ -105,6 +215,7 @@ impl GameSession {
             entity.position = placed;
             entity.facing = angle;
         }
+        self.riding_cart = None;
 
         // Update last_teleport so saves preserve the transition.
         self.last_teleport = crate::save::LastTeleport::new(0, &entry_name);
@@ -112,12 +223,33 @@ impl GameSession {
         // Sync AI with the new entity positions.
         self.sync_ai_from_entities();
 
-        // Run map-entry hooks (EnteringMap then TempSetup).
-        self.run_map_entry_hooks();
+        // `load_map` already runs map-entry hooks when level setup is enabled.
+        // Run them here only for configurations that skipped them there.
+        if self.presentation.map_hook_runs.is_empty() {
+            self.run_map_entry_hooks();
+        }
+
+        // Suppress an immediate bounce when the entry lies inside a teleport
+        // rectangle on the destination map.
+        if let Some(world) = self.world.as_ref() {
+            self.last_tele_rect =
+                tele_rect_at(world, i32::from(placed.x), i32::from(placed.y)).map(|rect| rect.id);
+            self.tele_tracker_initialized = true;
+        }
+        self.clear_world_interaction_state();
+
+        let to_map = self.active_level().unwrap_or_else(|| map_id.to_owned());
+        self.record_map_arrival(
+            from_map.clone(),
+            to_map.clone(),
+            entry_name.clone(),
+            placed,
+            true,
+        );
 
         Ok(TraversalOutcome {
             from_map,
-            to_map: map_id.to_owned(),
+            to_map,
             entry: entry_name,
             player_position: placed,
         })
@@ -125,31 +257,20 @@ impl GameSession {
 
     /// Resolve a named position from `tele.dat` (preferred) or `spos.dat`
     /// on the current map. Returns (WorldPosition, angle).
-    pub fn resolve_named_position(
-        &self,
-        name: &str,
-    ) -> Result<(WorldPosition, f32), SessionError> {
+    pub fn resolve_named_position(&self, name: &str) -> Result<(WorldPosition, f32), SessionError> {
         let world = self
             .map()
             .ok_or_else(|| SessionError::InvalidState("no active map".to_owned()))?;
         let text = world.text();
 
         // Try tele.dat first (teleports).
-        if let Some(point) = text
-            .tele
-            .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(name))
-        {
+        if let Some(point) = text.tele.iter().find(|p| p.id.eq_ignore_ascii_case(name)) {
             let pos = self.named_point_to_position(world, point)?;
             return Ok((pos, point.angle));
         }
 
         // Fall back to spos.dat (spawn points).
-        if let Some(point) = text
-            .spos
-            .iter()
-            .find(|p| p.id.eq_ignore_ascii_case(name))
-        {
+        if let Some(point) = text.spos.iter().find(|p| p.id.eq_ignore_ascii_case(name)) {
             let pos = self.named_point_to_position(world, point)?;
             return Ok((pos, point.angle));
         }
@@ -175,9 +296,7 @@ impl GameSession {
             linked_id: point.linked_id.clone(),
         };
         let (cx, cy) = np.center();
-        let z = world
-            .height_at(i32::from(cx), i32::from(cy))
-            .unwrap_or(0);
+        let z = world.height_at(i32::from(cx), i32::from(cy)).unwrap_or(0);
         Ok(WorldPosition::new(cx, cy, z))
     }
 
@@ -208,9 +327,7 @@ impl GameSession {
                 .iter()
                 .find(|t| t.id.eq_ignore_ascii_case(teleport))
                 .ok_or_else(|| {
-                    SessionError::InvalidState(format!(
-                        "teleport {teleport} not found in tele.dat"
-                    ))
+                    SessionError::InvalidState(format!("teleport {teleport} not found in tele.dat"))
                 })?;
             let linked = tele_record
                 .linked_id
@@ -286,14 +403,30 @@ impl GameSession {
             entity.position = placed;
             entity.facing = angle;
         }
+        let is_player = character.eq_ignore_ascii_case("P");
+        if is_player {
+            self.riding_cart = None;
+            self.clear_world_interaction_state();
+        }
         self.sync_ai_from_entities();
+        self.presentation
+            .begin_transition_fade_in(crate::session::TRANSITION_FADE_TICKS);
         self.last_teleport = crate::save::LastTeleport::new(0, entry);
         // Suppress an immediate bounce when the destination lies inside a
         // teleport rectangle.
         if let Some(world) = self.world.as_ref() {
-            self.last_tele_rect = tele_rect_at(world, i32::from(placed.x), i32::from(placed.y))
-                .map(|rect| rect.id);
+            self.last_tele_rect =
+                tele_rect_at(world, i32::from(placed.x), i32::from(placed.y)).map(|rect| rect.id);
             self.tele_tracker_initialized = true;
+        }
+        if is_player {
+            self.record_map_arrival(
+                from_map.clone(),
+                from_map.clone(),
+                entry.to_owned(),
+                placed,
+                true,
+            );
         }
         Ok(TraversalOutcome {
             from_map: from_map.clone(),
@@ -306,10 +439,7 @@ impl GameSession {
     /// Toggle the nearest door within `range` world units of the player.
     /// Returns the door's new state. If the door is locked and the player
     /// lacks the key, returns `DoorState::Locked` and `was_locked = true`.
-    pub fn toggle_nearest_door(
-        &mut self,
-        range: i32,
-    ) -> Result<DoorOutcome, SessionError> {
+    pub fn toggle_nearest_door(&mut self, range: i32) -> Result<DoorOutcome, SessionError> {
         let player = self
             .entities()
             .find_character_by_name("P")
@@ -333,7 +463,7 @@ impl GameSession {
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].closed_position_world();
+                    let pos = door.components[0].ground_position_world();
                     let dx = pos[0] - (player.position.x as f32 / 256.0);
                     let dy = pos[1] - (player.position.y as f32 / 256.0);
                     let dist_sq = dx * dx + dy * dy;
@@ -358,26 +488,21 @@ impl GameSession {
 
         // If locked, check for key before mutating.
         let has_key = if was_locked {
-            let player_inv = self
-                .character_inventory("P")
-                .ok_or_else(|| SessionError::InvalidState("player inventory not found".to_owned()))?;
+            let player_inv = self.character_inventory("P").ok_or_else(|| {
+                SessionError::InvalidState("player inventory not found".to_owned())
+            })?;
             keys.iter().any(|key_id| {
-                player_inv
-                    .backpack
-                    .slots()
-                    .iter()
-                    .flatten()
-                    .any(|slot_id| {
-                        self.items()
-                            .get_active(*slot_id)
-                            .map(|inst| inst.def_ref)
-                            .is_ok_and(|def_ref| {
-                                self.item_db()
-                                    .get(def_ref)
-                                    .map(|def| def.id.eq_ignore_ascii_case(key_id))
-                                    .unwrap_or(false)
-                            })
-                    })
+                player_inv.backpack.slots().iter().flatten().any(|slot_id| {
+                    self.items()
+                        .get_active(*slot_id)
+                        .map(|inst| inst.def_ref)
+                        .is_ok_and(|def_ref| {
+                            self.item_db()
+                                .get(def_ref)
+                                .map(|def| def.id.eq_ignore_ascii_case(key_id))
+                                .unwrap_or(false)
+                        })
+                })
             })
         } else {
             true
@@ -391,7 +516,7 @@ impl GameSession {
             });
         }
 
-        let mut door_mut = self.entities.door_mut(door_id)?;
+        let door_mut = self.entities.door_mut(door_id)?;
 
         // Toggle state: Closed <-> Open, Locked stays unless unlocked via key.
         let new_state = match door_mut.state {
@@ -403,6 +528,10 @@ impl GameSession {
             DoorState::Locking => DoorState::Locked,
         };
         door_mut.state = new_state;
+        door_mut.closed_ratio = match new_state {
+            DoorState::Open | DoorState::Opening => 0.0,
+            DoorState::Closed | DoorState::Closing | DoorState::Locked | DoorState::Locking => 1.0,
+        };
 
         // Queue a door transition event for the tick loop.
         self.pending_events
@@ -444,7 +573,7 @@ impl GameSession {
             .into_iter()
             .filter_map(|(id, name, map, state, keys)| {
                 if let Ok(door) = self.entities.door(id) {
-                    let pos = door.components[0].closed_position_world();
+                    let pos = door.components[0].ground_position_world();
                     let dx = pos[0] - (player.position.x as f32 / 256.0);
                     let dy = pos[1] - (player.position.y as f32 / 256.0);
                     let dist_sq = dx * dx + dy * dy;
@@ -469,26 +598,21 @@ impl GameSession {
 
         // If locked, check for key before mutating.
         let has_key = if was_locked {
-            let player_inv = self
-                .character_inventory("P")
-                .ok_or_else(|| SessionError::InvalidState("player inventory not found".to_owned()))?;
+            let player_inv = self.character_inventory("P").ok_or_else(|| {
+                SessionError::InvalidState("player inventory not found".to_owned())
+            })?;
             keys.iter().any(|key_id| {
-                player_inv
-                    .backpack
-                    .slots()
-                    .iter()
-                    .flatten()
-                    .any(|slot_id| {
-                        self.items()
-                            .get_active(*slot_id)
-                            .map(|inst| inst.def_ref)
-                            .is_ok_and(|def_ref| {
-                                self.item_db()
-                                    .get(def_ref)
-                                    .map(|def| def.id.eq_ignore_ascii_case(key_id))
-                                    .unwrap_or(false)
-                            })
-                    })
+                player_inv.backpack.slots().iter().flatten().any(|slot_id| {
+                    self.items()
+                        .get_active(*slot_id)
+                        .map(|inst| inst.def_ref)
+                        .is_ok_and(|def_ref| {
+                            self.item_db()
+                                .get(def_ref)
+                                .map(|def| def.id.eq_ignore_ascii_case(key_id))
+                                .unwrap_or(false)
+                        })
+                })
             })
         } else {
             true
@@ -502,9 +626,9 @@ impl GameSession {
             });
         }
 
-        let mut door_mut = self.entities.door_mut(door_id)?;
+        let door_mut = self.entities.door_mut(door_id)?;
 
-        door_mut.state = DoorState::Open;
+        door_mut.open_direct();
         self.pending_events
             .push(crate::session::SessionEvent::DoorTransition {
                 door_id,
@@ -520,18 +644,163 @@ impl GameSession {
         })
     }
 
+    /// True when a closed or partly closed door on the current map blocks the
+    /// straight segment `from` to `to` in world units.
+    pub(crate) fn door_blocks_segment(&self, from: (i32, i32), to: (i32, i32)) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let level = world.entry().level.clone();
+        let start = [from.0 as f32, from.1 as f32];
+        let end = [to.0 as f32, to.1 as f32];
+        for door in self.entities.doors() {
+            if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
+                continue;
+            }
+            if door.closed_ratio <= 0.5 {
+                continue;
+            }
+            for component in door.components.iter().filter(|c| c.is_present()) {
+                let position = component.interpolated_position(door.closed_ratio);
+                if point_to_segment_distance_squared(position, start, end)
+                    <= DOOR_BLOCK_RADIUS * DOOR_BLOCK_RADIUS
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// List all carts on the current map with their positions.
     pub fn cart_positions(&self) -> Vec<CartView> {
         let mut views = Vec::new();
         for (id, cart) in &self.presentation.carts {
             views.push(CartView {
                 id: *id,
-                name: None,
+                name: Some(cart_name(*id)),
                 position: cart.position,
             });
         }
         views
     }
+
+    /// Current cart world position `(x, y)` in raw 24.8 world units, when the
+    /// cart exists and has a position.
+    pub fn cart_position(&self, cart_id: i32) -> Option<(i32, i32)> {
+        self.presentation
+            .carts
+            .get(&cart_id)
+            .and_then(|cart| cart.position)
+    }
+
+    /// Numeric cart ID currently ridden by the player, if any.
+    pub fn riding_cart(&self) -> Option<i32> {
+        self.riding_cart
+    }
+
+    /// Move the player onto the current position of `cart_id`. Used after
+    /// `MoveCart` moves a ridden cart.
+    pub(crate) fn sync_riding_cart_player(&mut self, cart_id: i32) -> bool {
+        let Some((x, y)) = self.cart_position(cart_id) else {
+            return false;
+        };
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let z = world.height_at(x, y).unwrap_or(0);
+        let Ok(player) = self.entities.character_by_name_mut("P") else {
+            return false;
+        };
+        player.position = WorldPosition::new(
+            x.clamp(0, i32::from(u16::MAX)) as u16,
+            y.clamp(0, i32::from(u16::MAX)) as u16,
+            z,
+        );
+        self.sync_ai_from_entities();
+        true
+    }
+
+    /// Move the ridden cart (and the player) by a raw world delta. Used by
+    /// window movement input.
+    pub(crate) fn move_riding_cart_delta(&mut self, dx: i32, dy: i32) -> bool {
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        let Some(cart_id) = self.riding_cart else {
+            return false;
+        };
+        let Some((cx, cy)) = self.cart_position(cart_id) else {
+            return false;
+        };
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let (width, height) = world.dimensions();
+        let max_x = i32::try_from(width)
+            .unwrap_or(i32::MAX / 256)
+            .saturating_mul(256)
+            .saturating_sub(1);
+        let max_y = i32::try_from(height)
+            .unwrap_or(i32::MAX / 256)
+            .saturating_mul(256)
+            .saturating_sub(1);
+        let nx = cx.saturating_add(dx).clamp(0, max_x);
+        let ny = cy.saturating_add(dy).clamp(0, max_y);
+        if nx == cx && ny == cy {
+            return false;
+        }
+        let direction = if dx.abs() >= dy.abs() {
+            if dx >= 0 { "e" } else { "w" }
+        } else if dy >= 0 {
+            "s"
+        } else {
+            "n"
+        };
+        let z = world.height_at(nx, ny).unwrap_or(0);
+        if let Some(cart) = self.presentation.carts.get_mut(&cart_id) {
+            cart.position = Some((nx, ny));
+            cart.last_direction = direction.to_owned();
+            cart.move_count = cart.move_count.saturating_add(1);
+        }
+        if let Ok(player) = self.entities.character_by_name_mut("P") {
+            player.position = WorldPosition::new(
+                nx.clamp(0, i32::from(u16::MAX)) as u16,
+                ny.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            );
+            player.facing = (dy as f32).atan2(dx as f32);
+        }
+        self.sync_ai_from_entities();
+        true
+    }
+}
+
+/// Stable display name for a numeric cart ID.
+pub(crate) fn cart_name(cart_id: i32) -> String {
+    format!("cart{cart_id}")
+}
+
+/// World-unit radius used for basic closed-door blocking in `move_player`.
+pub(crate) const DOOR_BLOCK_RADIUS: f32 = 64.0;
+
+/// Squared distance from world `point` to segment `start..end` in the X/Y plane.
+fn point_to_segment_distance_squared(point: [f32; 3], start: [f32; 2], end: [f32; 2]) -> f32 {
+    let px = point[0] - start[0];
+    let py = point[1] - start[1];
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let length_squared = dx * dx + dy * dy;
+    let t = if length_squared > 0.0 {
+        ((px * dx + py * dy) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest_x = start[0] + t * dx;
+    let closest_y = start[1] + t * dy;
+    let ex = point[0] - closest_x;
+    let ey = point[1] - closest_y;
+    ex * ex + ey * ey
 }
 
 /// Destination resolved from a `tele.dat` `linked_id` value.
@@ -540,7 +809,10 @@ enum TeleportLink {
     /// `m_<name>`: a named point (`tele.dat`/`spos.dat`) on the same map.
     SameMap { point_name: String },
     /// `t_<name>`: an entry point on another (or same) map.
-    Travel { map_level: String, entry_name: String },
+    Travel {
+        map_level: String,
+        entry_name: String,
+    },
 }
 
 /// Resolve `m_`/`t_` teleport links through `maps.dat` and the current map.
@@ -623,8 +895,7 @@ pub fn check_teleport_transitions(session: &mut GameSession) -> Option<Traversal
         let player = session.entities().find_character_by_name("P")?;
         let px = i32::from(player.position.x);
         let py = i32::from(player.position.y);
-        tele_rect_at(world, px, py)
-            .map(|rect| (rect.id, rect.linked_id))
+        tele_rect_at(world, px, py).map(|rect| (rect.id, rect.linked_id))
     };
 
     if !session.tele_tracker_initialized {
@@ -642,17 +913,13 @@ pub fn check_teleport_transitions(session: &mut GameSession) -> Option<Traversal
     let (_rect_id, linked) = current?;
     let linked = linked?;
     match resolve_teleport_link(session.maps(), &linked)? {
-        TeleportLink::SameMap { point_name } => {
-            session
-                .apply_same_map_named_teleport("P", &point_name, &linked)
-                .ok()
-        }
+        TeleportLink::SameMap { point_name } => session
+            .apply_same_map_named_teleport("P", &point_name, &linked)
+            .ok(),
         TeleportLink::Travel {
             map_level,
             entry_name,
-        } => session
-            .travel_to_map(&map_level, Some(&entry_name))
-            .ok(),
+        } => session.travel_to_map(&map_level, Some(&entry_name)).ok(),
     }
 }
 
@@ -660,6 +927,33 @@ pub fn check_teleport_transitions(session: &mut GameSession) -> Option<Traversal
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{GameSession, SessionConfig};
-    use std::path::Path;
+
+    #[test]
+    fn map_arrival_status_messages_distinguish_same_map_and_travel() {
+        let travel = MapArrival {
+            sequence: 1,
+            from_map: "demo".to_owned(),
+            to_map: "thard".to_owned(),
+            entry: "TD_TP".to_owned(),
+            player_position: WorldPosition::default(),
+            tick: 3,
+            fade_started: true,
+        };
+        assert!(!travel.is_same_map());
+        assert_eq!(travel.status_message(), "Entered thard (TD_TP)");
+        let same = MapArrival {
+            from_map: "demo".to_owned(),
+            to_map: "demo".to_owned(),
+            entry: "m_DM_start".to_owned(),
+            ..travel
+        };
+        assert!(same.is_same_map());
+        assert_eq!(same.status_message(), "Moved to m_DM_start");
+    }
+
+    #[test]
+    fn cart_names_are_stable_per_numeric_id() {
+        assert_eq!(cart_name(0), "cart0");
+        assert_eq!(cart_name(6), "cart6");
+    }
 }

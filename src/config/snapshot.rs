@@ -77,6 +77,7 @@ pub fn effective_option_value(effective: &EffectiveSettings, key: &str) -> Optio
         "display.window_persist" => effective.display.window_persist.to_string(),
         "qol.key_rebinding" => effective.qol.key_rebinding.to_string(),
         "qol.mouse_sensitivity" => effective.qol.mouse_sensitivity.to_string(),
+        "qol.invert_x" => effective.qol.invert_x.to_string(),
         "qol.invert_y" => effective.qol.invert_y.to_string(),
         "qol.pointer_capture" => effective.qol.pointer_capture.to_string(),
         "qol.dialogue_log" => effective.qol.dialogue_log.to_string(),

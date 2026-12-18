@@ -519,6 +519,7 @@ music = 0.25
 
 [qol]
 dialogue_log = true
+invert_x = true
 inventory_sort = "name"
 inventory_filter = true
 item_tooltips = true
@@ -526,6 +527,18 @@ item_tooltips = true
     );
     let mut options = OptionsState::from_settings(&ctx.resolved.effective);
     assert_eq!(options.selected_label(), Some("Profile"));
+    let option_value = |state: &OptionsState, wanted: &str| {
+        state.lines.iter().find_map(|line| match line {
+            opensoulbringer::app::screens::OptionsLine::Item { label, value }
+                if label == wanted =>
+            {
+                Some(value.clone())
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(option_value(&options, "Invert X").as_deref(), Some("on"));
+    assert_eq!(option_value(&options, "Invert Y").as_deref(), Some("off"));
     options.move_selection(1);
     assert_eq!(options.selected_label(), Some("Schema version"));
     // Headings are skipped.

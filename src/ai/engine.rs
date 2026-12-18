@@ -410,6 +410,21 @@ impl AiEngine {
         self.rng.state()
     }
 
+    /// Restore the wander RNG state from a saved snapshot.
+    pub fn set_rng_state(&mut self, state: u64) {
+        self.rng.set_state(state);
+    }
+
+    /// Next actor ID that will be allocated by [`AiEngine::spawn_actor`].
+    pub fn next_actor_id(&self) -> u32 {
+        self.next_actor_id
+    }
+
+    /// Restore the monotonic next-actor ID allocator.
+    pub fn set_next_actor_id(&mut self, next: u32) {
+        self.next_actor_id = next.max(1);
+    }
+
     pub fn set_nav_grid(&mut self, grid: NavGrid) {
         self.nav = Some(Box::new(grid));
     }

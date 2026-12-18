@@ -129,6 +129,54 @@ impl EntityStore {
         Ok(id)
     }
 
+    /// Spawn a character with a specific saved ID (for save/state restore).
+    pub fn restore_character(
+        &mut self,
+        id: CharacterId,
+        spawn: CharacterSpawn,
+    ) -> Result<CharacterId, EntityError> {
+        if id.0 == 0 {
+            return Err(EntityError::InvalidRecordData {
+                kind: "character",
+                message: "character ID must be nonzero".to_owned(),
+            });
+        }
+        let key = name_key(&spawn.script_id);
+        if self.char_names.contains_key(&key) {
+            return Err(EntityError::DuplicateCharacter(spawn.script_id));
+        }
+        if self.characters.contains_key(&id) {
+            return Err(EntityError::InvalidRecordData {
+                kind: "character",
+                message: format!("character ID {} is already in use", id.0),
+            });
+        }
+        let serial_id = spawn.serial_id.unwrap_or(self.next_character_serial);
+        let character = Character::from_spawn(id, serial_id, spawn)?;
+        self.next_character_id = self.next_character_id.max(id.0.saturating_add(1)).max(1);
+        self.next_character_serial = self.next_character_serial.max(serial_id.saturating_add(1));
+        self.characters.insert(id, character);
+        self.char_names.insert(key, id);
+        Ok(id)
+    }
+
+    /// Next character ID that will be assigned by [`EntityStore::spawn_character`].
+    pub fn next_character_id(&self) -> u32 {
+        self.next_character_id
+    }
+
+    /// Restore the monotonic next-character ID allocator.
+    pub fn set_next_character_id(&mut self, next: u32) -> Result<(), EntityError> {
+        if next == 0 || self.characters.keys().any(|id| id.0 >= next) {
+            return Err(EntityError::InvalidRecordData {
+                kind: "character",
+                message: format!("next character ID {next} collides with an active character"),
+            });
+        }
+        self.next_character_id = next;
+        Ok(())
+    }
+
     /// Spawn a character from a registered definition.
     pub fn spawn_character_from_definition(
         &mut self,
@@ -583,6 +631,32 @@ impl EntityStore {
             .iter()
             .enumerate()
             .filter(|(_, def)| def.map.eq_ignore_ascii_case(map) && def.visible && !def.placed)
+            .map(|(index, _)| index)
+            .collect();
+        let mut spawned = Vec::new();
+        for index in indices {
+            let def = self.object_placements[index].clone();
+            let ids = self.spawn_from_object_placement(&def, map, ctx)?;
+            self.object_placements[index].placed = true;
+            spawned.extend(ids);
+        }
+        Ok(spawned)
+    }
+
+    /// Spawn every top-level object placement for a map, including placements
+    /// whose `visible`/reveal flag is still false. Used by the session world
+    /// interaction layer so NWOBJ containers and loose items are available
+    /// without requiring an unavailable script `Reveal`.
+    pub fn spawn_all_map_objects(
+        &mut self,
+        map: &str,
+        ctx: &mut dyn EntityContext,
+    ) -> Result<Vec<ObjectId>, EntityError> {
+        let indices: Vec<usize> = self
+            .object_placements
+            .iter()
+            .enumerate()
+            .filter(|(_, def)| def.map.eq_ignore_ascii_case(map) && !def.placed)
             .map(|(index, _)| index)
             .collect();
         let mut spawned = Vec::new();

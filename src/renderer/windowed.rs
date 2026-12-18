@@ -29,6 +29,7 @@ struct VertexOutput {
 struct PresentParams {
     source_size: vec2<f32>,
     dest_size: vec2<f32>,
+    gamma_info: vec4<f32>,
 }
 
 @vertex
@@ -49,9 +50,18 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 @group(0) @binding(1) var source_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: PresentParams;
 
+fn apply_gamma(color: vec4<f32>) -> vec4<f32> {
+    let gamma = max(params.gamma_info.x, 0.01);
+    if abs(gamma - 1.0) < 0.0001 {
+        return color;
+    }
+    let corrected = pow(max(color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / gamma));
+    return vec4<f32>(corrected, color.a);
+}
+
 @fragment
 fn fs_linear(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(source_texture, source_sampler, input.uv);
+    return apply_gamma(textureSample(source_texture, source_sampler, input.uv));
 }
 
 @fragment
@@ -68,7 +78,7 @@ fn fs_sharp_bilinear(input: VertexOutput) -> @location(0) vec4<f32> {
     let ramp = clamp((abs(d) - limit) / span, vec2<f32>(0.0), vec2<f32>(1.0)) * 0.5;
     let sharp_s = nearest + sign(d) * ramp;
     let sharp_uv = (sharp_s + vec2<f32>(0.5)) / src_size;
-    return textureSample(source_texture, source_sampler, sharp_uv);
+    return apply_gamma(textureSample(source_texture, source_sampler, sharp_uv));
 }
 "#;
 
@@ -286,7 +296,7 @@ fn create_present_pipelines(
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: std::num::NonZeroU64::new(16),
+                    min_binding_size: std::num::NonZeroU64::new(32),
                 },
                 count: None,
             },
@@ -343,6 +353,7 @@ pub struct WindowPresenter {
     sampler: wgpu::Sampler,
     params_buffer: wgpu::Buffer,
     present_options: PresentOptions,
+    gamma: f32,
 }
 
 impl WindowPresenter {
@@ -432,7 +443,7 @@ impl WindowPresenter {
         let sampler = renderer.sampler_linear().clone();
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("renderer-present-params"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -446,12 +457,28 @@ impl WindowPresenter {
             sampler,
             params_buffer,
             present_options,
+            gamma: 1.0,
         })
     }
 
     /// Present-pass options currently used by this presenter.
     pub fn present_options(&self) -> PresentOptions {
         self.present_options
+    }
+
+    /// Set the output gamma applied to the presented surface. `1.0` is
+    /// neutral; values above `1.0` brighten and values below `1.0` darken.
+    /// This affects only windowed presentation, never offscreen/headless
+    /// replay frames.
+    pub fn set_gamma(&mut self, gamma: f32) {
+        if gamma.is_finite() {
+            self.gamma = gamma.clamp(0.25, 4.0);
+        }
+    }
+
+    /// Current present-pass gamma value.
+    pub fn gamma(&self) -> f32 {
+        self.gamma
     }
 
     /// Current destination content rectangle for the given renderer output.
@@ -514,11 +541,15 @@ impl WindowPresenter {
         if rect.width == 0 || rect.height == 0 {
             return Ok(());
         }
-        let params: [f32; 4] = [
+        let params: [f32; 8] = [
             source_width as f32,
             source_height as f32,
             rect.width as f32,
             rect.height as f32,
+            self.gamma,
+            0.0,
+            0.0,
+            0.0,
         ];
         renderer
             .queue()

@@ -10,16 +10,21 @@ use crate::audio::{
     AudioVolumes, CutsceneEndReason, CutsceneEvent, CutsceneFrameSource, FlagsFile,
     SelectedSoundBackend, SfxPlayOptions, SoundBackend, WavTable, load_flags, should_play_intro,
 };
+use crate::combat::CombatEvent;
 use crate::config::root::find_child_ci;
 use crate::config::{
     CliOverrides, Config, ConfigEnv, DisplaySection, LanguageSetting, QolSection, ResolveRequest,
     ResolvedConfig, SaveSection, normalize_root,
 };
 use crate::dialogue::load_uni_dictionary;
-use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
+use crate::entity::CharacterId;
+use crate::inventory::{ItemClass, ItemDef};
+use crate::render3d::{
+    CURSOR_DEST, HudMessageState, HudWeapon, HudWeaponKind, quantize_rgb565_buffer,
+};
 use crate::renderer::{
     Color, FilterMode, PresentOptions, PresentRect, Quad, Rect, Renderer, RgbaFrame, TextureId,
-    present_rect,
+    UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, present_rect,
 };
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QuickSaveMetadata, SaveDat, WriteOptions,
@@ -28,8 +33,9 @@ use crate::save::{
 };
 use crate::session::{GameSession, SessionConfig};
 use crate::text::{
-    DialogueRenderOptions, DialogueView as TextDialogueView, HudView as TextHudView, TextUiAssets,
-    choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
+    DialogueRenderOptions, DialogueView as TextDialogueView, FontRole, HudView as TextHudView,
+    TextStyle, TextUiAssets, choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
+    draw_role_text,
 };
 use crate::world::{WorldRenderResources, draw_world_snapshot};
 
@@ -584,19 +590,232 @@ pub fn load_ui_assets(renderer: &mut Renderer, data_dir: &Path) -> Result<TextUi
     TextUiAssets::load(renderer, data_dir).map_err(|error| error.to_string())
 }
 
+fn health_fraction(character: &crate::entity::Character) -> f32 {
+    if character.max_hp > 0 {
+        f32::from(character.hp) / f32::from(character.max_hp)
+    } else {
+        0.0
+    }
+    .clamp(0.0, 1.0)
+}
+
+fn enemy_character_alive(session: &GameSession, id: CharacterId, player: CharacterId) -> bool {
+    id != player
+        && session
+            .entities()
+            .find_character(id)
+            .is_some_and(|character| character.is_alive())
+}
+
+/// Resolve the enemy health fraction shown in the HUD.
+///
+/// Order: the player's explicit AI target when it is a living non-player
+/// character, then the last living target damaged by the player in the recent
+/// combat log, then the nearest living non-player character that is engaged in
+/// combat or targeting the player. Dead targets are skipped so a kill clears or
+/// moves the bar. Read-only: only session snapshots/entity/AI/combat state are
+/// read.
+pub fn enemy_health_from_session(session: &GameSession) -> Option<f32> {
+    let player = session.entities().find_character_by_name("P")?;
+    if !player.is_alive() {
+        return None;
+    }
+    let player_id = player.id;
+    let player_position = player.position;
+    let target = player
+        .ai
+        .target
+        .filter(|id| enemy_character_alive(session, *id, player_id))
+        .or_else(|| {
+            session
+                .recent_combat_events()
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    CombatEvent::DamageApplied {
+                        target,
+                        source: Some(source),
+                        ..
+                    } if *source == player_id.0 => {
+                        let id = CharacterId(*target);
+                        enemy_character_alive(session, id, player_id).then_some(id)
+                    }
+                    _ => None,
+                })
+        })
+        .or_else(|| {
+            let actors: Vec<_> = session.ai().actors().collect();
+            let player_actor_id = actors
+                .iter()
+                .find(|actor| actor.character.0 == player_id.0)
+                .map(|actor| actor.id);
+            let actor_character = |actor_id: crate::ai::ActorId| {
+                actors
+                    .iter()
+                    .find(|actor| actor.id == actor_id)
+                    .map(|actor| CharacterId(actor.character.0))
+            };
+            let engaged: std::collections::BTreeSet<CharacterId> = actors
+                .iter()
+                .filter_map(|actor| {
+                    let id = CharacterId(actor.character.0);
+                    if id == player_id || !enemy_character_alive(session, id, player_id) {
+                        return None;
+                    }
+                    let targeting_player = actor
+                        .target
+                        .and_then(actor_character)
+                        .is_some_and(|target| target == player_id)
+                        || player_actor_id
+                            .is_some_and(|player_actor| actor.target == Some(player_actor));
+                    let character_targets_player = session
+                        .entities()
+                        .find_character(id)
+                        .and_then(|character| character.ai.target)
+                        .is_some_and(|target| target == player_id);
+                    (actor.in_combat() || targeting_player || character_targets_player)
+                        .then_some(id)
+                })
+                .collect();
+            session
+                .entities()
+                .characters()
+                .filter(|character| engaged.contains(&character.id))
+                .min_by(|left, right| {
+                    let distance = |character: &crate::entity::Character| {
+                        let dx = i64::from(i32::from(character.position.x))
+                            - i64::from(i32::from(player_position.x));
+                        let dy = i64::from(i32::from(character.position.y))
+                            - i64::from(i32::from(player_position.y));
+                        dx * dx + dy * dy
+                    };
+                    distance(left)
+                        .cmp(&distance(right))
+                        .then_with(|| left.id.cmp(&right.id))
+                })
+                .map(|character| character.id)
+        })?;
+    session
+        .entities()
+        .find_character(target)
+        .filter(|character| character.is_alive())
+        .map(health_fraction)
+}
+
+/// Active HUD messages in script order, skipping empty/expired entries.
+pub fn hud_messages_from_session(session: &GameSession) -> Vec<HudMessageState> {
+    session
+        .presentation()
+        .hud_messages
+        .iter()
+        .filter(|message| {
+            !message.text.trim().is_empty() && message.remaining_ticks.unwrap_or(1) > 0
+        })
+        .map(|message| HudMessageState {
+            text: message.text.clone(),
+            remaining_ticks: message.remaining_ticks,
+        })
+        .collect()
+}
+
+/// Latest active HUD message text used by the legacy text HUD box.
+pub fn active_hud_message_from_session(session: &GameSession) -> Option<String> {
+    session
+        .presentation()
+        .hud_messages
+        .iter()
+        .rev()
+        .find(|message| !message.text.trim().is_empty() && message.remaining_ticks.unwrap_or(1) > 0)
+        .map(|message| message.text.clone())
+}
+
+fn weapon_kind_for_def(def: &ItemDef) -> HudWeaponKind {
+    if def.class == ItemClass::Bow {
+        return match def.ammo_class {
+            2 => HudWeaponKind::Crossbow,
+            _ => HudWeaponKind::Bow,
+        };
+    }
+    match def.flags.weapon_subtype() {
+        Some(0) | Some(1) => HudWeaponKind::Sword,
+        Some(2) => HudWeaponKind::Dagger,
+        Some(3) => HudWeaponKind::Axe,
+        Some(4) => HudWeaponKind::Blunt,
+        Some(5) => HudWeaponKind::Spear,
+        _ if def.class == ItemClass::MeleeWeapon => HudWeaponKind::Other,
+        _ => HudWeaponKind::Other,
+    }
+}
+
+fn weapon_variant(object_id: &str) -> u8 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in object_id.bytes() {
+        hash ^= u32::from(byte.to_ascii_lowercase());
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    (hash % 4) as u8
+}
+
+/// Resolve the equipped/held item shown in the HUD weapon box.
+///
+/// The right-hand `held` slot (`+0x174`) is preferred because `MakeHeld`
+/// updates it immediately; the equipped/drawn mirror (`+0x178`) is the
+/// fallback. A non-weapon held item still renders through the generic item
+/// marker. Read-only from the session inventory/pool/item database.
+pub fn hud_weapon_from_session(session: &GameSession) -> Option<HudWeapon> {
+    let inventory = session.character_inventory("P")?;
+    let equipment = &inventory.equipment;
+    let (item_id, held) = if let Some(id) = equipment.held {
+        (id, true)
+    } else if let Some(id) = equipment.equipped_mirror {
+        (id, false)
+    } else {
+        return None;
+    };
+    let instance = session.items().get_active(item_id).ok()?;
+    let def = session.item_db().get(instance.def_ref)?;
+    let name_key = {
+        let identified = def.identified_name_key.trim();
+        if identified.is_empty() {
+            def.unidentified_name_key.trim()
+        } else {
+            identified
+        }
+    };
+    Some(HudWeapon {
+        item_id: Some(item_id.0),
+        object_id: def.id.clone(),
+        name_key: name_key.to_owned(),
+        kind: weapon_kind_for_def(def),
+        held,
+        variant: weapon_variant(&def.id),
+    })
+}
+
+/// Compass needle heading in radians clockwise from screen up.
+///
+/// The needle reflects the player's facing with north (`-PI/2`) pointing up.
+/// The exact original compass/trapped-needle rule remains open research.
+pub fn compass_needle_from_session(session: &GameSession) -> f32 {
+    let facing = session
+        .entities()
+        .find_character_by_name("P")
+        .map(|character| character.facing)
+        .filter(|facing| facing.is_finite())
+        .unwrap_or(0.0);
+    let angle = facing + std::f32::consts::FRAC_PI_2;
+    let two_pi = std::f32::consts::TAU;
+    let mut wrapped = (angle + std::f32::consts::PI).rem_euclid(two_pi) - std::f32::consts::PI;
+    if wrapped == -std::f32::consts::PI {
+        wrapped = std::f32::consts::PI;
+    }
+    wrapped
+}
+
 /// Build the HUD view from the live session player character.
 pub fn hud_view_from_session(session: &GameSession) -> TextHudView {
     let player = session.entities().find_character_by_name("P");
-    let health = player
-        .map(|character| {
-            if character.max_hp > 0 {
-                f32::from(character.hp) / f32::from(character.max_hp)
-            } else {
-                0.0
-            }
-        })
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0);
+    let health = player.map(health_fraction).unwrap_or(1.0);
     let mana = player
         .map(|character| {
             if character.secondary[1] > 0 {
@@ -607,24 +826,146 @@ pub fn hud_view_from_session(session: &GameSession) -> TextHudView {
         })
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
-    let enemy_health = session
-        .entities()
-        .characters()
-        .find(|character| !character.script_id.eq_ignore_ascii_case("P") && character.is_alive())
-        .map(|character| {
-            if character.max_hp > 0 {
-                f32::from(character.hp) / f32::from(character.max_hp)
-            } else {
-                0.0
-            }
-        })
-        .map(|value| value.clamp(0.0, 1.0));
     TextHudView {
         health,
         mana,
-        enemy_health,
-        message: None,
+        enemy_health: enemy_health_from_session(session),
+        message: active_hud_message_from_session(session),
     }
+}
+
+/// True when the HUD and its software cursor are visible. `PhotoOn` hides the
+/// gameplay HUD for a clean photo view while dialogue remains visible.
+pub fn hud_visible_from_session(session: &GameSession) -> bool {
+    !session.presentation().ui_toggles.photo_mode
+}
+
+/// Draw the full-canvas fade overlay from `session.presentation().fade`.
+///
+/// The overlay is black with alpha derived from the fade level (`0..=100`).
+/// A transparent fade issues no draw command so existing parity frames stay
+/// byte-identical.
+pub fn draw_fade_overlay(renderer: &mut Renderer, session: &GameSession) -> Result<(), String> {
+    let fade = &session.presentation().fade;
+    if !fade.is_visible() {
+        return Ok(());
+    }
+    let alpha = fade.alpha();
+    if alpha == 0 {
+        return Ok(());
+    }
+    renderer
+        .draw_ui_rect(
+            Rect::new(0.0, 0.0, UI_CANVAS_WIDTH as f32, UI_CANVAS_HEIGHT as f32),
+            Color::rgba(0, 0, 0, alpha),
+        )
+        .map_err(|error| format!("fade overlay draw failed: {error}"))
+}
+
+/// Teleport point names on the active map (`tele.dat` order).
+pub fn teleport_name_labels(session: &GameSession) -> Vec<String> {
+    session
+        .map()
+        .map(|world| {
+            world
+                .text()
+                .tele
+                .iter()
+                .map(|point| point.id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Draw the `ShowTeleportNames` debug overlay when enabled.
+pub fn draw_teleport_names_overlay(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+) -> Result<(), String> {
+    if !session.presentation().ui_toggles.teleport_names_visible {
+        return Ok(());
+    }
+    let labels = teleport_name_labels(session);
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let row_height = 16.0f32;
+    let rows = labels.len().min(12);
+    let panel_width = 240.0f32;
+    renderer
+        .draw_ui_rect(
+            Rect::new(8.0, 8.0, panel_width, rows as f32 * row_height + 6.0),
+            Color::rgba(8, 10, 16, 190),
+        )
+        .map_err(|error| format!("teleport names panel draw failed: {error}"))?;
+    for (index, label) in labels.iter().take(rows).enumerate() {
+        let y = 11.0 + index as f32 * row_height;
+        renderer
+            .draw_ui_rect(
+                Rect::new(14.0, y + 4.0, 6.0, 6.0),
+                Color::rgb(140, 220, 255),
+            )
+            .map_err(|error| format!("teleport name marker draw failed: {error}"))?;
+        if let Some(assets) = ui {
+            let rect = Rect::new(26.0, y, panel_width - 24.0, row_height);
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Tooltip,
+                640,
+                label,
+                rect,
+                &TextStyle::left().with_color(Color::WHITE),
+            )
+            .map_err(|error| format!("teleport name text draw failed: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Draw the active script HUD message box over the render3d HUD.
+pub fn draw_hud_message_overlay(
+    renderer: &mut Renderer,
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+) -> Result<(), String> {
+    if !hud_visible_from_session(session) {
+        return Ok(());
+    }
+    let Some(message) = session.presentation().hud_messages.last() else {
+        return Ok(());
+    };
+    let Some(assets) = ui else {
+        return Ok(());
+    };
+    let box_rect = Rect::new(140.0, 390.0, 360.0, 22.0);
+    renderer
+        .draw_ui_rect(box_rect, Color::rgba(12, 10, 16, 230))
+        .map_err(|error| format!("HUD message box draw failed: {error}"))?;
+    renderer
+        .draw_ui_rect(
+            Rect::new(box_rect.x, box_rect.y, box_rect.width, 1.0),
+            Color::rgb(168, 138, 72),
+        )
+        .map_err(|error| format!("HUD message border draw failed: {error}"))?;
+    let text_rect = Rect::new(
+        box_rect.x + 4.0,
+        box_rect.y + 2.0,
+        box_rect.width - 8.0,
+        box_rect.height - 4.0,
+    );
+    draw_role_text(
+        renderer,
+        assets,
+        FontRole::Tooltip,
+        640,
+        &message.text,
+        text_rect,
+        &TextStyle::centered().with_color(Color::WHITE),
+    )
+    .map_err(|error| format!("HUD message text draw failed: {error}"))?;
+    Ok(())
 }
 
 /// Build a text-overlay dialogue view from the live session, or `None` when no
@@ -709,8 +1050,13 @@ pub fn draw_session_overlays_with_options(
     let Some(assets) = ui else {
         return Ok(());
     };
-    let hud = hud_view_from_session(session);
-    draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
+    if hud_visible_from_session(session) {
+        let mut hud = hud_view_from_session(session);
+        if let Some(message) = hud.message.take() {
+            hud.message = Some(assets.localizer.resolve(&message).into_owned());
+        }
+        draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
+    }
     if let Some(mut dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
         let portrait = session.dialogue_view().portrait;
         dialogue.portrait_texture = assets.portrait_texture(renderer, portrait.as_deref());
@@ -759,10 +1105,12 @@ pub fn render_session_frame(
                     DialogueRenderOptions::default(),
                 )
                 .map_err(AppError::runtime)?;
+                draw_hud_message_overlay(renderer, session, ui).map_err(AppError::runtime)?;
             } else {
                 draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
                     .map_err(AppError::runtime)?;
             }
+            draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
         }
         None => {
             let snapshot = session.map_snapshot().map_err(|error| {
@@ -775,8 +1123,10 @@ pub fn render_session_frame(
                 .map_err(|error| AppError::runtime(format!("world draw failed: {error}")))?;
             draw_session_overlays(renderer, session, ui, hovered_row, number_choices)
                 .map_err(AppError::runtime)?;
+            draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
         }
     }
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     let frame = renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;

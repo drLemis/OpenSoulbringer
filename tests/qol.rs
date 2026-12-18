@@ -328,10 +328,36 @@ fn mouse_and_pointer_capture_helpers_honor_qol_math() {
     assert!(defaults.is_default());
     assert_eq!(defaults.apply_delta((12.0, -6.0)), (12.0, -6.0));
 
-    qol.mouse_sensitivity = 2.0;
+    qol.invert_x = true;
+    let invert_x = MouseSettings::from_qol(&qol);
+    assert!(!invert_x.is_default());
+    assert_eq!(invert_x.apply_delta((12.0, -6.0)), (-12.0, -6.0));
+
+    qol.invert_x = false;
     qol.invert_y = true;
-    let configured = MouseSettings::from_qol(&qol);
-    assert_eq!(configured.apply_delta((12.0, -6.0)), (24.0, 12.0));
+    let invert_y = MouseSettings::from_qol(&qol);
+    assert_eq!(invert_y.apply_delta((12.0, -6.0)), (12.0, 6.0));
+
+    qol.invert_x = true;
+    qol.invert_y = true;
+    let both = MouseSettings::from_qol(&qol);
+    assert_eq!(both.apply_delta((12.0, -6.0)), (-12.0, 6.0));
+
+    qol.mouse_sensitivity = 2.0;
+    qol.invert_x = true;
+    qol.invert_y = false;
+    let scaled_x = MouseSettings::from_qol(&qol);
+    assert_eq!(scaled_x.apply_delta((12.0, -6.0)), (-24.0, -12.0));
+
+    qol.invert_x = false;
+    qol.invert_y = true;
+    let scaled_y = MouseSettings::from_qol(&qol);
+    assert_eq!(scaled_y.apply_delta((12.0, -6.0)), (24.0, 12.0));
+
+    qol.invert_x = true;
+    qol.invert_y = true;
+    let scaled_both = MouseSettings::from_qol(&qol);
+    assert_eq!(scaled_both.apply_delta((12.0, -6.0)), (-24.0, 12.0));
 
     let mut capture = PointerCaptureState::new(qol.pointer_capture);
     assert!(!capture.enabled());

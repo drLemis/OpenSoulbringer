@@ -28,21 +28,25 @@ pub use compose::{
     snow_particles,
 };
 pub use hud::{
-    CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES, HudAssets, HudState, HudTileSpec,
-    SLOT_DOT_COLOR, SLOT_DOT_POSITIONS, draw_hud, standard_hud_tiles,
+    COMPASS_DEST, COMPASS_SOURCE_PIXELS, CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES,
+    HudAssets, HudMessageState, HudState, HudTileSpec, HudWeapon, HudWeaponKind,
+    MAX_VISIBLE_HUD_MESSAGES, MESSAGE_BOX_BOTTOM, MESSAGE_BOX_MAX_WIDTH, SLOT_DOT_COLOR,
+    SLOT_DOT_POSITIONS, draw_hud, standard_hud_tiles,
 };
 pub use objects::{
     ObFace, ObHeaderCounts, ObModel, ObObjectDef, ObVertex, ObjectBatch, ObjectMesh,
     ObjectRenderOptions, ObjectRenderStats, build_objects, build_objects_with_models,
-    draw_object_mesh, face_screen_area, load_models, ob_uv_to_normalized, transform_ob_vertex,
+    build_objects_with_placements, draw_object_mesh, face_screen_area, load_models,
+    ob_uv_to_normalized, transform_ob_vertex,
 };
 pub use pages::{
     LevelPageTable, Palette, TextureCache, TexturePage, decode_b16_page_rgba,
     quantize_rgb565_buffer,
 };
 pub use sprites::{
-    CharacterPages, CharacterProfile, PartParameter, SelectedPart, SpriteCache, SpriteQuad,
-    Ty7Part, Ty7Record, compose_character_sprites, parse_parameter_text, select_profile_frames,
+    CharacterAnimationPose, CharacterPages, CharacterProfile, PartParameter, SelectedPart,
+    SpriteCache, SpriteQuad, Ty7Part, Ty7Record, compose_character_sprites,
+    compose_character_sprites_animated, parse_parameter_text, select_profile_frames,
     sprite_quad_for_part,
 };
 pub use terrain::{

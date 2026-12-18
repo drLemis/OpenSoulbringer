@@ -9,11 +9,13 @@
 //! supported command/predicate table, loop rules, and save mapping.
 
 mod ai_combat;
+mod animation;
 mod audio_state;
 mod config;
 mod error;
 mod events;
 mod host;
+mod interaction;
 mod persistence;
 mod presentation;
 mod script_state;
@@ -26,7 +28,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest};
+use crate::ai::{ActorId, AiConfig, AiEngine, AttackRequest as AiAttackRequest, WorldPoint};
+use crate::animation::{AnimationRuntime, SESSION_TICK_MS};
 use crate::audio::{AudioEngine, AudioEvent, AudioSnapshot, NullSoundBackend, WavTable, WsfxTable};
 use crate::combat::{CombatEvent, CombatState, MsVcRand, RewardHook};
 use crate::data::nwobj::{NwObjFile, parse_file as parse_nwobj_file};
@@ -37,8 +40,9 @@ use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
 use crate::inventory::{
-    CharacterInventory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot,
-    ItemId, ItemPool, ItemUseOutcome, Shop,
+    CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses, InventoryError,
+    ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime, ItemEffectSnapshot, ItemId,
+    ItemPool, ItemUseOutcome, Shop, UnequipOutcome,
 };
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
@@ -48,12 +52,18 @@ use crate::script::{ScriptCursor, ScriptVM, StepOutcome, Value, VmError, VmOptio
 use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 
 pub use ai_combat::{
-    PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
-    PlayerInteractOutcome,
+    CombatTargetInfo, CombatTargetState, PLAYER_ATTACK_COMMAND, PLAYER_ATTACK_RANGE,
+    PLAYER_INTERACT_RANGE, PlayerAttackOutcome, PlayerInteractOutcome, TargetSelectionOutcome,
 };
+use audio_state::SessionAudio;
 pub use config::{ScriptToggles, SessionConfig};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
+use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
+pub use interaction::{
+    ContainerItemView, ContainerRef, ContainerSlotRef, ContainerView, WORLD_INTERACT_RANGE,
+    WorldInteractionOutcome, WorldTarget, WorldTargetKind,
+};
 pub use presentation::{
     AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
     ControlSpec, ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState,
@@ -61,8 +71,8 @@ pub use presentation::{
     FilterRecord, FireRecord, HudMessage, HudMessageRecord, InlineFilterRecord, LightRadiusState,
     LiquidState, McapOverride, MessagePumpState, PresentationState, QuestEntry, QuestLog,
     ScheduledNotification, SequenceMode, SequenceState, ShopPanelState, SightTriggerRecord,
-    SpecialControlRecord, SpellPanelState, SwapRecord, SwordState, TeleportMoveRecord,
-    TeleportState, UiPanelState, UiToggles, WeatherCue, WeatherState,
+    SpecialControlRecord, SpellPanelState, SwapRecord, SwordState, TRANSITION_FADE_TICKS,
+    TeleportMoveRecord, TeleportState, UiPanelState, UiToggles, WeatherCue, WeatherState,
 };
 pub use script_state::{
     CharsetTable, HexCompassList, HexStoneEntry, HexStoneStore, MacroEntry, MacroStore,
@@ -75,11 +85,12 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
-use audio_state::SessionAudio;
-use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
+pub use traversal::{
+    CartView, DoorOutcome, MAP_ARRIVAL_FADE_TICKS, MapArrival, TraversalOutcome,
+    check_teleport_transitions,
+};
 
 /// Small deterministic splitmix64 generator owned by the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +162,9 @@ pub struct GameSession {
     rng: DeterministicRng,
     last_random: u64,
     ai: AiEngine,
+    /// Deterministic per-actor animation state (outside `GameSnapshot` so
+    /// existing replay checkpoint hashes stay stable).
+    animations: AnimationRuntime,
     combat: CombatState,
     combat_rng: MsVcRand,
     /// Global level-up point counter analogous to `DAT_006b84b4`.
@@ -162,6 +176,8 @@ pub struct GameSession {
     item_effects: ItemEffectRuntime,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
+    /// Manual/app combat target selection (transient; not saved).
+    combat_target_state: CombatTargetState,
     pending_rewards: Vec<RewardHook>,
     combat_event_log: Vec<CombatEvent>,
     baseline_save: Option<SaveData>,
@@ -171,6 +187,18 @@ pub struct GameSession {
     /// Teleport trigger rectangle tracking (transient; not saved).
     tele_tracker_initialized: bool,
     last_tele_rect: Option<String>,
+    /// Monotonic map-arrival counter (transient; not saved).
+    arrival_sequence: u64,
+    /// Latest map arrival/teleport lifecycle record (transient; not saved).
+    last_arrival: Option<MapArrival>,
+    /// Numeric cart ID currently ridden by the player (transient).
+    pub(crate) riding_cart: Option<i32>,
+    /// Current nearest/selected world interaction target (transient UI state).
+    world_target: Option<WorldTarget>,
+    /// Currently opened/searched container view (transient UI state).
+    open_container: Option<ContainerView>,
+    /// Entity objects removed by interaction; persisted via `s_live.json`.
+    world_removed_objects: Vec<crate::save::LiveWorldObjectRemoval>,
     release: ReleaseBlock,
     last_saved_slot: Option<i32>,
     loaded_slot: Option<i32>,
@@ -268,6 +296,7 @@ impl GameSession {
             rng,
             last_random: 0,
             ai,
+            animations: AnimationRuntime::new(),
             combat: CombatState::new(),
             combat_rng,
             skill_points: 0,
@@ -275,6 +304,7 @@ impl GameSession {
             item_effects: ItemEffectRuntime::new(),
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
+            combat_target_state: CombatTargetState::default(),
             pending_rewards: Vec::new(),
             combat_event_log: Vec::new(),
             baseline_save: None,
@@ -283,6 +313,12 @@ impl GameSession {
             last_teleport: LastTeleport::new(0, ""),
             tele_tracker_initialized: false,
             last_tele_rect: None,
+            arrival_sequence: 0,
+            last_arrival: None,
+            riding_cart: None,
+            world_target: None,
+            open_container: None,
+            world_removed_objects: Vec::new(),
             release: ReleaseBlock::from_marker("*RELEASE*"),
             last_saved_slot: None,
             loaded_slot: None,
@@ -400,19 +436,141 @@ impl GameSession {
     }
 
     /// Equip an item into a character's matching equipment slot.
+    ///
+    /// Armor/accessory definitions use the verified T32 slot map. Weapons do
+    /// not use T32: they are placed in the held/drawn pointers (`+0x174` and
+    /// `+0x178`) and the returned outcome uses [`EQUIP_SLOT_HELD`] as its slot.
     pub fn equip_item(
         &mut self,
         character: &str,
         item: ItemId,
-    ) -> Result<crate::inventory::EquipOutcome, SessionError> {
+    ) -> Result<EquipOutcome, SessionError> {
+        if self.inventory.find(character).is_none() {
+            return Err(SessionError::MissingEntity {
+                name: character.to_owned(),
+            });
+        }
+        let def_ref = self.items.get_active(item)?.def_ref;
+        let category = self.item_db.require(def_ref)?.category;
         let entry =
             self.inventory
                 .find_mut(character)
                 .ok_or_else(|| SessionError::MissingEntity {
                     name: character.to_owned(),
                 })?;
+        if category == ItemCategory::Weapon {
+            let previous = entry.equipment.held;
+            entry.equipment.make_held(Some(item));
+            entry.equipment.sync_equipped_mirror();
+            let displaced = if previous == Some(item) {
+                None
+            } else {
+                previous
+            };
+            return Ok(EquipOutcome {
+                slot: EQUIP_SLOT_HELD,
+                equipped: item,
+                displaced,
+            });
+        }
         let outcome = entry.equipment.equip(&self.items, &self.item_db, item)?;
         Ok(outcome)
+    }
+
+    /// Remove an item from the equipment slots and held/left-hand pointers.
+    pub fn unequip_item(
+        &mut self,
+        character: &str,
+        item: ItemId,
+    ) -> Result<UnequipOutcome, SessionError> {
+        let entry =
+            self.inventory
+                .find_mut(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        Ok(entry.equipment.unequip_item_all(item))
+    }
+
+    /// Drop an item from a character's backpack or equipment to the current
+    /// map (`LooseOb` behavior: removed from the container, equipment
+    /// references cleared, tagged with the active map).
+    pub fn drop_item(&mut self, character: &str, item: ItemId) -> Result<bool, SessionError> {
+        let index =
+            self.inventory
+                .find_index(character)
+                .ok_or_else(|| SessionError::MissingEntity {
+                    name: character.to_owned(),
+                })?;
+        let mut changed = false;
+        {
+            let GameSession {
+                items, inventory, ..
+            } = self;
+            let entry =
+                inventory
+                    .characters
+                    .get_mut(index)
+                    .ok_or_else(|| SessionError::MissingEntity {
+                        name: character.to_owned(),
+                    })?;
+            let has_reference = entry.inventory.equipment.held == Some(item)
+                || entry.inventory.equipment.equipped_mirror == Some(item)
+                || entry.inventory.equipment.left_hand == Some(item)
+                || entry
+                    .inventory
+                    .equipment
+                    .slots
+                    .iter()
+                    .any(|slot| *slot == Some(item));
+            match entry.inventory.backpack.remove_item_recursive(items, item) {
+                Ok(_) => changed = true,
+                Err(InventoryError::ItemNotInInventory { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if has_reference {
+                entry.inventory.equipment.clear_item_references(item);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err(SessionError::Inventory(
+                InventoryError::ItemNotInInventory { item },
+            ));
+        }
+        let map_tag = self.active_level().unwrap_or_default();
+        let instance = self.items.get_mut(item)?;
+        instance.tag = map_tag;
+        instance.slot_index = 0;
+        Ok(true)
+    }
+
+    /// Mark an item examined (`+0x49` bit `0x08`) and return its identified
+    /// description key when available.
+    pub fn examine_item(&mut self, character: &str, item: ItemId) -> Result<String, SessionError> {
+        if self.inventory.find_index(character).is_none() {
+            return Err(SessionError::MissingEntity {
+                name: character.to_owned(),
+            });
+        }
+        let instance = self.items.get_mut(item)?;
+        instance.set_examined(true);
+        let def = self.item_db.get(instance.def_ref);
+        Ok(def
+            .map(|def| def.identified_desc_key.trim().to_owned())
+            .unwrap_or_default())
+    }
+
+    /// Live equipment bonuses for a character (armor regions, ring stats,
+    /// weapon bonus).
+    pub fn equipment_bonuses(&self, character: &str) -> Result<EquipmentBonuses, SessionError> {
+        let entry = self
+            .inventory
+            .find(character)
+            .ok_or_else(|| SessionError::MissingEntity {
+                name: character.to_owned(),
+            })?;
+        Ok(entry.equipment.bonuses(&self.items, &self.item_db)?)
     }
 
     /// Make an item the character's held (`+0x174`) item.
@@ -500,6 +658,9 @@ impl GameSession {
             }
             for event in events {
                 self.pending_events.push(SessionEvent::ItemEffect(event));
+            }
+            if spec.key_door.is_some() {
+                let _ = self.handle_key_door_hook(character, spec.object_id);
             }
         }
         if self.item_use_log.len() >= 64 {
@@ -669,6 +830,42 @@ impl GameSession {
     /// Session-owned presentation and script world state.
     pub fn presentation(&self) -> &PresentationState {
         &self.presentation
+    }
+
+    /// Queue a transient HUD message from a non-script feedback path (for
+    /// example a windowed attack or save result). The message expires after
+    /// `duration_ticks` session ticks and does not emit `SessionEvent::Message`
+    /// or touch the script message history.
+    pub fn push_hud_message(&mut self, text: impl Into<String>, duration_ticks: u32) {
+        self.presentation.hud_messages.push(HudMessage {
+            text: text.into(),
+            duration: None,
+            remaining_ticks: Some(duration_ticks.max(1)),
+        });
+        if self.presentation.hud_messages.len() > 64 {
+            let drain = self.presentation.hud_messages.len() - 64;
+            self.presentation.hud_messages.drain(0..drain);
+        }
+    }
+
+    /// Start a scripted or windowed fade from the current level to `target`.
+    /// Progress advances through session ticks or [`Self::advance_fade_clock`].
+    pub fn start_fade(&mut self, target: i32, duration_ticks: u32) {
+        self.presentation.fade.start(target, duration_ticks);
+    }
+
+    /// Restart a fade from an explicit opacity level (used for transition
+    /// fade-ins from opaque black).
+    pub fn restart_fade(&mut self, from: i32, target: i32, duration_ticks: u32) {
+        self.presentation
+            .fade
+            .restart_from(from, target, duration_ticks);
+    }
+
+    /// Advance only the fade clock by one tick. Windowed transition pauses use
+    /// this instead of a full simulation tick while screens are open.
+    pub fn advance_fade_clock(&mut self) {
+        self.presentation.fade.tick();
     }
 
     /// Typed quest log entries (`QLAdd` / `QLRemove` / `QLDelete`).
@@ -1001,6 +1198,7 @@ impl GameSession {
         self.audio.advance(TimerAtoms::TICK_MILLIS);
         self.sync_script_index_for_active_map();
         self.presentation.tick_clocks();
+        self.advance_animations(SESSION_TICK_MS);
         // 1. Input / dialogue waits / choice state.
         self.dialogue.tick();
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
@@ -1043,6 +1241,7 @@ impl GameSession {
             self.poll_vigs();
         }
         self.consume_message_queue();
+        self.sync_animations_from_world();
         // 7. Collect events into the bounded event log.
         self.process_pending_events();
         self.audio.drain();
@@ -1067,10 +1266,12 @@ impl GameSession {
     // ------------------------------------------------------------------
 
     /// Move the player character `P` by a world-space delta in 24.8 fixed
-    /// units. The target must stay inside the active map and pass the actor
+    /// units. The target must stay inside the active map, pass the actor
     /// walkability query (`WorldMap::walkable_for_actor_at`, which allows
-    /// `hcoll == 0` and shape-9 special surfaces). The height is refreshed
-    /// from `WorldMap::height_at` and the AI actor bridge is synced.
+    /// `hcoll == 0` and shape-9 special surfaces), and pass the shared
+    /// collision sweep against living characters, map objects, closed doors,
+    /// and carts. The height is refreshed from `WorldMap::height_at` and the
+    /// AI actor bridge is synced.
     ///
     /// When a diagonal destination is blocked, X-only then Y-only movement is
     /// tried so the player slides along walls. Returns `true` when the player
@@ -1078,6 +1279,9 @@ impl GameSession {
     pub fn move_player(&mut self, dx: i32, dy: i32) -> bool {
         if dx == 0 && dy == 0 {
             return false;
+        }
+        if self.riding_cart.is_some() {
+            return self.move_riding_cart_delta(dx, dy);
         }
         let Some(world) = self.world.as_ref() else {
             return false;
@@ -1091,14 +1295,31 @@ impl GameSession {
         };
         let cx = i32::from(current.x);
         let cy = i32::from(current.y);
+        let from = WorldPoint::new(f32::from(current.x), f32::from(current.y));
+        let self_proxy = crate::ai::CollisionProxy::circle(
+            0,
+            0,
+            0,
+            from,
+            crate::combat::CHARACTER_COLLISION_RADIUS,
+            0,
+        );
+        let door_blocked = |target_x: i32, target_y: i32| -> bool {
+            self.door_blocks_segment((cx, cy), (target_x, target_y))
+        };
         let try_target = |target_x: i32, target_y: i32| -> Option<(i32, i32)> {
             if !(0..=i32::from(u16::MAX)).contains(&target_x)
                 || !(0..=i32::from(u16::MAX)).contains(&target_y)
             {
                 return None;
             }
-            world
-                .walkable_for_actor_at(target_x, target_y)
+            if !world.walkable_for_actor_at(target_x, target_y) || door_blocked(target_x, target_y) {
+                return None;
+            }
+            let to = WorldPoint::new(target_x as f32, target_y as f32);
+            let blockers =
+                self.combat_blockers(from, to, &[id], crate::combat::CHARACTER_COLLISION_RADIUS);
+            crate::combat::line_of_sight_clear(from, to, &self_proxy, &blockers)
                 .then_some((target_x, target_y))
         };
         let destination = if dx != 0 && dy != 0 {
@@ -1168,6 +1389,18 @@ impl GameSession {
     /// Load and activate a map by identifier. The active world is replaced only
     /// when loading succeeds.
     pub fn load_map(&mut self, identifier: &str) -> Result<&WorldMap, SessionError> {
+        self.load_map_impl(identifier, true)?;
+        Ok(self.world.as_ref().expect("world was just assigned"))
+    }
+
+    /// Internal map loader. `record_arrival` records a non-fading map-arrival
+    /// lifecycle entry for direct loads; travel records its own post-placement
+    /// arrival with a transition fade hook.
+    pub(crate) fn load_map_impl(
+        &mut self,
+        identifier: &str,
+        record_arrival: bool,
+    ) -> Result<(), SessionError> {
         let world = WorldMap::load(
             &self.config.data_root,
             &self.maps,
@@ -1175,7 +1408,10 @@ impl GameSession {
             Some(&self.nwobj),
         )
         .map_err(SessionError::Map)?;
+        let previous_map = self.active_map.clone().unwrap_or_default();
         let level = world.entry().level.clone();
+        let replacing_map = self.world.is_some() || self.active_map.is_some();
+        let previous_fade = self.presentation.fade.clone();
         self.reset_entity_store_preserving_definitions()?;
         self.inventory.clear_characters();
         self.pending_job = None;
@@ -1183,10 +1419,23 @@ impl GameSession {
         self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
         self.presentation.reset_for_map();
+        if replacing_map {
+            if previous_fade.target >= 100 || (previous_fade.is_opaque() && !previous_fade.active) {
+                // A script already faded to opaque black: stay black until it
+                // runs its own fade-out.
+                self.presentation.fade.snap_to(100);
+            } else {
+                self.presentation
+                    .begin_transition_fade_in(TRANSITION_FADE_TICKS);
+            }
+        }
         self.world = Some(world);
         self.active_map = Some(level.clone());
         self.tele_tracker_initialized = false;
         self.last_tele_rect = None;
+        self.world_target = None;
+        self.open_container = None;
+        self.riding_cart = None;
         self.init_cart_positions_for_map();
         self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;
@@ -1203,7 +1452,20 @@ impl GameSession {
         if self.config.script.enabled && self.config.script.run_level_setup {
             self.run_map_entry_hooks();
         }
-        Ok(self.world.as_ref().expect("world was just assigned"))
+        if record_arrival {
+            let world = self.world.as_ref().expect("world was just assigned");
+            let entry = world
+                .entry_start()
+                .map(|start| start.name.clone())
+                .unwrap_or_else(|| world.entry().entry_point.clone());
+            let position = self
+                .entities
+                .find_character_by_name("P")
+                .map(|player| player.position)
+                .unwrap_or_default();
+            self.record_map_arrival(previous_map, level, entry, position, false);
+        }
+        Ok(())
     }
 
     /// Initialize cart records from `levels/<level>/rtr.dat` when present.
@@ -2129,6 +2391,7 @@ impl GameSession {
         }
         self.apply_pending_flag_sets();
         self.rebuild_script_index_if_dirty();
+        self.sync_animations_from_world();
         self.audio.drain();
         Ok(())
     }
@@ -2185,6 +2448,7 @@ impl GameSession {
         }
         self.apply_pending_flag_sets();
         self.rebuild_script_index_if_dirty();
+        self.sync_animations_from_world();
         self.audio.drain();
         Ok(())
     }
@@ -2287,8 +2551,3 @@ fn _keep_imports(
     _: &VoicePartMap,
 ) {
 }
-
-
-
-
-

@@ -118,7 +118,7 @@ pub enum WalkMode {
 }
 
 /// Script-set good/bad alignment for a character (`SetGoodBad`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Alignment {
     Good,
     Bad,

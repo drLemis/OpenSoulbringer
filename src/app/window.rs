@@ -13,8 +13,9 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::config::{CliOverrides, DisplayMode};
+use crate::entity::CharacterId;
 use crate::inventory::ItemCategory;
-use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
+use crate::render3d::{CURSOR_DEST, Camera, quantize_rgb565_buffer};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
@@ -22,7 +23,10 @@ use crate::renderer::{
     Color, MAX_DIMENSION, PresentOptions, Rect, RenderConfig, Renderer, RendererError, RgbaFrame,
     TextureId, WindowPresenter,
 };
-use crate::session::{GameSession, PlayerAttackOutcome, PlayerInteractOutcome};
+use crate::session::{
+    CombatTargetInfo, GameSession, PlayerAttackOutcome, TargetSelectionOutcome,
+    TRANSITION_FADE_TICKS,
+};
 use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
     UI_LAYOUT, draw_credits_screen, draw_dialogue_log_screen, draw_inventory_screen,
@@ -34,24 +38,38 @@ use crate::world::{
     draw_world_snapshot_view,
 };
 
+use super::camera::{
+    CameraArbiter, GammaControl, WORLD_MOVEMENT_BASIS, cam_presets_from_world,
+    camera_movement_basis, movement_in_basis,
+};
 use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
     configure_session_audio, cursor_to_canvas, decide_intro, dialogue_render_options_from_qol,
-    dialogue_view_from_session, draw_session_dialogue_overlay_with_options,
-    draw_session_overlays_with_options, frame_limit_interval, load_ui_assets_for_language,
+    dialogue_view_from_session, draw_fade_overlay, draw_hud_message_overlay,
+    draw_session_dialogue_overlay_with_options, draw_session_overlays_with_options,
+    draw_teleport_names_overlay, frame_limit_interval, load_ui_assets_for_language,
     present_options_from_display, present_rgba_frame, render_session_frame, resolve_intro_path,
 };
-use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
+use super::input::{
+    BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
+};
 use super::inventory_view::InventoryViewOptions;
+use super::play_model::WindowMapModel;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
-    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, credits_screen_view,
-    equip_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
-    journal_view_from_session, list_save_slots, load_save_slot, refresh_inventory_state, message_popup_view, options_screen_view, pause_screen_view, save_menu_slot,
-    screen_input_for_actions, slot_list_screen_view, use_selected_inventory_item,
+    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
+    credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
+    examine_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
+    journal_view_from_session, list_save_slots, load_save_slot, message_popup_view,
+    options_screen_view, pause_screen_view, refresh_inventory_state, save_menu_slot,
+    screen_input_for_actions, slot_list_screen_view, unequip_selected_inventory_item,
+    use_selected_inventory_item,
 };
-use super::terrain::{CameraPreference, CameraSource, TerrainView};
+use super::terrain::{
+    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView,
+    target_character_at_screen_position,
+};
 use super::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
     window_state_path,
@@ -65,6 +83,56 @@ const MOVE_STEP_FIXED: f32 = 96.0;
 const INTRO_INPUT_GRACE: Duration = Duration::from_millis(250);
 const WINDOWED_START_POINT: &str = "pP_TALK";
 const WINDOWED_START_MAP: &str = "eriv";
+/// World-unit radius used to decide that combat target arrow keys should take
+/// priority over arrow movement. This matches the interaction/awareness range
+/// approximation until the original target-key context rule is captured.
+const TARGET_CONTEXT_RANGE: f32 = 1200.0;
+
+/// Convert held movement input into a rounded fixed-step world delta.
+///
+/// `camera` selects the camera-relative basis. `None` keeps the fixed world
+/// axes for static camera modes and for fallback rendering.
+fn movement_step(input: (f32, f32), camera: Option<Camera>) -> (i32, i32) {
+    let basis = camera
+        .map(camera_movement_basis)
+        .unwrap_or(WORLD_MOVEMENT_BASIS);
+    let (world_x, world_y) = movement_in_basis(input, basis);
+    (
+        (world_x * MOVE_STEP_FIXED).round() as i32,
+        (world_y * MOVE_STEP_FIXED).round() as i32,
+    )
+}
+
+/// How the windowed session entered play. Only a fresh New Game uses the
+/// preview start point; saved games keep their saved or original position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GameEntryOrigin {
+    NewGame,
+    Load,
+}
+
+impl GameEntryOrigin {
+    fn places_windowed_preview_start(self) -> bool {
+        matches!(self, Self::NewGame)
+    }
+}
+
+/// Deferred windowed action completed after the fade-out reaches black.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingSceneAction {
+    NewGame(String),
+    LoadSlot(i32),
+    Quickload,
+    Quit,
+}
+
+/// Windowed fade transition state. Replay/headless paths never use this
+/// state machine; they advance the session fade clock on simulation ticks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SceneTransitionPhase {
+    FadeOut(PendingSceneAction),
+    FadeIn,
+}
 
 /// Run `opensoulbringer [play] ...` with a winit window.
 pub fn run(args: &PlayArgs) -> AppResult<()> {
@@ -199,6 +267,7 @@ struct GameWindowApp {
     screens: ScreenStack,
     status: Option<String>,
     hovered_dialogue_row: Option<usize>,
+    hovered_target: Option<CharacterId>,
     number_choices: bool,
     held_keys: HashSet<KeyCode>,
     suppressed_skip_keys: HashSet<KeyCode>,
@@ -214,7 +283,6 @@ struct GameWindowApp {
     dialogue_log_enabled: bool,
     dialogue_log_open: bool,
     inventory_options: InventoryViewOptions,
-    inventory_filter_enabled: bool,
     inventory_filter_category: Option<ItemCategory>,
     inventory_tooltips: bool,
     quicksave_enabled: bool,
@@ -230,8 +298,13 @@ struct GameWindowApp {
     presenter: Option<WindowPresenter>,
     ui: Option<TextUiAssets>,
     terrain: Option<TerrainView>,
+    camera_arbiter: Option<CameraArbiter>,
+    gamma: GammaControl,
     world_resources: Option<WorldRenderResources>,
     current_map: Option<String>,
+    map_model: WindowMapModel,
+    transition: Option<SceneTransitionPhase>,
+    transition_accumulated: Duration,
     accumulated: Duration,
     last_update: Instant,
     game_ticks_elapsed: u64,
@@ -258,7 +331,8 @@ impl GameWindowApp {
     ) -> Self {
         let qol = &ctx.resolved.effective.qol;
         let number_choices = qol.number_choices;
-        let (bindings, binding_warnings) = BindingMap::from_qol(qol);
+        let (mut bindings, binding_warnings) = BindingMap::from_qol(qol);
+        bindings.apply_target_arrow_policy(TargetArrowPolicy::DEFAULT);
         for warning in binding_warnings {
             eprintln!("warning: {warning}");
         }
@@ -267,7 +341,6 @@ impl GameWindowApp {
         let dialogue_render_options = dialogue_render_options_from_qol(qol);
         let dialogue_log_enabled = qol.dialogue_log;
         let inventory_options = InventoryViewOptions::from_qol(qol);
-        let inventory_filter_enabled = qol.inventory_filter;
         let inventory_tooltips = qol.item_tooltips;
         let quicksave_enabled = ctx.resolved.effective.save.quicksave;
         let present_options = present_options_from_display(&ctx.resolved.effective.display);
@@ -286,6 +359,7 @@ impl GameWindowApp {
             screens: ScreenStack::new(),
             status: None,
             hovered_dialogue_row: None,
+            hovered_target: None,
             number_choices,
             held_keys: HashSet::new(),
             suppressed_skip_keys: HashSet::new(),
@@ -301,7 +375,6 @@ impl GameWindowApp {
             dialogue_log_enabled,
             dialogue_log_open: false,
             inventory_options,
-            inventory_filter_enabled,
             inventory_filter_category: None,
             inventory_tooltips,
             quicksave_enabled,
@@ -317,8 +390,13 @@ impl GameWindowApp {
             presenter: None,
             ui: None,
             terrain: None,
+            camera_arbiter: None,
+            gamma: GammaControl::new(),
             world_resources: None,
             current_map: None,
+            map_model: WindowMapModel::new(),
+            transition: None,
+            transition_accumulated: Duration::ZERO,
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
             game_ticks_elapsed: 0,
@@ -587,6 +665,7 @@ impl GameWindowApp {
     }
 
     fn refresh_world_resources(&mut self) {
+        self.hovered_target = None;
         if let (Some(renderer), Some(mut resources)) =
             (self.renderer.as_mut(), self.world_resources.take())
         {
@@ -595,6 +674,7 @@ impl GameWindowApp {
         if let (Some(renderer), Some(mut view)) = (self.renderer.as_mut(), self.terrain.take()) {
             view.release(renderer);
         }
+        self.camera_arbiter = None;
         let Some(world) = self.session.map() else {
             self.current_map = None;
             return;
@@ -627,7 +707,15 @@ impl GameWindowApp {
                     for warning in view.warnings() {
                         eprintln!("warning: {warning}");
                     }
+                    let mut arbiter = CameraArbiter::new(
+                        world,
+                        save_camera.as_ref(),
+                        camera_preference,
+                        cam_presets_from_world(world),
+                    );
+                    let _ = arbiter.resolve(world, &self.session);
                     self.terrain = Some(view);
+                    self.camera_arbiter = Some(arbiter);
                     return;
                 }
                 Err(error) => {
@@ -659,46 +747,162 @@ impl GameWindowApp {
         }
     }
 
+    fn begin_transition(&mut self, action: PendingSceneAction) {
+        if self.transition.is_some() || self.exit_requested {
+            return;
+        }
+        let level = self.session.presentation().fade.level;
+        if level >= 100 {
+            self.session.start_fade(100, 0);
+        } else {
+            self.session.start_fade(100, TRANSITION_FADE_TICKS);
+        }
+        self.transition = Some(SceneTransitionPhase::FadeOut(action));
+        self.transition_accumulated = Duration::ZERO;
+        self.accumulated = Duration::ZERO;
+        self.held_keys.clear();
+        self.right_button_down = false;
+        self.refresh_pointer_capture();
+    }
+
+    fn begin_scene_fade_in(&mut self) {
+        self.session.restart_fade(100, 0, TRANSITION_FADE_TICKS);
+        self.transition = Some(SceneTransitionPhase::FadeIn);
+        self.transition_accumulated = Duration::ZERO;
+        self.accumulated = Duration::ZERO;
+    }
+
+    fn transition_ready_to_finish(&self) -> bool {
+        let fade = &self.session.presentation().fade;
+        match self.transition {
+            Some(SceneTransitionPhase::FadeOut(_)) => !fade.active && fade.level >= 100,
+            Some(SceneTransitionPhase::FadeIn) => !fade.active,
+            None => false,
+        }
+    }
+
+    fn step_transition_tick(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(phase) = self.transition.clone() else {
+            return;
+        };
+        match phase {
+            SceneTransitionPhase::FadeOut(action) => {
+                self.session.advance_fade_clock();
+                let fade = &self.session.presentation().fade;
+                if !fade.active && fade.level >= 100 {
+                    self.finish_transition_action(action, event_loop);
+                }
+            }
+            SceneTransitionPhase::FadeIn => {
+                self.session.advance_fade_clock();
+                if !self.session.presentation().fade.active {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+        }
+    }
+
+    fn finish_transition_action(
+        &mut self,
+        action: PendingSceneAction,
+        event_loop: &ActiveEventLoop,
+    ) {
+        match action {
+            PendingSceneAction::Quit => {
+                self.transition = None;
+                self.transition_accumulated = Duration::ZERO;
+                self.finish_quit(event_loop);
+            }
+            PendingSceneAction::NewGame(map) => {
+                if self.apply_new_game(&map) {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+            PendingSceneAction::LoadSlot(slot) => {
+                if self.apply_load_slot(slot) {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+            PendingSceneAction::Quickload => {
+                if self.apply_quickload() {
+                    self.begin_scene_fade_in();
+                } else {
+                    self.transition = None;
+                    self.transition_accumulated = Duration::ZERO;
+                }
+            }
+        }
+    }
+
     fn start_new_game(&mut self, map: &str) {
+        if self.apply_new_game(map) {
+            self.begin_scene_fade_in();
+        }
+    }
+
+    fn apply_new_game(&mut self, map: &str) -> bool {
         match self.session.load_map(map) {
             Ok(_) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::NewGame);
+                true
             }
             Err(error) => {
                 self.in_game = false;
                 self.status = Some(format!("New Game failed for map '{map}': {error}"));
+                false
             }
         }
     }
 
     fn load_game_target(&mut self, target: &str) {
+        if self.apply_load_target(target) {
+            self.begin_scene_fade_in();
+        }
+    }
+
+    fn apply_load_target(&mut self, target: &str) -> bool {
         match self.ctx.load_save_target(&mut self.session, target) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::Load);
                 println!("window: loaded save {description}");
+                true
             }
             Err(error) => {
                 self.in_game = false;
                 self.status = Some(format!("Load Game failed: {error}"));
+                false
             }
         }
     }
 
-    fn enter_game(&mut self) {
+    fn enter_game(&mut self, origin: GameEntryOrigin) {
         self.in_game = true;
+        self.transition = None;
+        self.transition_accumulated = Duration::ZERO;
         self.screens.clear();
         self.hovered_dialogue_row = None;
+        self.hovered_target = None;
         self.held_keys.clear();
         self.input_grace_until = Instant::now() + INTRO_INPUT_GRACE;
         self.dialogue_log_open = false;
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
         self.refresh_pointer_capture();
+        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+            arbiter.reset_controls();
+        }
         self.accumulated = Duration::ZERO;
         self.last_update = Instant::now();
         self.game_ticks_elapsed = 0;
@@ -713,17 +917,73 @@ impl GameWindowApp {
         } else {
             self.status = None;
         }
-        self.place_windowed_preview_start();
+        if origin.places_windowed_preview_start() {
+            self.place_windowed_preview_start();
+        }
+        self.session.refresh_world_target();
+        self.map_model.sync(&self.session);
     }
 
-    /// Windowed play only: start `eriv` on the pier at `pP_TALK` instead of the
-    /// save/original new-game boat position `pP_START`.
+    fn player_facing(&self) -> Option<f32> {
+        self.session
+            .entities()
+            .find_character_by_name("P")
+            .map(|character| character.facing)
+            .filter(|facing| facing.is_finite())
+    }
+
+    /// Resolve the active camera pose for camera-relative movement.
     ///
-    /// The original ferry sequence (`eriv.s` "Get off boat" -> `MoveC P
-    /// pP_TALK`) is not executed by the preview, and generated-save reload
-    /// still lacks live character positions (P7-BUG-001/003/004). Replay and
-    /// headless paths never call this. The terrain follow view was prepared
-    /// before this placement, so re-center it when the player moved.
+    /// Returns `None` for static camera preferences, when no camera arbiter
+    /// exists, or when no map is loaded. Dynamic follow and script camera
+    /// poses resolve here before movement so a yaw control applies on the same
+    /// tick.
+    fn active_movement_camera(&mut self) -> Option<Camera> {
+        let arbiter = self.camera_arbiter.as_mut()?;
+        if !arbiter.is_dynamic() {
+            return None;
+        }
+        let world = self.session.map()?;
+        Some(arbiter.resolve(world, &self.session).camera)
+    }
+
+    fn sync_camera_pose(&mut self) {
+        let Some(arbiter) = self.camera_arbiter.as_mut() else {
+            return;
+        };
+        let Some(world) = self.session.map() else {
+            return;
+        };
+        let decision = arbiter.resolve(world, &self.session);
+        if let (Some(terrain), Some(renderer)) = (self.terrain.as_mut(), self.renderer.as_mut()) {
+            terrain.apply_camera(renderer, world, decision.camera, decision.source);
+        }
+    }
+
+    fn set_feedback(&mut self, message: String) {
+        if self.in_game {
+            self.session.push_hud_message(message, 30);
+            self.status = None;
+        } else {
+            self.status = Some(message);
+        }
+    }
+
+    fn adjust_gamma(&mut self, delta_steps: i32) {
+        let value = self.gamma.adjust(delta_steps);
+        if let Some(presenter) = self.presenter.as_mut() {
+            presenter.set_gamma(value);
+        }
+        self.set_feedback(self.gamma.label());
+    }
+
+    /// Windowed New Game only: start `eriv` on the pier at `pP_TALK` instead of
+    /// the original new-game boat position `pP_START`.
+    ///
+    /// Loaded saves (slot/directory load or quickload) never call this, so
+    /// saved and original positions are preserved. Replay and headless paths
+    /// never call this. The terrain follow view was prepared before this
+    /// placement, so re-center it when the player moved.
     fn place_windowed_preview_start(&mut self) {
         let on_start_map = self
             .session
@@ -737,19 +997,11 @@ impl GameWindowApp {
             .place_player_at_named_point(WINDOWED_START_POINT)
         {
             Ok(true) => {
-                if let (Some(terrain), Some(renderer)) =
-                    (self.terrain.as_mut(), self.renderer.as_mut())
-                {
-                    if let Some(world) = self.session.map() {
-                        let _ = terrain.update_follow_camera(renderer, world, &self.session);
-                    }
-                }
+                self.sync_camera_pose();
             }
             Ok(false) => {}
             Err(error) => {
-                eprintln!(
-                    "warning: cannot place player at {WINDOWED_START_POINT}: {error}"
-                );
+                eprintln!("warning: cannot place player at {WINDOWED_START_POINT}: {error}");
             }
         }
     }
@@ -761,7 +1013,7 @@ impl GameWindowApp {
         match action {
             MainMenuAction::NewGame => {
                 let map = self.args.map.clone().unwrap_or_else(|| "eriv".to_owned());
-                self.start_new_game(&map);
+                self.begin_transition(PendingSceneAction::NewGame(map));
             }
             MainMenuAction::LoadGame => {
                 self.open_load_game_screen();
@@ -833,9 +1085,6 @@ impl GameWindowApp {
     }
 
     fn cycle_inventory_filter(&mut self) {
-        if !self.inventory_filter_enabled {
-            return;
-        }
         if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
             state.cycle_filter();
         }
@@ -861,14 +1110,29 @@ impl GameWindowApp {
         };
         match action {
             InventoryScreenAction::UseSelected => {
-                let _ = use_selected_inventory_item(
+                let _ =
+                    use_selected_inventory_item(&mut self.session, state, &self.inventory_options);
+            }
+            InventoryScreenAction::EquipSelected => {
+                let _ = equip_selected_inventory_item(
                     &mut self.session,
                     state,
                     &self.inventory_options,
                 );
             }
-            InventoryScreenAction::EquipSelected => {
-                let _ = equip_selected_inventory_item(
+            InventoryScreenAction::UnequipSelected => {
+                let _ = unequip_selected_inventory_item(
+                    &mut self.session,
+                    state,
+                    &self.inventory_options,
+                );
+            }
+            InventoryScreenAction::DropSelected => {
+                let _ =
+                    drop_selected_inventory_item(&mut self.session, state, &self.inventory_options);
+            }
+            InventoryScreenAction::ExamineSelected => {
+                let _ = examine_selected_inventory_item(
                     &mut self.session,
                     state,
                     &self.inventory_options,
@@ -881,17 +1145,19 @@ impl GameWindowApp {
         }
         self.inventory_filter_category = state.filter_category;
     }
-    fn load_slot_from_screen(&mut self, slot: i32) {
+    fn apply_load_slot(&mut self, slot: i32) -> bool {
         match load_save_slot(&self.ctx, &mut self.session, slot) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game();
+                self.enter_game(GameEntryOrigin::Load);
                 println!("window: loaded save {description}");
+                true
             }
             Err(error) => {
                 self.screens.push_message("Error loading game!", error);
+                false
             }
         }
     }
@@ -923,7 +1189,9 @@ impl GameWindowApp {
     fn handle_screen_outcome(&mut self, outcome: ScreenOutcome, event_loop: &ActiveEventLoop) {
         match outcome {
             ScreenOutcome::None | ScreenOutcome::Closed => {}
-            ScreenOutcome::LoadSlot(slot) => self.load_slot_from_screen(slot),
+            ScreenOutcome::LoadSlot(slot) => {
+                self.begin_transition(PendingSceneAction::LoadSlot(slot))
+            }
             ScreenOutcome::SaveSlot(slot) => self.save_slot_from_screen(slot),
             ScreenOutcome::OpenScreen(kind) => self.open_screen_kind(kind),
             ScreenOutcome::QuitConfirmed => self.request_quit(event_loop),
@@ -936,6 +1204,45 @@ impl GameWindowApp {
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
+        if self.exit_requested {
+            return;
+        }
+        if self.intro_active {
+            self.finish_quit(event_loop);
+            return;
+        }
+        if self.renderer.is_some() && self.window.is_some() {
+            if matches!(
+                self.transition,
+                Some(SceneTransitionPhase::FadeOut(PendingSceneAction::Quit))
+            ) {
+                return;
+            }
+            if self.transition.is_some() {
+                // Replace an in-flight transition with a quit fade.
+                if matches!(self.transition, Some(SceneTransitionPhase::FadeIn)) {
+                    let level = self.session.presentation().fade.level;
+                    if level >= 100 {
+                        self.session.start_fade(100, 0);
+                    } else {
+                        self.session.start_fade(100, TRANSITION_FADE_TICKS);
+                    }
+                }
+                self.transition = Some(SceneTransitionPhase::FadeOut(PendingSceneAction::Quit));
+                self.transition_accumulated = Duration::ZERO;
+                self.accumulated = Duration::ZERO;
+                self.held_keys.clear();
+                self.right_button_down = false;
+                self.refresh_pointer_capture();
+            } else {
+                self.begin_transition(PendingSceneAction::Quit);
+            }
+            return;
+        }
+        self.finish_quit(event_loop);
+    }
+
+    fn finish_quit(&mut self, event_loop: &ActiveEventLoop) {
         if self.exit_requested {
             return;
         }
@@ -964,6 +1271,14 @@ impl GameWindowApp {
         event_loop.exit();
     }
 
+    fn sync_cursor_visibility(&mut self) {
+        let visible =
+            !self.pointer_capture.active() && self.session.presentation().ui_toggles.mouse_visible;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_visible(visible);
+        }
+    }
+
     fn refresh_pointer_capture(&mut self) {
         let was_active = self.pointer_capture.active();
         self.pointer_capture.update(
@@ -973,19 +1288,16 @@ impl GameWindowApp {
             self.modal_paused(),
         );
         let active = self.pointer_capture.active();
-        if was_active == active {
-            return;
+        if was_active != active {
+            if let Some(window) = self.window.as_ref() {
+                if active {
+                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+                } else {
+                    let _ = window.set_cursor_grab(CursorGrabMode::None);
+                }
+            }
         }
-        let Some(window) = self.window.as_ref() else {
-            return;
-        };
-        if active {
-            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-            window.set_cursor_visible(false);
-        } else {
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
-        }
+        self.sync_cursor_visibility();
     }
 
     fn dialogue_is_active(&self) -> bool {
@@ -996,16 +1308,138 @@ impl GameWindowApp {
         if self.dialogue_is_active() {
             return;
         }
-        let outcome = self.session.player_attack_nearest();
-        self.status = Some(player_attack_status(&outcome));
+        let outcome = self.session.player_attack_current();
+        self.set_feedback(player_attack_status(&outcome));
+        self.prune_hovered_target();
     }
 
     fn perform_player_interact(&mut self) {
         if self.dialogue_is_active() {
             return;
         }
-        let outcome = self.session.interact_nearest();
-        self.status = Some(player_interact_status(&outcome));
+        let outcome = self.session.interact_nearest_world();
+        self.session.refresh_world_target();
+        self.set_feedback(outcome.message());
+    }
+
+    fn perform_player_examine(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.examine_nearest_world();
+        self.session.refresh_world_target();
+        self.set_feedback(outcome.message());
+    }
+
+    fn perform_player_take_all(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let Some(container) = self.session.open_container().map(|view| view.container) else {
+            self.set_feedback("No container is open".to_owned());
+            return;
+        };
+        let outcome = self.session.take_all_from_container(container);
+        self.session.refresh_world_target();
+        self.set_feedback(outcome.message());
+    }
+
+    fn perform_player_use_key(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.use_key_on_nearest_door();
+        self.session.refresh_world_target();
+        self.set_feedback(outcome.message());
+    }
+
+    fn perform_player_drop(&mut self) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = self.session.drop_first_inventory_item("P");
+        self.session.refresh_world_target();
+        self.set_feedback(outcome.message());
+    }
+
+    fn apply_target_outcome(&mut self, outcome: TargetSelectionOutcome) {
+        self.set_feedback(match outcome {
+            TargetSelectionOutcome::Selected { .. } => self
+                .session
+                .combat_target_info()
+                .map(|info| target_info_status(&info))
+                .unwrap_or_else(|| "Target selected".to_owned()),
+            TargetSelectionOutcome::Cleared => "Target canceled".to_owned(),
+            TargetSelectionOutcome::NoTargetAvailable => "No target available".to_owned(),
+            TargetSelectionOutcome::UnknownTarget { name } => {
+                format!("Unknown target '{name}'")
+            }
+            TargetSelectionOutcome::TargetNotAlive { target_name, .. } => {
+                format!("{target_name} is not alive")
+            }
+        });
+    }
+
+    fn perform_target_action(&mut self, action: InputAction) {
+        if self.dialogue_is_active() {
+            return;
+        }
+        let outcome = match action {
+            InputAction::TargetNearest => self.session.target_nearest(),
+            InputAction::TargetLeft => self.session.target_left(),
+            InputAction::TargetRight => self.session.target_right(),
+            InputAction::TargetCancel => self.session.target_cancel(),
+            _ => return,
+        };
+        self.apply_target_outcome(outcome);
+    }
+
+    fn hovered_target_at_cursor(&self) -> Option<CharacterId> {
+        let terrain = self.terrain.as_ref()?;
+        target_character_at_screen_position(
+            &self.session,
+            self.session.map(),
+            terrain.camera(),
+            terrain.size(),
+            self.cursor_canvas,
+            TARGET_SCREEN_RADIUS,
+        )
+    }
+
+    fn prune_hovered_target(&mut self) {
+        let Some(id) = self.hovered_target else {
+            return;
+        };
+        let alive = self
+            .session
+            .entities()
+            .find_character(id)
+            .is_some_and(|character| character.is_alive());
+        if !alive {
+            self.hovered_target = None;
+        }
+    }
+
+    fn target_arrow_context_active(&self) -> bool {
+        if self.session.combat_target().is_some() {
+            return true;
+        }
+        let Some(player) = self.session.entities().find_character_by_name("P") else {
+            return false;
+        };
+        if self
+            .session
+            .combat()
+            .attack_snapshot(player.id.0)
+            .is_some_and(|slot| slot.busy)
+        {
+            return true;
+        }
+        let point =
+            crate::ai::WorldPoint::new(f32::from(player.position.x), f32::from(player.position.y));
+        self.session
+            .character_at_world_point(point, TARGET_CONTEXT_RANGE)
+            .is_some()
     }
 
     fn perform_save_action(&mut self) {
@@ -1018,34 +1452,38 @@ impl GameWindowApp {
             .unwrap_or(-1);
         match self.ctx.save_session_slot(&mut self.session, slot, None) {
             Ok(dir) => {
-                self.status = Some(format!("Saved slot {slot} to {}", dir.display()));
+                self.set_feedback(format!("Saved slot {slot} to {}", dir.display()));
             }
             Err(error) => {
-                self.status = Some(format!("Save failed: {error}"));
+                self.set_feedback(format!("Save failed: {error}"));
             }
         }
     }
 
     fn perform_quicksave(&mut self) {
         if !self.quicksave_enabled {
-            self.status = Some("Quicksave is disabled ([save] quicksave = false)".to_owned());
+            self.set_feedback("Quicksave is disabled ([save] quicksave = false)".to_owned());
             return;
         }
         match self.ctx.save_quick_session(&mut self.session) {
             Ok(dir) => {
-                self.status = Some(format!("Quicksave saved to {}", dir.display()));
+                self.set_feedback(format!("Quicksave saved to {}", dir.display()));
             }
             Err(error) => {
-                self.status = Some(format!("Quicksave failed: {error}"));
+                self.set_feedback(format!("Quicksave failed: {error}"));
             }
         }
     }
 
     fn perform_quickload(&mut self) {
         if !self.quicksave_enabled {
-            self.status = Some("Quickload is disabled ([save] quicksave = false)".to_owned());
+            self.set_feedback("Quickload is disabled ([save] quicksave = false)".to_owned());
             return;
         }
+        self.begin_transition(PendingSceneAction::Quickload);
+    }
+
+    fn apply_quickload(&mut self) -> bool {
         match self.ctx.load_quick_session(&mut self.session) {
             Ok(description) => {
                 self.audio.sync_session_events(&self.session);
@@ -1054,11 +1492,15 @@ impl GameWindowApp {
                 self.dialogue_log_open = false;
                 self.camera_pan = (0.0, 0.0);
                 self.hovered_dialogue_row = None;
-                self.status = Some(format!("Quickload loaded {description}"));
+                self.set_feedback(format!("Quickload loaded {description}"));
+                self.session.refresh_world_target();
+                self.map_model.sync(&self.session);
                 self.refresh_pointer_capture();
+                true
             }
             Err(error) => {
-                self.status = Some(format!("Quickload failed: {error}"));
+                self.set_feedback(format!("Quickload failed: {error}"));
+                false
             }
         }
     }
@@ -1073,20 +1515,65 @@ impl GameWindowApp {
             }
             return;
         }
+        if self.transition.is_some() {
+            return;
+        }
         let PhysicalKey::Code(code) = event.physical_key else {
             return;
         };
         if event.state == ElementState::Released {
             self.held_keys.remove(&code);
             self.suppressed_skip_keys.remove(&code);
+            if self
+                .bindings
+                .actions_for_key(code)
+                .contains(&InputAction::ZoomCamera)
+            {
+                let still_held = self.held_keys.iter().any(|&held| {
+                    self.bindings
+                        .actions_for_key(held)
+                        .contains(&InputAction::ZoomCamera)
+                });
+                if !still_held {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.clear_zoom();
+                    }
+                }
+            }
             return;
         }
         if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
             return;
         }
         let actions = self.bindings.actions_for_key(code);
+        let target_action = actions.iter().copied().find(|action| {
+            matches!(
+                action,
+                InputAction::TargetCancel
+                    | InputAction::TargetNearest
+                    | InputAction::TargetLeft
+                    | InputAction::TargetRight
+            )
+        });
+        let route_target_action =
+            if self.in_game && self.screens.is_empty() && !self.dialogue_is_active() {
+                target_action.filter(|_| {
+                    let conflicts_with_movement = actions.iter().any(|action| {
+                        matches!(
+                            action,
+                            InputAction::MoveLeft
+                                | InputAction::MoveRight
+                                | InputAction::MoveUp
+                                | InputAction::MoveDown
+                        )
+                    });
+                    !conflicts_with_movement || self.target_arrow_context_active()
+                })
+            } else {
+                None
+            };
         // Pressed.
-        if self.in_game && self.screens.is_empty() {
+        if self.in_game && self.screens.is_empty() && route_target_action.is_none() {
             if actions.iter().any(|action| {
                 matches!(
                     action,
@@ -1094,9 +1581,15 @@ impl GameWindowApp {
                         | InputAction::MoveRight
                         | InputAction::MoveUp
                         | InputAction::MoveDown
+                        | InputAction::ZoomCamera
                 )
             }) {
                 self.held_keys.insert(code);
+                if actions.contains(&InputAction::ZoomCamera) {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_zoom_held(true);
+                    }
+                }
             }
         }
         if event.repeat {
@@ -1170,6 +1663,10 @@ impl GameWindowApp {
             }
             return;
         }
+        if let Some(action) = route_target_action {
+            self.perform_target_action(action);
+            return;
+        }
         for action in actions {
             match action {
                 InputAction::Pause => {
@@ -1188,6 +1685,10 @@ impl GameWindowApp {
                 }
                 InputAction::Attack => self.perform_player_attack(),
                 InputAction::Interact => self.perform_player_interact(),
+                InputAction::Examine => self.perform_player_examine(),
+                InputAction::TakeAll => self.perform_player_take_all(),
+                InputAction::UseKey => self.perform_player_use_key(),
+                InputAction::Drop => self.perform_player_drop(),
                 InputAction::ToggleInventory => {
                     self.open_inventory_screen();
                     self.held_keys.clear();
@@ -1213,20 +1714,51 @@ impl GameWindowApp {
                 InputAction::Quicksave => self.perform_quicksave(),
                 InputAction::Quickload => self.perform_quickload(),
                 InputAction::CameraSpinLeft => {
-                    if let Some(terrain) = self.terrain.as_mut() {
-                        terrain.add_camera_yaw(0.15);
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.add_yaw(super::camera::PLAYER_YAW_STEP);
                     }
                 }
                 InputAction::CameraSpinRight => {
-                    if let Some(terrain) = self.terrain.as_mut() {
-                        terrain.add_camera_yaw(-0.15);
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.add_yaw(-super::camera::PLAYER_YAW_STEP);
+                    }
+                }
+                InputAction::CameraFront => {
+                    if let Some(facing) = self.player_facing() {
+                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                            arbiter.set_camera_front(facing);
+                        }
+                    }
+                }
+                InputAction::CameraBehind => {
+                    if let Some(facing) = self.player_facing() {
+                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                            arbiter.set_camera_behind(facing);
+                        }
+                    }
+                }
+                InputAction::ZoomCamera => {
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.set_zoom_held(true);
+                    }
+                }
+                InputAction::AdjustGamma => {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        let delta = match code {
+                            KeyCode::F2 => -1,
+                            KeyCode::F3 => 1,
+                            _ => 0,
+                        };
+                        if delta != 0 {
+                            self.adjust_gamma(delta);
+                        }
                     }
                 }
                 InputAction::ChoiceRow(row) => {
                     if self.number_choices && self.session.dialogue().menu_active() {
                         let row = usize::from(row);
                         if let Err(error) = self.session.choose_row(row) {
-                            self.status = Some(format!("choice row {} failed: {error}", row + 1));
+                            self.set_feedback(format!("choice row {} failed: {error}", row + 1));
                         } else {
                             self.hovered_dialogue_row = None;
                         }
@@ -1238,11 +1770,15 @@ impl GameWindowApp {
     }
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
-        if Instant::now() < self.input_grace_until {
+        if Instant::now() < self.input_grace_until || self.transition.is_some() {
             return;
         }
         let (cx, cy) = self.cursor_canvas;
         if !self.screens.is_empty() {
+            if let Some(action) = self.screens.inventory_pointer_action(cx, cy) {
+                self.perform_inventory_action(action);
+                return;
+            }
             let outcome = self.screens.pointer_click(cx, cy);
             self.handle_screen_outcome(outcome, event_loop);
             return;
@@ -1258,7 +1794,7 @@ impl GameWindowApp {
                 (0..count).find(|&index| UI_LAYOUT.dialogue.choice_row(index).contains(cx, cy));
             if let Some(row) = hit {
                 if let Err(error) = self.session.choose_row(row) {
-                    self.status = Some(format!("choice row {} failed: {error}", row + 1));
+                    self.set_feedback(format!("choice row {} failed: {error}", row + 1));
                 } else {
                     self.hovered_dialogue_row = None;
                 }
@@ -1270,6 +1806,10 @@ impl GameWindowApp {
             self.hovered_dialogue_row = None;
             return;
         }
+        if let Some(id) = self.hovered_target_at_cursor() {
+            let outcome = self.session.target_select_id(id);
+            self.apply_target_outcome(outcome);
+        }
         self.perform_player_attack();
     }
 
@@ -1277,18 +1817,26 @@ impl GameWindowApp {
         let (cx, cy) = self.cursor_canvas;
         if !self.screens.is_empty() {
             self.screens.pointer_move(cx, cy);
+            self.hovered_target = None;
             return;
         }
         if !self.in_game {
             self.menu.pointer_move(cx, cy);
+            self.hovered_target = None;
             return;
         }
         if self.session.dialogue().menu_active() {
             let count = self.session.dialogue().choice_count();
             self.hovered_dialogue_row =
                 (0..count).find(|&index| UI_LAYOUT.dialogue.choice_row(index).contains(cx, cy));
+            self.hovered_target = None;
         } else {
             self.hovered_dialogue_row = None;
+            self.hovered_target = if self.dialogue_is_active() {
+                None
+            } else {
+                self.hovered_target_at_cursor()
+            };
         }
     }
 
@@ -1296,77 +1844,35 @@ impl GameWindowApp {
         if !self.in_game || !self.screens.is_empty() {
             return;
         }
-        let mut dx = 0.0f32;
-        let mut dy = 0.0f32;
-        if self.held_keys.iter().any(|&key| {
-            self.bindings.is_bound(InputAction::MoveLeft, key)
-                || self.bindings.is_bound(InputAction::MoveRight, key)
-        }) {
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveLeft, key))
-            {
-                dx -= 1.0;
+        let input = self.bindings.movement_input(&self.held_keys);
+        if input.0 != 0.0 || input.1 != 0.0 {
+            let camera = self.active_movement_camera();
+            let (step_x, step_y) = movement_step(input, camera);
+            if (step_x != 0 || step_y != 0) && self.session.move_player(step_x, step_y) {
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.clear_zoom();
+                }
             }
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveRight, key))
-            {
-                dx += 1.0;
-            }
-        }
-        if self.held_keys.iter().any(|&key| {
-            self.bindings.is_bound(InputAction::MoveUp, key)
-                || self.bindings.is_bound(InputAction::MoveDown, key)
-        }) {
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveUp, key))
-            {
-                dy -= 1.0;
-            }
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveDown, key))
-            {
-                dy += 1.0;
-            }
-        }
-        if dx != 0.0 || dy != 0.0 {
-            let (step_x, step_y) = if dx != 0.0 && dy != 0.0 {
-                let diagonal = MOVE_STEP_FIXED * std::f32::consts::FRAC_1_SQRT_2;
-                (dx * diagonal, dy * diagonal)
-            } else {
-                (dx * MOVE_STEP_FIXED, dy * MOVE_STEP_FIXED)
-            };
-            self.session
-                .move_player(step_x.round() as i32, step_y.round() as i32);
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
+        self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
-        let map_changed = self.current_map.as_deref()
-            != self
-                .session
-                .map()
-                .map(|world| world.entry().level.as_str());
-        if map_changed {
+        let observation = self.map_model.observe(&self.session);
+        if observation.needs_world_refresh() {
             self.refresh_world_resources();
-        } else if let (Some(terrain), Some(renderer)) =
-            (self.terrain.as_mut(), self.renderer.as_mut())
-        {
-            if let Some(world) = self.session.map() {
-                let _ = terrain.update_follow_camera(renderer, world, &self.session);
-            }
+        } else {
+            self.sync_camera_pose();
+        }
+        if let Some(status) = observation.status {
+            self.status = Some(status);
         }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
+        self.session.refresh_world_target();
         if !self.session.dialogue().menu_active() {
             self.hovered_dialogue_row = None;
         }
+        self.prune_hovered_target();
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -1416,6 +1922,15 @@ impl GameWindowApp {
                 )
             })
         } else {
+            let selected_target = self.session.combat_target();
+            let dialogue_active =
+                self.session.dialogue().menu_active() || self.session.dialogue().is_speaking();
+            let hovered_target = if self.screens.is_empty() && !dialogue_active {
+                self.hovered_target
+                    .filter(|id| Some(*id) != selected_target)
+            } else {
+                None
+            };
             let options = GameFrameOptions {
                 hovered_dialogue_row: self.hovered_dialogue_row,
                 number_choices: self.number_choices,
@@ -1428,6 +1943,8 @@ impl GameWindowApp {
                 camera_pan: self.camera_pan,
                 cursor: self.cursor_canvas,
                 screens: &self.screens,
+                selected_target,
+                hovered_target,
             };
             draw_game_frame(
                 renderer,
@@ -1439,6 +1956,10 @@ impl GameWindowApp {
             )
         };
         if let Err(message) = draw_result {
+            self.fail_message(message, event_loop);
+            return;
+        }
+        if let Err(message) = draw_fade_overlay(renderer, &self.session) {
             self.fail_message(message, event_loop);
             return;
         }
@@ -1545,6 +2066,9 @@ impl ApplicationHandler for GameWindowApp {
                     self.right_button_down = false;
                     self.held_keys.clear();
                     self.suppressed_skip_keys.clear();
+                    if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                        arbiter.clear_zoom();
+                    }
                 }
                 self.audio.set_window_focus(focused);
                 if self.audio.focus_mute_enabled() {
@@ -1616,11 +2140,11 @@ impl ApplicationHandler for GameWindowApp {
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if self.right_button_down && self.in_game && self.screens.is_empty() {
-                let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
-                // RMB drag rotates camera: horizontal = yaw, vertical = pitch.
-                if let Some(terrain) = self.terrain.as_mut() {
-                    terrain.add_camera_yaw(-dx * 0.002);
-                    terrain.add_camera_pitch(-dy * 0.002);
+                let (yaw, pitch) =
+                    rmb_camera_rotation(&self.mouse, (delta.0 as f32, delta.1 as f32));
+                if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                    arbiter.add_yaw(yaw);
+                    arbiter.add_pitch(pitch);
                 }
             }
         }
@@ -1639,6 +2163,39 @@ impl ApplicationHandler for GameWindowApp {
             self.advance_intro(dt, event_loop);
             if self.exit_requested {
                 return;
+            }
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+            let frame_limit = self.ctx.resolved.effective.display.frame_limit;
+            if let Some(frame_time) = frame_limit_interval(frame_limit) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(now + frame_time));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+            return;
+        }
+        if self.transition.is_some() {
+            let tick_dt = Duration::from_millis(TICK_MS);
+            if self.transition_ready_to_finish() {
+                self.step_transition_tick(event_loop);
+                if self.exit_requested {
+                    return;
+                }
+            }
+            self.transition_accumulated += dt;
+            let mut steps = 0u32;
+            while self.transition.is_some() && self.transition_accumulated >= tick_dt && steps < 10
+            {
+                self.transition_accumulated -= tick_dt;
+                self.step_transition_tick(event_loop);
+                steps += 1;
+                if self.exit_requested {
+                    return;
+                }
+            }
+            if steps >= 10 {
+                self.transition_accumulated = Duration::ZERO;
             }
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
@@ -1723,6 +2280,20 @@ impl ApplicationHandler for GameWindowApp {
             }
         }
     }
+}
+
+const RMB_CAMERA_RADIANS_PER_DELTA: f32 = 0.002;
+
+/// Map relative mouse motion to RMB camera yaw/pitch deltas. Horizontal
+/// motion turns yaw and vertical motion turns pitch; both pass through
+/// `MouseSettings` so sensitivity and invert-X/invert-Y apply to the windowed
+/// right-drag camera.
+fn rmb_camera_rotation(mouse: &MouseSettings, delta: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = mouse.apply_delta(delta);
+    (
+        -dx * RMB_CAMERA_RADIANS_PER_DELTA,
+        -dy * RMB_CAMERA_RADIANS_PER_DELTA,
+    )
 }
 
 fn draw_intro_frame(
@@ -1967,6 +2538,8 @@ struct GameFrameOptions<'a> {
     camera_pan: (f32, f32),
     cursor: (f32, f32),
     screens: &'a ScreenStack,
+    selected_target: Option<CharacterId>,
+    hovered_target: Option<CharacterId>,
 }
 
 fn draw_screen_stack(
@@ -2068,6 +2641,12 @@ fn draw_game_frame(
             session,
             Some([options.cursor.0, options.cursor.1]),
         )?;
+        terrain.draw_target_indicators(
+            renderer,
+            session,
+            options.hovered_target,
+            options.selected_target,
+        )?;
         render3d_hud = terrain.render3d_hud_enabled();
     } else {
         let snapshot = session
@@ -2102,6 +2681,29 @@ fn draw_game_frame(
                 )
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(target) = session.world_target() {
+            let position = target.position();
+            let (tx, ty) = view.world_to_frame(f32::from(position.x), f32::from(position.y));
+            let highlight = match target.kind() {
+                crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+                crate::session::WorldTargetKind::Cart => Color::rgb(210, 160, 90),
+                crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
+                crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
+                _ => Color::rgb(255, 238, 176),
+            };
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty - 7.0, 14.0, 2.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty + 5.0, 14.0, 2.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx - 7.0, ty - 7.0, 2.0, 14.0), highlight)
+                .map_err(|error| error.to_string())?;
+            renderer
+                .draw_screen_rect(Rect::new(tx + 5.0, ty - 7.0, 2.0, 14.0), highlight)
+                .map_err(|error| error.to_string())?;
+        }
     }
     if ui.is_some() {
         if render3d_hud {
@@ -2113,6 +2715,7 @@ fn draw_game_frame(
                 options.number_choices,
                 options.dialogue,
             )?;
+            draw_hud_message_overlay(renderer, session, ui)?;
         } else {
             draw_session_overlays_with_options(
                 renderer,
@@ -2131,6 +2734,7 @@ fn draw_game_frame(
             options.number_choices,
         )?;
     }
+    draw_teleport_names_overlay(renderer, session, ui)?;
     if options.dialogue_log_enabled && options.dialogue_log_open {
         if let Some(assets) = ui {
             draw_dialogue_log_screen(renderer, assets, session.dialogue_history())
@@ -2147,6 +2751,22 @@ fn draw_game_frame(
         options.inventory_tooltips,
     )?;
     Ok(())
+}
+
+fn target_info_status(info: &CombatTargetInfo) -> String {
+    let detail = if !info.in_range {
+        "out of range"
+    } else if !info.line_of_sight {
+        "blocked"
+    } else if !info.in_arc {
+        "outside arc"
+    } else {
+        "in range"
+    };
+    format!(
+        "Target: {} ({}/{} HP, {detail})",
+        info.name, info.hp, info.max_hp
+    )
 }
 
 fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
@@ -2176,6 +2796,12 @@ fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
         PlayerAttackOutcome::TargetOutOfRange { target_name, .. } => {
             format!("{target_name} is out of attack range")
         }
+        PlayerAttackOutcome::TargetOutOfLineOfSight { target_name, .. } => {
+            format!("{target_name} is blocked from attack")
+        }
+        PlayerAttackOutcome::TargetOutOfArc { target_name, .. } => {
+            format!("{target_name} is outside the attack arc")
+        }
         PlayerAttackOutcome::Busy {
             cooldown_remaining_ms,
             ..
@@ -2192,25 +2818,6 @@ fn player_attack_status(outcome: &PlayerAttackOutcome) -> String {
         PlayerAttackOutcome::NoPlayer => "No player character to attack with".to_owned(),
         PlayerAttackOutcome::PlayerDead => "Cannot attack while the player is dead".to_owned(),
         PlayerAttackOutcome::Failed { message } => format!("Attack failed: {message}"),
-    }
-}
-
-fn player_interact_status(outcome: &PlayerInteractOutcome) -> String {
-    match outcome {
-        PlayerInteractOutcome::Interacted { target_name, .. } => {
-            format!("Talking to {target_name}")
-        }
-        PlayerInteractOutcome::NoTargetInRange { .. } => "No one nearby to talk to".to_owned(),
-        PlayerInteractOutcome::UnknownTarget { name } => format!("Unknown talk target '{name}'"),
-        PlayerInteractOutcome::TargetDead { target_name, .. } => {
-            format!("{target_name} is not alive")
-        }
-        PlayerInteractOutcome::TargetOutOfRange { target_name, .. } => {
-            format!("{target_name} is out of talk range")
-        }
-        PlayerInteractOutcome::NoPlayer => "No player character to talk with".to_owned(),
-        PlayerInteractOutcome::PlayerDead => "Cannot talk while the player is dead".to_owned(),
-        PlayerInteractOutcome::Failed { message } => format!("Talk failed: {message}"),
     }
 }
 
@@ -2261,6 +2868,7 @@ pub(crate) fn render_replay_frame(
                     DialogueRenderOptions::default(),
                 )
                 .map_err(AppError::runtime)?;
+                draw_hud_message_overlay(renderer, session, ui).map_err(AppError::runtime)?;
             } else {
                 draw_session_overlays_with_options(
                     renderer,
@@ -2293,6 +2901,7 @@ pub(crate) fn render_replay_frame(
             .map_err(AppError::runtime)?;
         }
     }
+    draw_teleport_names_overlay(renderer, session, ui).map_err(AppError::runtime)?;
     draw_status_line(renderer, ui, status).map_err(AppError::runtime)?;
     draw_screen_stack(
         renderer,
@@ -2303,6 +2912,7 @@ pub(crate) fn render_replay_frame(
         inventory_tooltips,
     )
     .map_err(AppError::runtime)?;
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     let frame = renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))?;
@@ -2343,9 +2953,92 @@ pub(crate) fn render_menu_frame(
         inventory_tooltips,
     )
     .map_err(AppError::runtime)?;
+    draw_fade_overlay(renderer, session).map_err(AppError::runtime)?;
     renderer
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
 }
 
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::f32::consts::FRAC_PI_2;
 
+    use winit::keyboard::KeyCode;
+
+    use super::{
+        GameEntryOrigin, RMB_CAMERA_RADIANS_PER_DELTA, WINDOWED_START_MAP, movement_step,
+        rmb_camera_rotation,
+    };
+    use crate::app::input::{BindingMap, MouseSettings};
+    use crate::render3d::Camera;
+
+    #[test]
+    fn only_fresh_new_game_uses_windowed_preview_start() {
+        assert!(GameEntryOrigin::NewGame.places_windowed_preview_start());
+        assert!(!GameEntryOrigin::Load.places_windowed_preview_start());
+        assert_eq!(WINDOWED_START_MAP, "eriv");
+    }
+
+    #[test]
+    fn held_keys_map_to_camera_relative_movement_steps() {
+        let bindings = BindingMap::original();
+        let held = |keys: &[KeyCode]| keys.iter().copied().collect::<HashSet<_>>();
+
+        let forward = bindings.movement_input(&held(&[KeyCode::KeyW]));
+        assert_eq!(forward, (0.0, -1.0));
+        let arrow_up = bindings.movement_input(&held(&[KeyCode::ArrowUp]));
+        assert_eq!(arrow_up, forward);
+        let diagonal = bindings.movement_input(&held(&[KeyCode::KeyW, KeyCode::KeyD]));
+        assert_eq!(diagonal, (1.0, -1.0));
+        let opposite = bindings.movement_input(&held(&[KeyCode::KeyA, KeyCode::KeyD]));
+        assert_eq!(opposite, (0.0, 0.0));
+
+        // Static/fallback movement keeps the original fixed world axes.
+        assert_eq!(movement_step(forward, None), (0, -96));
+        assert_eq!(movement_step(diagonal, None), (68, -68));
+
+        let base = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0]);
+        // Yaw 90 degrees moves W/Up toward +X.
+        let yaw_90 = base.with_yaw(FRAC_PI_2);
+        assert_eq!(movement_step(forward, Some(yaw_90)), (96, 0));
+        // The same fixed diagonal length stays normalized after rotation.
+        let (diagonal_x, diagonal_y) = movement_step(diagonal, Some(yaw_90));
+        assert_eq!((diagonal_x, diagonal_y), (68, 68));
+
+    }
+
+    #[test]
+    fn rmb_camera_rotation_applies_mouse_settings() {
+        let delta = (10.0, -4.0);
+        let default = rmb_camera_rotation(&MouseSettings::default(), delta);
+        assert_eq!(default, (-10.0 * 0.002, 4.0 * 0.002));
+
+        let invert_x = MouseSettings {
+            invert_x: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(
+            rmb_camera_rotation(&invert_x, delta),
+            (10.0 * 0.002, 4.0 * 0.002)
+        );
+
+        let invert_y = MouseSettings {
+            invert_y: true,
+            ..MouseSettings::default()
+        };
+        assert_eq!(
+            rmb_camera_rotation(&invert_y, delta),
+            (-10.0 * 0.002, -4.0 * 0.002)
+        );
+
+        let both = MouseSettings {
+            sensitivity: 2.5,
+            invert_x: true,
+            invert_y: true,
+        };
+        let (yaw, pitch) = rmb_camera_rotation(&both, delta);
+        assert!((yaw - 25.0 * RMB_CAMERA_RADIANS_PER_DELTA).abs() < 1e-6);
+        assert!((pitch + 10.0 * RMB_CAMERA_RADIANS_PER_DELTA).abs() < 1e-6);
+    }
+}

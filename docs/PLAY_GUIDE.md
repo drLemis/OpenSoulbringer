@@ -51,9 +51,17 @@ start directly on another map.
 
 | Action | Control |
 |---|---|
-| Walk | `W`, `A`, `S`, `D`, or the arrow keys |
-| Attack nearest target | `F` or the left mouse button |
-| Talk to nearest character | `E` |
+| Walk (camera-relative) | `W`, `A`, `S`, `D`, or the arrow keys |
+| Target nearest enemy | `Down arrow` (page-12 default policy) |
+| Cancel target | `Up arrow` |
+| Cycle target left or right | `Left arrow` or `Right arrow` |
+| Select target under pointer | Left click a living character |
+| Attack current target, or nearest target in range | `F` or the left mouse button |
+| Interact (talk, search container, pick up item, use door, board or leave cart) | `E` |
+| Examine nearest target | `X` |
+| Take all from the searched container | `G` |
+| Use a matching key on the nearest locked door | `Q` |
+| Drop the first backpack item | `B` |
 | Advance or skip dialogue speech | `Space` or the left mouse button |
 | Select a dialogue choice | Left mouse button, or number keys when numbered choices are enabled |
 | Pause menu | `Esc` |
@@ -65,23 +73,87 @@ start directly on another map.
 | Dialogue history | `L`, when `qol.dialogue_log` is enabled |
 
 The player follows the screen center. The terrain and objects scroll when
-the player moves. Pier ramps and platforms (special shape 9) are walkable, so
+the player moves. In follow and script camera modes, movement is relative to
+the active camera yaw: `W`/`Up` moves away from the camera, `S`/`Down` moves
+toward the camera, and `A`/`D` strafes left and right. Diagonal input keeps
+the fixed step speed. Static camera modes and replay keep the fixed world
+axes. Pier ramps and platforms (special shape 9) are walkable, so
 the player can walk between the boat, pier, and shore. Movement slides along
-blocked walls when only one axis is open. Living characters near the player
-appear in the world.
-The player uses the existing character sprite path when the level supplies
-the profile. Other characters use colored markers when no profile is wired.
+blocked walls when only one axis is open. Living characters, map objects,
+closed doors, and carts also block movement. Living characters near the
+player appear in the world.
+In follow mode, every living character uses its resolved `.ty7` profile.
+The player profile honors `SetPCModel` (for example `PCstage1`). Other
+characters use their character profile and `cinfo.dat` model mappings. Dead
+characters are not drawn. A warning and a colored fallback marker appear only
+when a profile is missing or fails to load.
 
 The left mouse button acts on dialogue first. During a choice menu, it selects
 the row under the pointer. During a spoken line, it advances the line. In the
-world, it attacks the nearest living target.
+world, the pointer highlights a living character under the cursor. A left
+click selects that character as the current target and starts an attack. An
+empty click attacks with the current target rule. The selected target has a
+red corner bracket, and the pointer hover target has a gold bracket. The
+status line shows the selected target name, health, and range state.
 
-The attack uses a 1200 ms attack window and a 2500 ms cooldown. A target must
-be within 1200 world units. The status line shows damage, cooldown, and other
-results. The talk control posts the interaction topic `i<CHARACTER_ID>` for
-the nearest living character within 1200 world units. For example, `E` near
-Allis posts `iALLIS`. The dialogue starts on the next simulation tick when
-the level script has a matching interaction.
+The manual prints two different target-arrow tables. Upstream binds the
+page-12 table by default: `Down` selects the nearest enemy and `Up` cancels
+the target. `Left` and `Right` cycle targets. Arrow keys still move the player
+when no target is selected and no enemy is within the combat context range
+(1200 world units). A selected target stays active until it dies, cancels, or
+the map changes. Set `TargetArrowPolicy::CombatProse` in code to use the
+page-18 mapping instead.
+
+The attack uses a 1200 ms attack window and a 2500 ms cooldown. Player and AI
+melee attacks use the same 70-unit hit reach, 120-degree swing cone, and
+line-of-sight check. A target outside reach, outside the cone, or behind a
+blocker takes no damage, and the miss starts no attack cooldown. A timed HUD
+message above the bottom bar shows damage, cooldown, interaction, save, and
+gamma results.
+
+The interact control (`E`) selects the nearest interactable target within 1200
+world units and acts on it. Targets include living characters, loose items,
+containers, and doors. A nearby object or door does not block talking to a
+character; the nearest target wins, with deterministic tie-breaks by kind and
+ID. The selection marker is drawn on the current target in the world view.
+
+- Near a character, `E` posts the interaction topic `i<CHARACTER_ID>`. For
+  example, `E` near Allis posts `iALLIS`. The dialogue starts on the next
+  simulation tick when the level script has a matching interaction.
+- Near a loose item, `E` picks it up into the player backpack.
+- Near a container, `E` searches it and shows its contents in the status line.
+  Use `G` to take every remaining item. Session APIs also support taking one
+  item by index or name.
+- Near a door, `E` opens or closes it. A locked door unlocks and opens when the
+  player backpack holds a matching key. Use `Q` to unlock the nearest locked
+  door with a matching key directly, or use a key item from the backpack.
+- Near a cart, `E` boards it. Use `E` again to leave. While you ride a cart,
+  movement keys move the cart and the player together. Script `MoveCart`
+  movement also carries the rider. Cart position and riding state are exposed
+  to the world view and target marker.
+- `X` examines the nearest target and marks items/objects examined or
+  identified.
+- `B` drops the first backpack item at the player's position. Dropped items
+  become world targets and can be picked up again.
+
+Walking into a `tele.dat` trigger rectangle changes the map or moves the player
+to a same-map destination. The new map loads its terrain, objects, doors, and
+carts. The status line reports the arrival map and entry point. The session
+starts a transition fade-in hook (`100 -> 0` over 4 ticks) for the presentation
+layer. The first tick after map entry records the current trigger rectangle, so
+an entry point inside a gate does not bounce the player back immediately.
+
+Object, container, player inventory, and door changes survive save and load.
+Inventory and gold also survive map travel. Removed NWOBJ world objects are
+recorded in the engine `s_live.json` sidecar so the original three save files
+stay unchanged when no interaction occurred.
+
+Script `Message` and `MessageId` text uses the same HUD message area. Each
+message lasts for its script duration. A message with no duration stays until
+another message replaces it or the map resets. The enemy bar shows the current
+combat target or the nearest engaged enemy. The compass shows the player
+heading. The top-right weapon box shows the held item or the equipped weapon.
+The diagnostic status line remains for menu errors and warnings.
 
 ## 4. Menus and screens
 
@@ -89,9 +161,24 @@ The pause menu contains Resume, Save Game, Load Game, Options, Credits, and
 Quit Game. Use the arrow keys and `Enter`, or the mouse. `Esc` resumes play.
 Quit Game asks for confirmation and saves before exit.
 
-- **Inventory (`I`)**: Shows the player backpack, equipped items, and item
-  details. This preview screen is read-only. `F` cycles the category filter
-  when inventory filtering is enabled. `I` or `Esc` closes the screen.
+- **Inventory (`I`)**: Shows the player backpack, equipped items, item
+  details, gold, carried capacity, and defense. Use these controls:
+  - `Enter`: use the selected item.
+  - `E`: equip the selected item. Weapons go to the held/drawn hand. Armor,
+    off-hand, gloves, boots, and rings go to their equipment slot.
+  - `U`: unequip the selected item.
+  - `G`: drop the selected item to the current map.
+  - `X`: examine the selected item and show its description.
+  - `F`: cycle the item category filter `all -> general -> weapon -> armor -> all`.
+  - `Up`/`Down` (and `W`/`S` or arrow keys): move the selection.
+  - `I` or `Esc`: close the screen.
+  You can also click a row to select it and click the action buttons `Use`,
+  `Equip`, `Unequip`, `Drop`, `Examine`, and `Filter` at the bottom of the
+  panel. A `*` after the row number marks an equipped item. The detail panel
+  shows the item icon key, value, durability, armor rating, and comparison
+  against the matching equipped item. Equipped armor changes defense and
+  reduces incoming armored damage. An equipped weapon and positive ring
+  strength change attack damage.
 - **Journal (`J`)**: Shows the current quest log. `J` or `Esc` closes it.
 - **Save Game / Load Game**: Shows save slots with validation status. Use the
   arrow keys and `Enter`, or the mouse. `Esc` returns. An overwrite prompt
@@ -112,7 +199,7 @@ Quit Game asks for confirmation and saves before exit.
 - Use `--save-dir <DIR>` or `[save] dir = "<DIR>"` to keep saves away from
   the game installation.
 
-## 6. Camera modes
+## 6. Camera modes and controls
 
 Windowed play uses the follow camera by default. The camera keeps the default
 camera angle, height offset, roll, and zoom. Its target moves with the player.
@@ -121,30 +208,132 @@ Use `--camera <mode>` to select a camera:
 
 | Mode | Behavior |
 |---|---|
-| `follow` | Default in windowed play. The camera follows the player. |
+| `follow` | Default in windowed play. The camera follows the player and script camera commands. |
 | `save` | Static camera from the loaded save `CAM` section. Falls back to default with a warning. |
 | `default` | Static default new-level camera centered on the map. |
 | `capture` | Static calibrated capture camera used for parity checks. |
 
 Replay and headless play keep the old default: save `CAM` when available,
-else the default camera.
+else the default camera. Static modes (`save`, `default`, `capture`, and the
+replay default) ignore script camera commands and player camera controls, so
+their frames stay byte-identical.
 
-## 7. Known limitations
+In follow mode, script camera commands resolve against the level `cam.dat`
+presets and named characters or points:
+
+- `CamCut` selects a preset or target. `P` and named points use the follow
+  camera geometry; an optional angle sets the camera yaw.
+- `CamPan` moves from the current pose to the target preset over the camera
+  move ticks. `SetCamMoveConstant` sets the pan duration (1 to 60 ticks); the
+  default is one tick. `UUCameraComplete` waits for the move to finish.
+- `CamCentre` recenters the camera on a named character or point.
+- `FreeCam` stops following the player and holds the current pose.
+- `NormalCam` returns to the follow camera.
+- `CamNLock` follows the player with a locked yaw angle.
+
+Camera controls work in follow and script camera modes:
+
+| Control | Action |
+|---|---|
+| Numpad `4` / `6` | Spin the camera left or right |
+| Right mouse button drag | Orbit the camera around the player |
+| Numpad `8` | Place the camera in front of the character |
+| Numpad `2` | Place the camera behind the character |
+| `Z` | Zoom in on the player while held; movement returns to normal distance |
+| `F2` / `F3` | Decrease or increase windowed display gamma |
+
+Movement uses the active camera yaw in these modes. A camera spin, RMB drag,
+or script camera yaw changes the `W`/`A`/`S`/`D` and arrow movement axes.
+
+Right-drag camera control uses the `[qol]` mouse options. `mouse_sensitivity`
+scales the motion (`0.1..=10.0`, default `1.0`). `invert_x` flips horizontal
+motion, and `invert_y` flips vertical motion. Both invert options default to
+`false`, which keeps the original direction. Edit them in `config.toml` or the
+launcher.
+
+`F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
+and captured frames do not apply gamma.
+
+## 7. Fades and script presentation
+
+Map travel, teleport rectangles, loads, and quits fade through black. The
+windowed game pauses simulation ticks during the transition fade and resumes
+after a load or New Game fades in. Script `Fade` and `PalFade` commands draw a
+black overlay over the game frame while the fade opacity changes; `UUFade`
+waits until the visible fade finishes.
+
+Script commands change the game presentation:
+
+- `PhotoOn` hides the gameplay HUD for a clean view. `PhotoOff` shows it again.
+- `HideMouse` hides the software and window cursor. `ShowMouse` shows them.
+- `ShowTeleportNames` lists the current map's teleport point names at the top
+  left. `HideTeleportNames` hides the list.
+- `DrawSword`, `UndrawSword`, `DrawSwordRemember`, and `UndrawSwordRemember`
+  change the weapon-box sword silhouette.
+- `Message` and `MessageId` show a timed HUD message above the HUD.
+
+## 8. Known limitations
 
 - This preview is playable, but it is not complete parity with the original
   game. The parity campaign continues.
 - The follow camera updates the terrain and object meshes in steps of at
-  least 128 world units. The player marker can shift slightly between rebuild
-  steps.
-- Character art for other characters uses colored markers. The player uses
-  the existing `Brigand1` placeholder sprite when the level provides it.
-- Inventory, journal, options, and credits screens are read-only summaries.
-  Item use and equip are available through session APIs but not from the
-  windowed inventory screen yet.
-- Attack uses the nearest living target in range. It does not use mouse hover
-  or a target cursor yet. Talk uses the nearest living character.
-- Static camera modes (`save`, `default`, `capture`) keep the original fixed
-  placeholder composition for replay parity.
+  least 128 world units. Character sprites can shift slightly between rebuild
+  steps. Script camera cuts and pans rebuild on each changed camera pose.
+- Script camera interpolation is a deterministic linear move over the session
+  move ticks. Exact original camera easing curves and `FreeCam` collision
+  behavior remain open research.
+- Follow mode draws each living character from its resolved `.ty7` profile
+  with facing, elevation, and animation clip/frame pose. A profile or part
+  that is missing or fails to load uses a colored fallback marker and logs a
+  warning. Exact original part transforms and animation frames remain
+  approximations.
+- The windowed inventory supports use, equip, unequip, drop, examine, filter,
+  and mouse action buttons. It does not show item icon sprites (it shows the
+  icon key), drag-and-drop, Hex/sack boxes, nested container browsing, or shop
+  UI yet.
+- Armor region defense uses the manual regions (head, body, arms, legs; cloak
+  covers all) as a region-weighted rating. The exact retail combat linkage of
+  item armor fields and the T126..T128 weapon floats is not verified; this
+  build uses deterministic approximations (T128 times 10 for weapon damage,
+  positive ring strength added to damage).
+- World pickup, drop, examine, container search/take-all, and door/key use use
+  the nearest-target world interaction keys above; there is no mouse-hover
+  container list screen yet. Hidden NWOBJ placements are spawned as session
+  world objects so ferryman-house items and containers remain interactable;
+  script `Reveal` calls remain accepted.
+- Journal, options, and credits screens are read-only summaries.
+- Targeting uses a fallback melee cone and circle collision proxies because
+  the original collision shapes, door extents, and cart extents are not
+  decoded. Target arrow keys use the page-12 table by default. Original
+  executable behavior for the contradictory page-18 mapping is still open.
+- Cart art is a target marker and state position for now. Script `MoveCart`,
+  `rtr.dat` cart positions, and riding input update that state; full cart and
+  door sprite presentation is P8.1.3 work. The screen fade overlay is P8.2.2
+  work; the session publishes the transition fade state.
+- The HUD enemy bar uses the explicit combat target, the recent player damage
+  target, or the nearest engaged enemy. The exact original enemy-bar selection
+  rule remains open research.
+- The compass needle follows the player facing. The original stuck-compass
+  flag and needle rule remain open research.
+- The weapon box uses procedural silhouettes for the equipped or held item
+  family. It does not draw the original bucket-4 UI 3D model yet.
+- The HUD draws up to four active script messages with the newest at the
+  bottom. `MessageId` text resolves through the English UI localization files.
+- A diagnostic status line remains for menu errors, warnings, and rare
+  windowed errors. Gameplay feedback uses the HUD message path.
+- Static camera modes (`save`, `default`, `capture`, and replay default) keep
+  the fixed placeholder character composition for replay and capture parity.
+- Weather cues gate snow and rain. `CueSnow 0 0` turns snow off, and
+  `CueSnow` with a nonzero value turns it on. Maps with no weather state keep
+  the legacy snow default.
+- Door, cart, fire, FX, dove, ambient, and light-radius visuals are basic
+  markers unless the level supplies a matching object model. Door opening
+  interpolates `closed_ratio`, and closed doors block player movement within
+  a small radius.
+- `SwapObj` swaps matching model names. `SwapModel` changes character marker
+  color. Exact original swap object references remain open research.
+- Liquid rendering uses a lower-screen color band. Exact original liquid
+  surface geometry and `SetWeather` field curves remain open research.
 - Audio uses the configured device when available. Without a device, the
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke

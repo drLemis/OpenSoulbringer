@@ -13,28 +13,38 @@
 //!   used, including when an explicit save camera was requested but no usable
 //!   save `CAM` is loaded.
 //!
-//! Camera follow/cut/pan scripts are not wired in P6.1, so the selected pose is
-//! fixed for the lifetime of the loaded map.
+//! Explicit static preferences (`save`, `default`, `capture`, `auto`) keep
+//! the selected pose for the lifetime of the loaded map. `follow` views are
+//! updated from the app camera arbiter (`src/app/camera.rs`), including script
+//! camera cuts/pans/centres and player controls.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::entity::{Character, WorldPosition};
+use crate::dialogue::ProfileRegistry;
+use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
 use crate::render3d::{
-    Camera, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel, ObjectMesh,
-    ObjectRenderOptions, Projection, SnowOptions, SpriteCache, SpriteQuad, TerrainMesh,
+    Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel,
+    ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
     TerrainRenderOptions, TerrainRenderStats, TextureCache, build_objects_with_models,
-    build_terrain, capture_camera, default_camera, draw_hud, draw_object_mesh, load_models,
-    snow_particles,
+    build_objects_with_placements, build_terrain, capture_camera, compose_character_sprites_animated,
+    default_camera, draw_hud, draw_object_mesh, load_models, snow_particles,
 };
 use crate::renderer::{Color, Rect, Renderer, TriangleBatch};
 use crate::save::CameraSection;
 use crate::session::GameSession;
-use crate::world::{PlayerStart, WorldMap};
+use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
 
-use super::common::hud_view_from_session;
+use super::common::{
+    compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
+    hud_visible_from_session, hud_weapon_from_session,
+};
+use super::presentation::{
+    draw_liquid_overlay, draw_rain_overlay, draw_world_presentation_markers,
+    effective_object_placements, snow_options_for_session, unmatched_door_markers,
+};
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
 /// camera target must move before terrain/object meshes are rebuilt.
@@ -85,6 +95,8 @@ pub enum CameraSource {
     Capture,
     /// Default camera geometry translated to follow the player.
     Follow,
+    /// Script camera pose resolved from `cam.dat` presets or named targets.
+    Script,
 }
 
 /// Result of camera selection for one map.
@@ -233,6 +245,65 @@ pub fn follow_camera_for_session(base: Camera, world: &WorldMap, session: &GameS
     }
 }
 
+/// Screen-space hit radius for pointer target hover/click.
+pub const TARGET_SCREEN_RADIUS: f32 = 30.0;
+/// Vertical offset from the projected feet anchor to the body center.
+pub const TARGET_SCREEN_Y_OFFSET: f32 = 28.0;
+
+/// Resolve the living non-player character nearest to `pointer` in screen
+/// pixels. Characters are projected from their world positions through
+/// `camera`; tie-break is pixel distance then character id.
+///
+/// This is an app-level approximation: the original uses cursor state and
+/// world click tests (`docs/reference/manual-parity.md`), and exact screen
+/// hit shapes are not decoded.
+pub fn target_character_at_screen_position(
+    session: &GameSession,
+    world: Option<&WorldMap>,
+    camera: Camera,
+    size: (u32, u32),
+    pointer: (f32, f32),
+    radius: f32,
+) -> Option<CharacterId> {
+    if !pointer.0.is_finite() || !pointer.1.is_finite() || !radius.is_finite() || radius < 0.0 {
+        return None;
+    }
+    let mut best: Option<(f32, CharacterId)> = None;
+    for character in session.entities().characters() {
+        if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+            continue;
+        }
+        let position = match world {
+            Some(world) => character_world_position(world, character.position),
+            None => [
+                f32::from(character.position.x),
+                f32::from(character.position.y),
+                character.position.z as f32,
+            ],
+        };
+        let Some(anchor) = project_world_position(camera, size, position) else {
+            continue;
+        };
+        let dx = anchor[0] - pointer.0;
+        let dy = anchor[1] - TARGET_SCREEN_Y_OFFSET - pointer.1;
+        let distance_sq = dx * dx + dy * dy;
+        if distance_sq > radius * radius {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_distance, best_id)) => {
+                distance_sq < best_distance
+                    || (distance_sq == best_distance && character.id < best_id)
+            }
+        };
+        if better {
+            best = Some((distance_sq, character.id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 /// Project one character ground position through `camera` for output `size`.
 /// Returns `None` behind the near clip or for non-finite poses.
 pub fn project_world_position(
@@ -315,22 +386,32 @@ pub fn select_camera(
 
 /// Build the render3d HUD state from the live session.
 ///
-/// Health and mana come from the player character. The enemy bar is suppressed
-/// because the arrival reference frame has no enemy bar and the exact
-/// original enemy-bar selection rule is still open. Other HUD overlays match
-/// `HudState::reference_arrival()`; `cursor` selects the software cursor
-/// position (replay parity uses `CURSOR_DEST`).
+/// Health and mana come from the player character. The enemy bar follows the
+/// player's combat target or nearest engaged enemy, messages mirror active
+/// `presentation.hud_messages`, the weapon box follows the held/equipped
+/// inventory item, and the compass needle follows the player heading. All
+/// lookups are read-only; `cursor` selects the software cursor position
+/// (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
     let view = hud_view_from_session(session);
+    let presentation = session.presentation();
+    let weapon = hud_weapon_from_session(session);
     HudState {
         health: view.health,
         mana: view.mana,
-        enemy_health: None,
+        enemy_health: view.enemy_health,
         labels: true,
         slot_dots: true,
-        weapon_sword: true,
-        cursor,
+        weapon_sword: presentation.sword.presented_drawn(),
+        weapon,
+        messages: hud_messages_from_session(session),
+        cursor: if presentation.ui_toggles.mouse_visible {
+            cursor
+        } else {
+            None
+        },
         compass: true,
+        compass_needle: compass_needle_from_session(session),
     }
 }
 
@@ -375,6 +456,358 @@ fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
     None
 }
 
+/// Follow-mode `.ty7` lookup elevation in radians (matches the documented
+/// camera profile pose used by the wave-2 scene).
+pub const FOLLOW_CHARACTER_ELEVATION: f32 = 1.9635;
+/// Follow-mode character billboard height in screen pixels.
+pub const FOLLOW_CHARACTER_HEIGHT_PX: f32 = 64.0;
+
+/// One resolved `.ty7` profile directory and its page source directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterProfileLocation {
+    /// Profile folder name as stored on disk (for example `AllisHam`).
+    pub folder: String,
+    /// Directory containing the profile `.ty7` parts and parameter files.
+    pub dir: PathBuf,
+    /// Directory containing `b16s.b16` or `tpageNN.b16` pages for the profile.
+    pub pages_dir: PathBuf,
+}
+
+/// Case-insensitive index of the `.ty7` profile directories available to one
+/// map (level code folders under `levels/<level>/`) and the global player
+/// model folders under `data/PCStage*`.
+#[derive(Debug, Clone, Default)]
+pub struct CharacterProfileIndex {
+    entries: BTreeMap<String, CharacterProfileLocation>,
+}
+
+impl CharacterProfileIndex {
+    /// Scan profile directories for `world`'s level directory and global
+    /// `data/PCStage*` model folders. Duplicate folder names prefer the first
+    /// code directory whose name starts with `level_code`, else sorted order
+    /// (`ER1` before `ER2` for `eriv`).
+    pub fn scan(data_root: &Path, level_dir: &Path, level_code: &str) -> Self {
+        let mut entries = BTreeMap::new();
+        let code_lower = level_code.trim().to_ascii_lowercase();
+        let mut code_dirs: Vec<PathBuf> = fs::read_dir(level_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        code_dirs.sort_by(|left, right| {
+            let left_name = left
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let right_name = right
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let left_preferred = !code_lower.is_empty() && left_name.starts_with(&code_lower);
+            let right_preferred = !code_lower.is_empty() && right_name.starts_with(&code_lower);
+            right_preferred
+                .cmp(&left_preferred)
+                .then_with(|| left_name.cmp(&right_name))
+        });
+        for code_dir in code_dirs {
+            let mut profile_dirs: Vec<PathBuf> = fs::read_dir(&code_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| is_ty7_profile_dir(path))
+                .collect();
+            profile_dirs.sort();
+            for profile_dir in profile_dirs {
+                insert_profile_location(&mut entries, &profile_dir, &code_dir);
+            }
+        }
+        let data_dir = data_root.join("data");
+        let mut global_dirs: Vec<PathBuf> = fs::read_dir(&data_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with("pcstage"))
+            })
+            .collect();
+        global_dirs.sort();
+        for outer in global_dirs {
+            let mut profile_dirs = Vec::new();
+            if is_ty7_profile_dir(&outer) {
+                profile_dirs.push(outer.clone());
+            }
+            if let Ok(children) = fs::read_dir(&outer) {
+                for child in children.flatten() {
+                    let path = child.path();
+                    if path.is_dir() && is_ty7_profile_dir(&path) {
+                        profile_dirs.push(path);
+                    }
+                }
+            }
+            profile_dirs.sort();
+            for profile_dir in profile_dirs {
+                insert_profile_location(&mut entries, &profile_dir, &outer);
+            }
+        }
+        Self { entries }
+    }
+
+    /// Number of indexed profile directories.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when no profiles were indexed.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Indexed profile folders in case-folded order.
+    pub fn profiles(&self) -> impl Iterator<Item = &CharacterProfileLocation> {
+        self.entries.values()
+    }
+
+    /// Exact case-insensitive profile folder lookup.
+    pub fn lookup(&self, name: &str) -> Option<&CharacterProfileLocation> {
+        let key = name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        self.entries.get(&key)
+    }
+}
+
+fn is_ty7_profile_dir(dir: &Path) -> bool {
+    let Ok(read) = fs::read_dir(dir) else {
+        return false;
+    };
+    read.flatten().any(|entry| {
+        let path = entry.path();
+        path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ty7"))
+    })
+}
+
+fn insert_profile_location(
+    entries: &mut BTreeMap<String, CharacterProfileLocation>,
+    profile_dir: &Path,
+    pages_dir: &Path,
+) {
+    let Some(folder) = profile_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let key = folder.to_ascii_lowercase();
+    entries
+        .entry(key)
+        .or_insert_with(|| CharacterProfileLocation {
+            folder,
+            dir: profile_dir.to_path_buf(),
+            pages_dir: pages_dir.to_path_buf(),
+        });
+}
+
+fn profile_for_suffix<'a>(
+    index: &'a CharacterProfileIndex,
+    model: &str,
+) -> Option<&'a CharacterProfileLocation> {
+    let (_, suffix) = model.rsplit_once('_')?;
+    index.lookup(suffix)
+}
+
+fn profile_for_category<'a>(
+    index: &'a CharacterProfileIndex,
+    model: &str,
+) -> Option<&'a CharacterProfileLocation> {
+    let (prefix, _) = model.split_once('_')?;
+    let lower = prefix.trim().to_ascii_lowercase();
+    let mut keys = vec![lower.clone()];
+    if lower.len() > 1 {
+        keys.push(lower[1..].to_owned());
+    }
+    for key in keys {
+        if key.len() < 4 {
+            continue;
+        }
+        let mut matches: Vec<&CharacterProfileLocation> = index
+            .entries
+            .values()
+            .filter(|location| {
+                location
+                    .folder
+                    .to_ascii_lowercase()
+                    .starts_with(key.as_str())
+            })
+            .collect();
+        if matches.is_empty() {
+            continue;
+        }
+        let preferred = format!("{key}1");
+        if let Some(found) = matches
+            .iter()
+            .find(|location| location.folder.eq_ignore_ascii_case(&preferred))
+        {
+            return Some(*found);
+        }
+        matches.sort_by(|left, right| {
+            left.folder
+                .to_ascii_lowercase()
+                .cmp(&right.folder.to_ascii_lowercase())
+        });
+        return Some(matches[0]);
+    }
+    None
+}
+
+fn profile_for_prefix<'a>(
+    index: &'a CharacterProfileIndex,
+    model: &str,
+) -> Option<&'a CharacterProfileLocation> {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.len() < 5 {
+        return None;
+    }
+    index
+        .entries
+        .values()
+        .filter(|location| {
+            let folder = location.folder.to_ascii_lowercase();
+            folder.starts_with(&lower) || (folder.len() >= 5 && lower.starts_with(&folder))
+        })
+        .min_by(|left, right| {
+            left.folder
+                .to_ascii_lowercase()
+                .cmp(&right.folder.to_ascii_lowercase())
+        })
+}
+
+/// Resolve the `.ty7` profile location for one character.
+///
+/// The player (`P`) prefers `player_model` (`SetPCModel`) before character
+/// data. Other characters use their character profile name, actor-model
+/// profile name, and script ID. Each candidate is matched by exact folder
+/// name, then by the suffix after `_` (`Mcitizen_AllisHam` -> `AllisHam`),
+/// then through `cinfo.dat` profile speaker/model mappings (`mbrigand_wuss`
+/// -> `Brigand1`), then deterministic category/prefix matches.
+pub fn resolve_character_profile(
+    index: &CharacterProfileIndex,
+    profiles: &ProfileRegistry,
+    script_id: &str,
+    profile: &str,
+    actor_model_profile: &str,
+    player_model: Option<&str>,
+) -> Option<CharacterProfileLocation> {
+    let is_player = script_id.eq_ignore_ascii_case("P");
+    let mut direct = Vec::new();
+    let mut push_direct = |value: &str| {
+        let value = value.trim();
+        if !value.is_empty()
+            && !direct
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(value))
+        {
+            direct.push(value.to_owned());
+        }
+    };
+    if is_player {
+        if let Some(model) = player_model {
+            push_direct(model);
+        }
+    }
+    push_direct(profile);
+    push_direct(actor_model_profile);
+    push_direct(script_id);
+
+    let mut speakers = Vec::new();
+    let mut push_speaker = |key: &str| {
+        let key = key.trim();
+        if key.is_empty() {
+            return;
+        }
+        let Some(profile) = profiles
+            .profile_for_character(key)
+            .or_else(|| profiles.profile(key))
+        else {
+            return;
+        };
+        let Some(speaker) = profile.speaker.as_deref() else {
+            return;
+        };
+        let speaker = speaker.trim();
+        if !speaker.is_empty()
+            && speaker != "#"
+            && !speakers
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(speaker))
+        {
+            speakers.push(speaker.to_owned());
+        }
+    };
+    push_speaker(script_id);
+    push_speaker(profile);
+    push_speaker(actor_model_profile);
+    if is_player {
+        if let Some(model) = player_model {
+            push_speaker(model);
+        }
+    }
+
+    let candidates: Vec<&String> = direct.iter().chain(speakers.iter()).collect();
+    for candidate in &candidates {
+        if let Some(found) = index.lookup(candidate) {
+            return Some(found.clone());
+        }
+    }
+    for candidate in &candidates {
+        if let Some(found) = profile_for_suffix(index, candidate) {
+            return Some(found.clone());
+        }
+    }
+    for candidate in direct.iter().chain(speakers.iter()) {
+        if let Some(found) = profile_for_category(index, candidate) {
+            return Some(found.clone());
+        }
+    }
+    for candidate in &candidates {
+        if let Some(found) = profile_for_prefix(index, candidate) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// Resolve the `.ty7` profile location for a live session character, honoring
+/// the session `SetPCModel`/`player_model` override for the player `P`.
+pub fn resolve_profile_for_character(
+    index: &CharacterProfileIndex,
+    session: &GameSession,
+    character: &Character,
+) -> Option<CharacterProfileLocation> {
+    resolve_character_profile(
+        index,
+        session.dialogue().profiles(),
+        &character.script_id,
+        &character.profile,
+        &character.actor_model.profile_name,
+        session.presentation().player_model.as_deref(),
+    )
+}
+
 /// Per-map wave-2 scene resources built from the active [`WorldMap`] and data
 /// root.
 ///
@@ -390,12 +823,20 @@ pub struct TerrainView {
     size: (u32, u32),
     terrain_mesh: TerrainMesh,
     object_mesh: ObjectMesh,
+    object_options: ObjectRenderOptions,
     object_models: Option<BTreeMap<String, ObModel>>,
+    dynamic_object_mesh: Option<ObjectMesh>,
+    dynamic_object_key: Option<u64>,
+    cart_origins: BTreeMap<i32, (i32, i32)>,
+    unmatched_door_baseline: BTreeMap<String, (DoorState, f32)>,
     cache: TextureCache,
     character_cache: Option<SpriteCache>,
     character_quads: Vec<SpriteQuad>,
-    character_profile: Option<CharacterProfile>,
-    character_setup: Option<CharacterSetup>,
+    /// Follow mode resolves and caches per-character `.ty7` profiles.
+    profile_index: Option<CharacterProfileIndex>,
+    follow_profile_cache: BTreeMap<PathBuf, Result<CharacterProfile, String>>,
+    follow_sprite_caches: BTreeMap<PathBuf, SpriteCache>,
+    follow_page_errors: BTreeMap<PathBuf, String>,
     hud_assets: Option<HudAssets>,
     warnings: Vec<String>,
     follow_rebuilds: u32,
@@ -505,13 +946,19 @@ impl TerrainView {
             }
         };
 
-        // Wave-2 character sprites (the documented Brigand1 placeholder when
-        // the level provides a profile directory).
+        // Static/replay camera modes keep the documented fixed Brigand1
+        // placeholder composition byte-identical. Follow mode resolves each
+        // living character's own `.ty7` profile lazily during draw.
         let mut character_cache = None;
         let mut character_quads = Vec::new();
-        let mut character_profile = None;
-        let mut character_setup = None;
-        if let Some(setup) = default_character_setup(world) {
+        let mut profile_index = None;
+        if camera_source == CameraSource::Follow {
+            profile_index = Some(CharacterProfileIndex::scan(
+                data_root,
+                world.level_dir(),
+                &world.entry().code,
+            ));
+        } else if let Some(setup) = default_character_setup(world) {
             match CharacterProfile::load(&setup.profile_dir) {
                 Ok(profile) => {
                     let quads = crate::render3d::compose_character_sprites(
@@ -526,8 +973,6 @@ impl TerrainView {
                             Ok(pages) => {
                                 character_quads = quads;
                                 character_cache = Some(SpriteCache::from_pages(pages));
-                                character_profile = Some(profile);
-                                character_setup = Some(setup);
                             }
                             Err(error) => warnings.push(format!(
                                 "render3d character pages unavailable: {error}; character sprites skipped"
@@ -560,12 +1005,19 @@ impl TerrainView {
             size: (width, height),
             terrain_mesh,
             object_mesh,
+            object_options: object_options.clone(),
             object_models,
+            dynamic_object_mesh: None,
+            dynamic_object_key: None,
+            cart_origins: BTreeMap::new(),
+            unmatched_door_baseline: BTreeMap::new(),
             cache,
             character_cache,
             character_quads,
-            character_profile,
-            character_setup,
+            profile_index,
+            follow_profile_cache: BTreeMap::new(),
+            follow_sprite_caches: BTreeMap::new(),
+            follow_page_errors: BTreeMap::new(),
             hud_assets,
             warnings,
             follow_rebuilds: 0,
@@ -599,10 +1051,60 @@ impl TerrainView {
         let dy = target_camera.target[1] - self.camera.target[1];
         let moved = dx * dx + dy * dy >= FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD;
         let rotated = (target_camera.yaw - self.camera.yaw).abs() > 1e-6
-            || (target_camera.pitch - self.camera.pitch).abs() > 1e-6;
+            || (target_camera.pitch - self.camera.pitch).abs() > 1e-6
+            || (target_camera.roll - self.camera.roll).abs() > 1e-6
+            || (target_camera.zoom - self.camera.zoom).abs() > 1e-6;
         if !moved && !rotated {
             return false;
         }
+        self.rebuild_camera_mesh(renderer, world, target_camera)
+    }
+
+    /// Apply an arbiter-resolved camera pose. Follow poses keep the existing
+    /// 128-unit movement threshold and rotation/zoom rebuild triggers; script
+    /// camera changes rebuild immediately so cuts and pan interpolation render.
+    pub fn apply_camera(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+        source: CameraSource,
+    ) -> bool {
+        let same_source = self.camera_source == source;
+        let same_pose = self.camera == target_camera;
+        if same_source && same_pose {
+            return false;
+        }
+        if source == CameraSource::Follow && same_source {
+            let dx = target_camera.target[0] - self.camera.target[0];
+            let dy = target_camera.target[1] - self.camera.target[1];
+            let moved = dx * dx + dy * dy >= FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD;
+            let rotated = (target_camera.yaw - self.camera.yaw).abs() > 1e-6
+                || (target_camera.pitch - self.camera.pitch).abs() > 1e-6
+                || (target_camera.roll - self.camera.roll).abs() > 1e-6
+                || (target_camera.zoom - self.camera.zoom).abs() > 1e-6;
+            if !moved && !rotated {
+                return false;
+            }
+            return self.rebuild_camera_mesh(renderer, world, target_camera);
+        }
+        if same_pose {
+            self.camera_source = source;
+            return false;
+        }
+        if self.rebuild_camera_mesh(renderer, world, target_camera) {
+            self.camera_source = source;
+            return true;
+        }
+        false
+    }
+
+    fn rebuild_camera_mesh(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+    ) -> bool {
         let started = Instant::now();
         let (width, height) = self.size;
         let terrain_options = TerrainRenderOptions {
@@ -641,6 +1143,8 @@ impl TerrainView {
         self.camera = target_camera;
         self.terrain_mesh = terrain_mesh;
         self.object_mesh = object_mesh;
+        self.dynamic_object_mesh = None;
+        self.dynamic_object_key = None;
         self.follow_rebuilds = self.follow_rebuilds.saturating_add(1);
         self.last_rebuild_micros = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
         true
@@ -752,8 +1256,60 @@ impl TerrainView {
                 .map_err(|error| format!("terrain draw failed: {error}"))?;
         }
 
+        // Presentation transforms for doors, carts, and swaps.
+        let effective = {
+            let (object_models, cart_origins) = (&self.object_models, &mut self.cart_origins);
+            if let Some(world) = session.map() {
+                if let Some(models) = object_models.as_ref() {
+                    Some(effective_object_placements(
+                        world,
+                        session,
+                        models,
+                        cart_origins,
+                    ))
+                } else {
+                    let empty = BTreeMap::new();
+                    Some(effective_object_placements(
+                        world,
+                        session,
+                        &empty,
+                        cart_origins,
+                    ))
+                }
+            } else {
+                None
+            }
+        };
+        let mut use_dynamic_object_mesh = false;
+        if let Some(effective) = effective.as_ref() {
+            if effective.changed {
+                let key = presentation_placement_key(&effective.placements);
+                if self.dynamic_object_key != Some(key) {
+                    if let (Some(world), Some(models)) =
+                        (session.map(), self.object_models.as_ref())
+                    {
+                        let mesh = build_objects_with_placements(
+                            world,
+                            self.camera,
+                            models,
+                            &effective.placements,
+                            &self.object_options,
+                        );
+                        self.dynamic_object_mesh = Some(mesh);
+                    }
+                    self.dynamic_object_key = Some(key);
+                }
+                use_dynamic_object_mesh = self.dynamic_object_mesh.is_some();
+            }
+        }
+
         // `.ob` object pass.
-        if !self.object_mesh.batches.is_empty() {
+        if use_dynamic_object_mesh {
+            if let Some(mesh) = self.dynamic_object_mesh.as_ref() {
+                draw_object_mesh(renderer, &self.data_root, mesh, &mut self.cache)
+                    .map_err(|error| format!("object draw failed: {error}"))?;
+            }
+        } else if !self.object_mesh.batches.is_empty() {
             draw_object_mesh(
                 renderer,
                 &self.data_root,
@@ -763,22 +1319,62 @@ impl TerrainView {
             .map_err(|error| format!("object draw failed: {error}"))?;
         }
 
+        let mut door_markers = effective
+            .as_ref()
+            .map(|effective| effective.door_markers.clone())
+            .unwrap_or_default();
+        let cart_markers: &[_] = effective
+            .as_ref()
+            .map(|effective| effective.cart_markers.as_slice())
+            .unwrap_or(&[]);
+        if let Some(world) = session.map() {
+            for (key, marker) in unmatched_door_markers(session, world) {
+                match self.unmatched_door_baseline.get(&key).copied() {
+                    None => {
+                        self.unmatched_door_baseline
+                            .insert(key, (marker.state, marker.closed_ratio));
+                    }
+                    Some((state, ratio)) => {
+                        if state != marker.state
+                            || (ratio - marker.closed_ratio).abs() > 1e-6
+                        {
+                            door_markers.push(marker);
+                        }
+                    }
+                }
+            }
+            draw_liquid_overlay(renderer, session, self.size)?;
+            draw_world_presentation_markers(
+                renderer,
+                session,
+                world,
+                self.camera,
+                self.size,
+                session.tick_count(),
+                &door_markers,
+                cart_markers,
+            )?;
+        }
+
         // Character sprite billboards. Static/replay mode keeps the original
         // single fixed placeholder composition byte-identical; follow mode
-        // projects the player and visible entities from their world positions.
-        if self.camera_source == CameraSource::Follow {
+        // projects each living character's `.ty7` profile from its world
+        // position with the animation snapshot pose. Missing/failed profiles
+        // use the documented fallback marker and warning.
+        if matches!(
+            self.camera_source,
+            CameraSource::Follow | CameraSource::Script
+        ) {
             self.draw_follow_characters(renderer, session)?;
+            self.draw_follow_target_marker(renderer, session)?;
         } else if let Some(cache) = self.character_cache.as_mut() {
             cache
                 .draw_quads(renderer, &self.character_quads)
                 .map_err(|error| format!("character sprite draw failed: {error}"))?;
         }
 
-        // Deterministic snow overlay.
-        let snow = SnowOptions {
-            tick: session.tick_count(),
-            ..SnowOptions::default()
-        };
+        // Deterministic snow overlay gated by session weather cues.
+        let snow = snow_options_for_session(session);
         if snow.enabled && snow.count > 0 {
             let particles = snow_particles(
                 self.size.0.min(536).max(1),
@@ -809,12 +1405,118 @@ impl TerrainView {
                     .map_err(|error| format!("snow draw failed: {error}"))?;
             }
         }
+        draw_rain_overlay(renderer, session, self.size, session.tick_count())?;
 
-        // HUD and cursor.
-        if let Some(assets) = self.hud_assets.as_ref() {
-            let state = hud_state_from_session(session, cursor);
-            draw_hud(renderer, assets, &state)
-                .map_err(|error| format!("HUD draw failed: {error}"))?;
+        // HUD and cursor (hidden by PhotoOn).
+        if hud_visible_from_session(session) {
+            if let Some(assets) = self.hud_assets.as_ref() {
+                let state = hud_state_from_session(session, cursor);
+                draw_hud(renderer, assets, &state)
+                    .map_err(|error| format!("HUD draw failed: {error}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_follow_target_marker(
+        &self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+    ) -> Result<(), String> {
+        let Some(target) = session.world_target() else {
+            return Ok(());
+        };
+        let position = target.position();
+        let world_z = session
+            .map()
+            .and_then(|world| world.height_at(i32::from(position.x), i32::from(position.y)))
+            .unwrap_or(position.z);
+        let Some(anchor) = project_world_position(
+            self.camera,
+            self.size,
+            [f32::from(position.x), f32::from(position.y), world_z as f32],
+        ) else {
+            return Ok(());
+        };
+        if !projected_anchor_visible(self.size, anchor) {
+            return Ok(());
+        }
+        let [sx, sy] = anchor;
+        let color = match target.kind() {
+            crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+            crate::session::WorldTargetKind::Cart => Color::rgb(210, 160, 90),
+            crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
+            crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
+            _ => Color::rgb(255, 238, 176),
+        };
+        let outline = Color::rgb(18, 16, 22);
+        for (x, y, w, h, paint) in [
+            (sx - 10.0, sy - 10.0, 20.0, 2.5, outline),
+            (sx - 10.0, sy + 7.5, 20.0, 2.5, outline),
+            (sx - 10.0, sy - 10.0, 2.5, 20.0, outline),
+            (sx + 7.5, sy - 10.0, 2.5, 20.0, outline),
+            (sx - 8.0, sy - 8.0, 16.0, 2.0, color),
+            (sx - 8.0, sy + 6.0, 16.0, 2.0, color),
+            (sx - 8.0, sy - 8.0, 2.0, 16.0, color),
+            (sx + 6.0, sy - 8.0, 2.0, 16.0, color),
+        ] {
+            renderer
+                .draw_screen_rect(Rect::new(x, y, w, h), paint)
+                .map_err(|error| format!("target marker draw failed: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Draw hover/selection brackets around living characters in follow mode.
+    /// The selected target uses a warm red reticle; the pointer hover target
+    /// uses a parchment highlight. Static/replay cameras draw nothing so
+    /// replay frames stay unchanged.
+    pub fn draw_target_indicators(
+        &self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        hovered: Option<CharacterId>,
+        selected: Option<CharacterId>,
+    ) -> Result<(), String> {
+        if self.camera_source != CameraSource::Follow {
+            return Ok(());
+        }
+        let world = session.map();
+        let mut targets: Vec<(CharacterId, [f32; 2], Color)> = Vec::new();
+        let mut push = |id: CharacterId, color: Color| -> Result<(), String> {
+            let Some(character) = session.entities().find_character(id) else {
+                return Ok(());
+            };
+            if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
+                return Ok(());
+            }
+            let position = match world {
+                Some(world) => character_world_position(world, character.position),
+                None => [
+                    f32::from(character.position.x),
+                    f32::from(character.position.y),
+                    character.position.z as f32,
+                ],
+            };
+            let Some(anchor) = project_world_position(self.camera, self.size, position) else {
+                return Ok(());
+            };
+            if !projected_anchor_visible(self.size, anchor) {
+                return Ok(());
+            }
+            targets.push((id, [anchor[0], anchor[1] - TARGET_SCREEN_Y_OFFSET], color));
+            Ok(())
+        };
+        if let Some(id) = hovered {
+            if Some(id) != selected {
+                push(id, Color::rgb(255, 238, 176))?;
+            }
+        }
+        if let Some(id) = selected {
+            push(id, Color::rgb(236, 96, 72))?;
+        }
+        for (_, center, color) in targets {
+            draw_target_bracket(renderer, center, color)?;
         }
         Ok(())
     }
@@ -825,15 +1527,19 @@ impl TerrainView {
         session: &GameSession,
     ) -> Result<(), String> {
         let world = session.map();
-        let characters: Vec<Character> = session
+        let mut visible: Vec<(Character, [f32; 2])> = Vec::new();
+        for character in session
             .entities()
             .characters()
             .filter(|character| character.is_alive())
             .cloned()
-            .collect();
-        let mut markers: Vec<(String, [f32; 2])> = Vec::new();
-        let mut player: Option<(Character, [f32; 2])> = None;
-        for character in characters {
+        {
+            if session
+                .character_animation(&character.script_id)
+                .is_some_and(|animation| animation.dead)
+            {
+                continue;
+            }
             let position = match world {
                 Some(world) => character_world_position(world, character.position),
                 None => [
@@ -848,46 +1554,130 @@ impl TerrainView {
             if !projected_anchor_visible(self.size, anchor) {
                 continue;
             }
-            if character.script_id.eq_ignore_ascii_case("P") {
-                player = Some((character, anchor));
-            } else {
-                markers.push((character.script_id.clone(), anchor));
-            }
+            visible.push((character, anchor));
         }
-        for (name, anchor) in markers {
-            draw_character_marker(renderer, anchor, character_marker_color(&name))?;
-        }
-        if let Some((character, anchor)) = player {
-            let mut drew_sprite = false;
-            if let (Some(cache), Some(profile), Some(setup)) = (
-                self.character_cache.as_mut(),
-                self.character_profile.as_ref(),
-                self.character_setup.as_ref(),
-            ) {
-                let rotation = if character.facing.is_finite() {
-                    character.facing
-                } else {
-                    setup.rotation
-                };
-                let quads = crate::render3d::compose_character_sprites(
-                    profile,
-                    rotation,
-                    setup.elevation,
-                    anchor,
-                    setup.height_px,
+        // Back-to-front deterministic order by projected feet Y, then script id.
+        visible.sort_by(|left, right| {
+            left.1[1]
+                .total_cmp(&right.1[1])
+                .then_with(|| left.0.script_id.cmp(&right.0.script_id))
+        });
+
+        for (character, anchor) in visible {
+            let location = self
+                .profile_index
+                .as_ref()
+                .and_then(|index| resolve_profile_for_character(index, session, &character));
+            let Some(location) = location else {
+                let message = format!(
+                    "render3d character profile missing for '{}' (profile='{}'); using fallback marker",
+                    character.script_id, character.profile
                 );
-                if !quads.is_empty() {
-                    let drawn = cache
+                self.warn_follow_once(message);
+                draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                continue;
+            };
+            if !self.ensure_follow_profile(&location) || !self.ensure_follow_pages(&location) {
+                draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                continue;
+            }
+
+            let animation = session.character_animation(&character.script_id);
+            let pose = match animation.as_ref() {
+                Some(snapshot) => CharacterAnimationPose::from_snapshot(
+                    snapshot,
+                    character.facing,
+                    FOLLOW_CHARACTER_ELEVATION,
+                ),
+                None => CharacterAnimationPose::idle(character.facing, FOLLOW_CHARACTER_ELEVATION),
+            };
+            let quads = {
+                let Some(Ok(profile)) = self.follow_profile_cache.get(&location.dir) else {
+                    draw_fallback_marker(renderer, &character.script_id, anchor)?;
+                    continue;
+                };
+                compose_character_sprites_animated(
+                    profile,
+                    &pose,
+                    anchor,
+                    FOLLOW_CHARACTER_HEIGHT_PX,
+                )
+            };
+            let mut drew = 0usize;
+            if !quads.is_empty() {
+                if let Some(cache) = self.follow_sprite_caches.get_mut(&location.pages_dir) {
+                    drew = cache
                         .draw_quads(renderer, &quads)
                         .map_err(|error| format!("character sprite draw failed: {error}"))?;
-                    drew_sprite = drawn > 0;
                 }
             }
-            if !drew_sprite {
-                draw_player_marker(renderer, anchor)?;
+            if drew == 0 {
+                let message = format!(
+                    "render3d character profile '{}' produced no drawable sprite for '{}'; using fallback marker",
+                    location.folder, character.script_id
+                );
+                self.warn_follow_once(message);
+                draw_fallback_marker(renderer, &character.script_id, anchor)?;
             }
         }
         Ok(())
+    }
+
+    fn warn_follow_once(&mut self, message: String) {
+        if self.warnings.iter().any(|existing| existing == &message) {
+            return;
+        }
+        eprintln!("warning: {message}");
+        self.warnings.push(message);
+    }
+
+    fn ensure_follow_profile(&mut self, location: &CharacterProfileLocation) -> bool {
+        if let Some(existing) = self.follow_profile_cache.get(&location.dir) {
+            return existing.is_ok();
+        }
+        match CharacterProfile::load(&location.dir) {
+            Ok(profile) => {
+                self.follow_profile_cache
+                    .insert(location.dir.clone(), Ok(profile));
+                true
+            }
+            Err(error) => {
+                let message = format!(
+                    "render3d character profile '{}' failed to load: {error}; using fallback marker",
+                    location.folder
+                );
+                self.warn_follow_once(message);
+                self.follow_profile_cache
+                    .insert(location.dir.clone(), Err(error.to_string()));
+                false
+            }
+        }
+    }
+
+    fn ensure_follow_pages(&mut self, location: &CharacterProfileLocation) -> bool {
+        if self.follow_sprite_caches.contains_key(&location.pages_dir) {
+            return true;
+        }
+        if self.follow_page_errors.contains_key(&location.pages_dir) {
+            return false;
+        }
+        match CharacterPages::load_for_profile(&location.dir) {
+            Ok(pages) => {
+                self.follow_sprite_caches
+                    .insert(location.pages_dir.clone(), SpriteCache::from_pages(pages));
+                true
+            }
+            Err(error) => {
+                let message = format!(
+                    "render3d character pages for '{}' unavailable: {error}; using fallback marker",
+                    location.folder
+                );
+                self.warn_follow_once(message);
+                self.follow_page_errors
+                    .insert(location.pages_dir.clone(), error.to_string());
+                false
+            }
+        }
     }
 
     /// Release uploaded terrain, object, sprite, and HUD textures. Safe to
@@ -897,10 +1687,48 @@ impl TerrainView {
         if let Some(mut cache) = self.character_cache.take() {
             cache.release(renderer);
         }
+        for (_, mut cache) in std::mem::take(&mut self.follow_sprite_caches) {
+            cache.release(renderer);
+        }
+        self.follow_profile_cache.clear();
+        self.follow_page_errors.clear();
         if let Some(assets) = self.hud_assets.take() {
             assets.release(renderer);
         }
     }
+}
+
+/// Fallback marker drawn only when a character profile is missing or fails to
+/// load. Valid profiles always draw through `.ty7` profile assembly.
+fn draw_fallback_marker(
+    renderer: &mut Renderer,
+    script_id: &str,
+    anchor: [f32; 2],
+) -> Result<(), String> {
+    if script_id.eq_ignore_ascii_case("P") {
+        draw_player_marker(renderer, anchor)
+    } else {
+        draw_character_marker(renderer, anchor, character_marker_color(script_id))
+    }
+}
+
+fn presentation_placement_key(placements: &[ObjectPlacement]) -> u64 {
+    let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+    let mix = |hash: &mut u64, value: u64| {
+        *hash ^= value;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    };
+    mix(&mut hash, placements.len() as u64);
+    for placement in placements {
+        mix(&mut hash, placement.x as u32 as u64);
+        mix(&mut hash, placement.y as u32 as u64);
+        mix(&mut hash, placement.height as u32 as u64);
+        mix(&mut hash, u64::from(placement.rotation.to_bits()));
+        for byte in placement.model.bytes() {
+            mix(&mut hash, u64::from(byte));
+        }
+    }
+    hash
 }
 
 const CHARACTER_MARKER_PALETTE: [Color; 8] = [
@@ -956,6 +1784,37 @@ fn draw_character_marker(
             ),
         )
         .map_err(|error| format!("character marker draw failed: {error}"))?;
+    Ok(())
+}
+
+fn draw_target_bracket(
+    renderer: &mut Renderer,
+    center: [f32; 2],
+    color: Color,
+) -> Result<(), String> {
+    let [cx, cy] = center;
+    let half_w = 20.0;
+    let half_h = 28.0;
+    let arm = 8.0;
+    let thickness = 2.0;
+    let corners = [
+        (cx - half_w, cy - half_h, 1.0, 1.0),
+        (cx + half_w, cy - half_h, -1.0, 1.0),
+        (cx - half_w, cy + half_h, 1.0, -1.0),
+        (cx + half_w, cy + half_h, -1.0, -1.0),
+    ];
+    for (x, y, sx, sy) in corners {
+        let hx = if sx > 0.0 { x } else { x - arm };
+        let vy = if sy > 0.0 { y } else { y - thickness };
+        renderer
+            .draw_screen_rect(Rect::new(hx, vy, arm, thickness), color)
+            .map_err(|error| format!("target indicator draw failed: {error}"))?;
+        let vx = if sx > 0.0 { x } else { x - thickness };
+        let hy = if sy > 0.0 { y } else { y - arm };
+        renderer
+            .draw_screen_rect(Rect::new(vx, hy, thickness, arm), color)
+            .map_err(|error| format!("target indicator draw failed: {error}"))?;
+    }
     Ok(())
 }
 

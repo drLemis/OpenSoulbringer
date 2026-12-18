@@ -16,6 +16,7 @@ use crate::session::{GameSession, GameSnapshot};
 use crate::text::{MainMenuAction, MainMenuState};
 use crate::world::{WorldRenderResources, WorldTilePages};
 
+use super::camera::{CameraArbiter, cam_presets_from_world};
 use super::cli::ReplayArgs;
 use super::common::{AppContext, AppError, AppResult, load_ui_assets_for_language};
 use super::inventory_view::InventoryViewOptions;
@@ -238,9 +239,7 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
         if capture_ticks.contains(&tick) {
             if let Some(dir) = frames_dir_ref {
                 if args.camera == CameraPreference::Follow && ui_state.in_game {
-                    if let (Some(terrain), Some(world)) = (view.terrain.as_mut(), session.map()) {
-                        let _ = terrain.update_follow_camera(&mut renderer, world, &session);
-                    }
+                    view.sync_camera(&mut renderer, &session);
                 }
                 let frame = if ui_state.in_game {
                     render_replay_frame(
@@ -410,6 +409,7 @@ fn upload_world_resources(
 
 struct ReplayView {
     terrain: Option<TerrainView>,
+    camera_arbiter: Option<CameraArbiter>,
     world_resources: Option<WorldRenderResources>,
 }
 
@@ -417,6 +417,7 @@ impl ReplayView {
     fn new() -> Self {
         Self {
             terrain: None,
+            camera_arbiter: None,
             world_resources: None,
         }
     }
@@ -430,14 +431,40 @@ impl ReplayView {
         quiet: bool,
     ) -> AppResult<()> {
         self.release(renderer);
-        if session.map().is_none() {
+        self.camera_arbiter = None;
+        let Some(world) = session.map() else {
             return Ok(());
-        }
+        };
         self.terrain = prepare_terrain_view(renderer, &ctx.game_root, session, camera, quiet);
-        if self.terrain.is_none() {
+        if self.terrain.is_some() {
+            if camera == CameraPreference::Follow {
+                let save_camera = session.loaded_camera_section();
+                let mut arbiter = CameraArbiter::new(
+                    world,
+                    save_camera.as_ref(),
+                    camera,
+                    cam_presets_from_world(world),
+                );
+                let _ = arbiter.resolve(world, session);
+                self.camera_arbiter = Some(arbiter);
+            }
+        } else {
             self.world_resources = upload_world_resources(renderer, session, quiet)?;
         }
         Ok(())
+    }
+
+    fn sync_camera(&mut self, renderer: &mut Renderer, session: &GameSession) {
+        let Some(arbiter) = self.camera_arbiter.as_mut() else {
+            return;
+        };
+        let Some(world) = session.map() else {
+            return;
+        };
+        let decision = arbiter.resolve(world, session);
+        if let Some(terrain) = self.terrain.as_mut() {
+            terrain.apply_camera(renderer, world, decision.camera, decision.source);
+        }
     }
 
     fn release(&mut self, renderer: &mut Renderer) {
@@ -979,6 +1006,23 @@ fn apply_event(
                 .map_err(|error| format!("equip '{token}' failed: {error}"))?;
             ui.sync_inventory_screen(session);
             Ok(())
+        }
+        ReplayEvent::Fade {
+            target,
+            duration_ticks,
+        } => {
+            session.start_fade(*target, *duration_ticks);
+            Ok(())
+        }
+        ReplayEvent::PalFade(arg) => {
+            let args: Vec<&str> = if arg.is_empty() {
+                Vec::new()
+            } else {
+                vec![arg.as_str()]
+            };
+            session
+                .execute_action("PalFade", &args)
+                .map_err(|error| format!("palfade failed: {error}"))
         }
     }
 }

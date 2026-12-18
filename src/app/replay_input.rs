@@ -165,6 +165,11 @@ pub enum ReplayEvent {
     UseItem(String),
     /// Equip a player backpack item by object id or display name.
     EquipItem(String),
+    /// Start a deterministic screen fade from the current level to `target`.
+    Fade { target: i32, duration_ticks: u32 },
+    /// Run the script `PalFade` command with an optional argument
+    /// (`black`, `rpg`, or a numeric opacity).
+    PalFade(String),
 }
 
 /// One scheduled replay event with its source line for error messages.
@@ -534,8 +539,43 @@ fn parse_event(tokens: &[&str], line: usize) -> Result<ReplayEvent, String> {
             }
             Ok(ReplayEvent::EquipItem(unquote(&args.join(" "))))
         }
+        "fade" => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(format!(
+                    "line {line}: 'fade <target> [duration_ticks]' expects a target and optional duration"
+                ));
+            }
+            let target = args[0]
+                .parse::<i32>()
+                .map_err(|_| format!("line {line}: invalid fade target '{}'", args[0]))?;
+            let duration_ticks = match args.get(1) {
+                Some(value) => value
+                    .parse::<u32>()
+                    .map_err(|_| format!("line {line}: invalid fade duration '{value}'"))?,
+                None => 1,
+            };
+            Ok(ReplayEvent::Fade {
+                target,
+                duration_ticks,
+            })
+        }
+        "palfade" | "pal_fade" => {
+            if args.len() > 1 {
+                return Err(format!(
+                    "line {line}: '{command} [black|rpg|<level>]' accepts at most one argument"
+                ));
+            }
+            let value = args.first().copied().unwrap_or("").to_owned();
+            let lower = value.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "" | "black" | "rpg") && value.parse::<i32>().is_err() {
+                return Err(format!(
+                    "line {line}: invalid PalFade argument '{value}' (expected black, rpg, or a number)"
+                ));
+            }
+            Ok(ReplayEvent::PalFade(value))
+        }
         other => Err(format!(
-            "line {line}: unknown or unsupported replay event '{other}' (expected choose, choose_declared, post_message, move, move_fixed, skip_speech, skip_dialogue, cancel_choice, open_screen, close_screen, screen_move, screen_next, screen_prev, screen_activate, screen_confirm, screen_back, screen_cancel, screen_yes, screen_no, screen_toggle, menu_move, menu_activate, menu_confirm, menu_back, menu_cancel, save_slot, load_slot, load, use_item, equip, or quit)"
+            "line {line}: unknown or unsupported replay event '{other}' (expected choose, choose_declared, post_message, move, move_fixed, skip_speech, skip_dialogue, cancel_choice, open_screen, close_screen, screen_move, screen_next, screen_prev, screen_activate, screen_confirm, screen_back, screen_cancel, screen_yes, screen_no, screen_toggle, menu_move, menu_activate, menu_confirm, menu_back, menu_cancel, save_slot, load_slot, load, use_item, equip, fade, palfade, or quit)"
         )),
     }
 }

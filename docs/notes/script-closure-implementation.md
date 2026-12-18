@@ -54,12 +54,12 @@ and non-numeric numeric arguments return `SessionError::InvalidState`.
 | `Fade`, `PalFade` | `FadeState { from, level, target, duration_ticks, elapsed_ticks, active, fade_count }`. Argument 2 is modeled as a duration in session ticks. Duration `0` completes immediately; otherwise linear integer interpolation per tick. `PalFade` with no args is a recorded no-op. |
 | `UUFade` | Yields `PendingWait::Fade` while `fade.active`; completes immediately when inactive. |
 | `CamCut` | Records preset/name plus raw args, clears active pan, increments `cut_count`; numeric second arg is stored as lock angle. |
-| `CamPan` | Sets pan target and a 1-tick camera move (`moving = true`); ticks copy the target to `current_preset`. |
-| `CamCentre` | Records target and increments `centre_count`. |
-| `SetCamMoveConstant` | Stores optional integer move constant. |
-| `SetCamMoveNormal` | Sets mode `Normal`, stores optional integer value, clears moving state. |
-| `FreeCam`, `NormalCam`, `CamNLock` | Set `CameraMode::Free`, `Normal`, or `Locked`; lock angle is stored when numeric. |
-| `UUCameraComplete` | Yields `PendingWait::Camera` while a camera move is active, then resumes; increments `camera_complete_count`. |
+| `CamPan` | Sets pan target and a move lasting `SetCamMoveConstant` ticks (default 1, clamped 1..60); ticks copy the target to `current_preset` on completion. `UUCameraComplete` waits on `moving`. |
+| `CamCentre` | Records target and increments `centre_count`; app arbiter recenters the camera. |
+| `SetCamMoveConstant` | Stores optional integer move constant; used as pan tick duration. |
+| `SetCamMoveNormal` | Sets mode `Normal`, stores optional integer value, cancels moving state. |
+| `FreeCam`, `NormalCam`, `CamNLock` | Set `CameraMode::Free`, `Normal`, or `Locked`; lock angle is stored when numeric. `NormalCam` clears presets, centre, lock, and pan state. |
+| `UUCameraComplete` | Yields `PendingWait::Camera` while a camera move is active, then resumes; increments `camera_complete_count`. See `docs/notes/camera-arbiter.md` for app-side resolution. |
 | `PhotoOn`/`PhotoOff`, `Show/HideTeleportNames`, `Hide/ShowMouse` | Toggle typed `UiToggles` fields. |
 | `PleaseSteveDontMessWithTheLightingAfterThisVignette` | Deterministic no-op presentation hook. |
 | `CueHail`, `CueMist`, `CueRain`, `CueSand`, `CueSnow` | Store two integer cue values per weather type. |
@@ -301,18 +301,18 @@ Commands and results:
   `PlayChopCapture`, and full animation/layer behavior remain approximate.
   `Sequence*` selection is deterministic session state; AI/capture playback
   execution of the selected sequence is deferred to P6.4.
-- G4: `Fade` curves/units, camera preset interpolation, `UUCameraComplete`
-  timing, lighting restore, and renderer overlays remain approximated by
-  deterministic state.
+- G4: `Fade` curves/units, exact camera easing curves, and lighting restore
+  remain approximated. `UUCameraComplete` timing and app camera preset/pan
+  resolution are wired in P8.2.1 (`docs/notes/camera-arbiter.md`).
 - G5: audio uses the headless `NullSoundBackend`; no real DirectSound backend
   or ambient/emitter scheduling. Script command routing and event/snapshot
   state are closed.
 - G6: `ShopPanel`/`SpellPanel` state is recorded but no P6.1 UI consumer;
   `MessagePump*`, epilogue/credits, `GameOver` and `Epi*` remain P2 errors.
-- G7: weather/water/fire/FX state is typed and deterministic but has no P6.3
-  renderer consumer; `SetWeather` field meanings and real weather curves need
-  further RE. Many P1 FX commands are accepted generically even though visual
-  semantics are not modeled.
+- G7: weather/water/fire/FX state now drives the renderer in
+  `src/app/presentation.rs` (P8.1.3, `docs/notes/world-presentation.md`).
+  `SetWeather` field meanings and real weather curves need further RE, and
+  liquid surfaces and generic FX use basic deterministic approximations.
 - G8: full controller stack push/pop/delay/filter/sight AI behavior,
   `Filter` inline wrappers, `SwitchOnSightOfPlayer` execution, `SetGoodBad`
   faction state, and `WaitUntilDamaged` original exact semantics remain P1/P4;

@@ -148,6 +148,8 @@ fn default_config_and_all_qol_toggles_produce_identical_replay_frames_and_checkp
             "--set",
             "qol.mouse_sensitivity=2.5",
             "--set",
+            "qol.invert_x=true",
+            "--set",
             "qol.invert_y=true",
             "--set",
             "qol.pointer_capture=true",
@@ -207,6 +209,7 @@ fn parity_guard_rejects_parity_affecting_qol_options_and_allows_non_parity_ones(
     let rejected = [
         "qol.key_rebinding=true",
         "qol.mouse_sensitivity=2",
+        "qol.invert_x=true",
         "qol.invert_y=true",
         "qol.dialogue_log=true",
         "qol.number_choices=true",

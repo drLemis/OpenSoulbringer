@@ -15,16 +15,25 @@
 //! message box, cyan `CUT LOW`, and yellow slot dots. HUD art is drawn as
 //! full-screen textured quads in pixels; the final RGB565 quantization is done
 //! by the scene composer.
+//!
+//! Dynamic gameplay feedback (P8.1.4) is carried by [`HudState`]: active script
+//! messages, an enemy health bar, a compass needle angle, and the equipped
+//! weapon/held-item silhouette. The model is read-only from session state; see
+//! `docs/notes/hud-feedback.md`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::config::root::find_child_ci;
 use crate::renderer::{
     AlphaTest, BlendState, Color, CompareFunction, DrawState, FilterMode, Quad, Rect, Renderer,
     TextureId, UvRect,
 };
-use crate::text::{FontAtlas, FontRole, FontSet, GlyphPages, TextStyle, draw_layout, layout_text};
+use crate::text::{
+    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextStyle, draw_layout, layout_text,
+    measure_text,
+};
 
 use super::Render3dError;
 use super::pages::{Palette, decode_b16_page_rgba};
@@ -116,6 +125,96 @@ pub const CURSOR_SOURCE_PIXELS: [f32; 4] = [2.0, 130.0, 19.0, 147.0];
 /// Reference cursor destination top-left in 640x480 pixels.
 pub const CURSOR_DEST: [f32; 2] = [310.0, 93.0];
 
+/// Compass source rectangle in `data/tpage89.b16` (inclusive pixels).
+pub const COMPASS_SOURCE_PIXELS: [f32; 4] = [12.0, 12.0, 51.0, 51.0];
+/// Compass overlay destination rectangle in 640x480 pixels.
+pub const COMPASS_DEST: Rect = Rect::new(30.44, 411.85, 46.02, 61.36);
+/// Maximum width of one message box in 640x480 pixels.
+pub const MESSAGE_BOX_MAX_WIDTH: f32 = 560.0;
+/// Bottom edge of the lowest message box, just above the bottom HUD bar.
+pub const MESSAGE_BOX_BOTTOM: f32 = 416.0;
+/// Maximum number of active messages drawn at once (newest first).
+pub const MAX_VISIBLE_HUD_MESSAGES: usize = 4;
+
+/// One active script HUD message exposed to the renderer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudMessageState {
+    /// Message text or localization key.
+    pub text: String,
+    /// Ticks left before expiry; `None` keeps the message until cleared or
+    /// replaced explicitly.
+    pub remaining_ticks: Option<u32>,
+}
+
+impl HudMessageState {
+    pub fn new(text: impl Into<String>, remaining_ticks: Option<u32>) -> Self {
+        Self {
+            text: text.into(),
+            remaining_ticks,
+        }
+    }
+}
+
+/// Weapon/held-item family used to select the weapon-box silhouette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HudWeaponKind {
+    Sword,
+    Dagger,
+    Axe,
+    Blunt,
+    Spear,
+    Bow,
+    Crossbow,
+    Other,
+}
+
+impl HudWeaponKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sword => "sword",
+            Self::Dagger => "dagger",
+            Self::Axe => "axe",
+            Self::Blunt => "blunt",
+            Self::Spear => "spear",
+            Self::Bow => "bow",
+            Self::Crossbow => "crossbow",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Equipped/held item exposed to the weapon box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudWeapon {
+    /// Pool item ID used by the equipment reference, when present.
+    pub item_id: Option<u32>,
+    /// Item definition object ID (for example `longsword`).
+    pub object_id: String,
+    /// Definition display-name key (identified or unidentified).
+    pub name_key: String,
+    pub kind: HudWeaponKind,
+    /// True when the item comes from the right-hand `held` slot rather than
+    /// the equipped/drawn mirror.
+    pub held: bool,
+    /// Stable shape/tint variant derived from the item object ID so two items
+    /// in the same weapon family still render differently.
+    pub variant: u8,
+}
+
+impl HudWeapon {
+    /// Arrival reference sword silhouette.
+    pub fn reference_sword() -> Self {
+        Self {
+            item_id: None,
+            object_id: "reference_sword".to_owned(),
+            name_key: String::new(),
+            kind: HudWeaponKind::Sword,
+            held: true,
+            variant: 0,
+        }
+    }
+}
+
 /// HUD view state for one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudState {
@@ -126,12 +225,19 @@ pub struct HudState {
     pub labels: bool,
     /// Draw the ten empty-slot dots.
     pub slot_dots: bool,
-    /// Draw the weapon-box sword silhouette.
+    /// Draw the fallback weapon-box sword silhouette when [`Self::weapon`] is
+    /// `None`.
     pub weapon_sword: bool,
+    /// Equipped/held item driving the weapon-box display.
+    pub weapon: Option<HudWeapon>,
+    /// Active script HUD messages in script order (oldest first).
+    pub messages: Vec<HudMessageState>,
     /// Cursor top-left position in output pixels; `None` hides the cursor.
     pub cursor: Option<[f32; 2]>,
     /// Draw the `0x59` compass overlay sprite.
     pub compass: bool,
+    /// Compass needle heading in radians clockwise from screen up.
+    pub compass_needle: f32,
 }
 
 impl HudState {
@@ -145,8 +251,11 @@ impl HudState {
             labels: true,
             slot_dots: true,
             weapon_sword: true,
+            weapon: Some(HudWeapon::reference_sword()),
+            messages: Vec::new(),
             cursor: Some(CURSOR_DEST),
             compass: true,
+            compass_needle: 0.0,
         }
     }
 
@@ -159,8 +268,11 @@ impl HudState {
             labels: false,
             slot_dots: false,
             weapon_sword: false,
+            weapon: None,
+            messages: Vec::new(),
             cursor: None,
             compass: true,
+            compass_needle: 0.0,
         }
     }
 }
@@ -171,13 +283,35 @@ impl Default for HudState {
     }
 }
 
-/// Loaded HUD assets: textures, fonts, and cursor page.
+/// Loaded HUD assets: textures, fonts, localized UI strings, and cursor page.
 pub struct HudAssets {
     textures: BTreeMap<u32, TextureId>,
     cursor_texture: Option<TextureId>,
     atlas: FontAtlas,
     fonts: FontSet,
+    localizer: Localizer,
     uploaded: Vec<TextureId>,
+}
+
+fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, Render3dError> {
+    let mut localizer = Localizer::new();
+    let lang_dir = data_dir.join("lang").join("english");
+    if lang_dir.is_dir() {
+        for candidate in [
+            "e_panel.uni",
+            "e_stage1.uni",
+            "stage1.uni",
+            "e_obj.uni",
+            "e_qltext.uni",
+        ] {
+            if let Some(path) = find_child_ci(&lang_dir, candidate) {
+                localizer
+                    .load_optional_uni(&path)
+                    .map_err(|err| text_error(&path, err))?;
+            }
+        }
+    }
+    Ok(localizer)
 }
 
 fn text_error(path: &Path, err: impl std::fmt::Display) -> Render3dError {
@@ -230,11 +364,13 @@ impl HudAssets {
         let pages = GlyphPages::load(&data_dir).map_err(|err| text_error(&data_dir, err))?;
         let atlas =
             FontAtlas::upload(renderer, &pages).map_err(|err| text_error(&data_dir, err))?;
+        let localizer = load_optional_localizer(&data_dir)?;
         Ok(Self {
             textures,
             cursor_texture,
             atlas,
             fonts,
+            localizer,
             uploaded,
         })
     }
@@ -242,6 +378,11 @@ impl HudAssets {
     /// Borrow loaded textures.
     pub fn textures(&self) -> &BTreeMap<u32, TextureId> {
         &self.textures
+    }
+
+    /// Borrow the loaded UI localizer.
+    pub fn localizer(&self) -> &Localizer {
+        &self.localizer
     }
 
     /// Release all created GPU textures (font atlas and pages).
@@ -323,6 +464,193 @@ fn draw_label(
     Ok(())
 }
 
+fn draw_screen_box(
+    renderer: &mut Renderer,
+    rect: Rect,
+    fill: Color,
+    border: Color,
+) -> Result<(), Render3dError> {
+    if rect.is_empty() {
+        return Ok(());
+    }
+    renderer.draw_screen_rect(rect, border)?;
+    if rect.width > 2.0 && rect.height > 2.0 {
+        renderer.draw_screen_rect(
+            Rect::new(
+                rect.x + 1.0,
+                rect.y + 1.0,
+                rect.width - 2.0,
+                rect.height - 2.0,
+            ),
+            fill,
+        )?;
+    }
+    Ok(())
+}
+
+fn draw_weapon_box(
+    renderer: &mut Renderer,
+    kind: HudWeaponKind,
+    variant: u8,
+) -> Result<(), Render3dError> {
+    let variant = variant % 4;
+    let blade = Color::rgb(
+        72u8.saturating_add(variant.saturating_mul(6)),
+        70u8.saturating_add(variant.saturating_mul(4)),
+        74u8.saturating_add(variant.saturating_mul(3)),
+    );
+    let hilt = Color::rgb(58, 52, 44);
+    match kind {
+        HudWeaponKind::Sword => {
+            renderer.draw_screen_rect(Rect::new(578.0, 29.0, 3.0, 3.0), hilt)?;
+            renderer.draw_screen_rect(Rect::new(576.0, 26.0, 2.0, 9.0), hilt)?;
+            let steps = 10 - i32::from(variant);
+            for step in 0..steps {
+                let x = 580.0 + step as f32 * 2.0;
+                let y = 29.0 - step as f32 * 0.62;
+                renderer.draw_screen_rect(Rect::new(x, y, 2.2, 1.6), blade)?;
+            }
+        }
+        HudWeaponKind::Dagger => {
+            renderer.draw_screen_rect(Rect::new(578.0, 30.0, 3.0, 3.0), hilt)?;
+            renderer.draw_screen_rect(Rect::new(576.0, 27.0, 2.0, 8.0), hilt)?;
+            for step in 0..6 {
+                let x = 580.0 + step as f32 * 1.8;
+                let y = 30.0 - step as f32 * 0.7;
+                renderer.draw_screen_rect(Rect::new(x, y, 1.8, 1.6), blade)?;
+            }
+        }
+        HudWeaponKind::Axe => {
+            renderer.draw_screen_rect(Rect::new(582.0, 13.0, 2.0, 25.0), hilt)?;
+            renderer.draw_screen_rect(Rect::new(584.0, 13.0, 8.0, 8.0), blade)?;
+            renderer.draw_screen_rect(Rect::new(590.0, 16.0, 4.0, 6.0), blade)?;
+        }
+        HudWeaponKind::Blunt => {
+            renderer.draw_screen_rect(Rect::new(581.0, 15.0, 2.0, 23.0), hilt)?;
+            renderer.draw_screen_rect(Rect::new(576.0, 11.0, 12.0, 8.0), blade)?;
+            renderer.draw_screen_rect(Rect::new(578.0, 9.0, 8.0, 2.0), blade)?;
+        }
+        HudWeaponKind::Spear => {
+            for step in 0..14 {
+                let x = 572.0 + step as f32 * 2.2;
+                let y = 37.0 - step as f32 * 1.6;
+                renderer.draw_screen_rect(Rect::new(x, y, 2.0, 1.4), hilt)?;
+            }
+            renderer.draw_screen_rect(Rect::new(600.0, 10.0, 4.0, 3.0), blade)?;
+            renderer.draw_screen_rect(Rect::new(602.0, 8.0, 3.0, 3.0), blade)?;
+        }
+        HudWeaponKind::Bow | HudWeaponKind::Crossbow => {
+            // Curved limbs approximated by short segments plus a string line.
+            for (dx, y) in [
+                (0.0, 13.0),
+                (2.0, 17.0),
+                (3.0, 22.0),
+                (3.0, 27.0),
+                (2.0, 32.0),
+                (0.0, 36.0),
+            ] {
+                renderer.draw_screen_rect(Rect::new(596.0 - dx, y, 2.0, 3.0), hilt)?;
+            }
+            for y in 13..37 {
+                renderer.draw_screen_rect(Rect::new(593.0, y as f32, 1.0, 1.0), blade)?;
+            }
+            if kind == HudWeaponKind::Crossbow {
+                renderer.draw_screen_rect(Rect::new(582.0, 23.0, 14.0, 2.0), hilt)?;
+                renderer.draw_screen_rect(Rect::new(590.0, 21.0, 2.0, 7.0), blade)?;
+            }
+        }
+        HudWeaponKind::Other => {
+            // Generic held item marker.
+            renderer.draw_screen_rect(Rect::new(584.0, 15.0, 12.0, 16.0), hilt)?;
+            renderer.draw_screen_rect(Rect::new(586.0, 13.0, 8.0, 20.0), blade)?;
+            renderer.draw_screen_rect(Rect::new(589.0, 19.0, 2.0, 8.0), hilt)?;
+        }
+    }
+    Ok(())
+}
+
+fn draw_compass(
+    renderer: &mut Renderer,
+    assets: &HudAssets,
+    needle_angle: f32,
+) -> Result<(), Render3dError> {
+    if let Some(&texture) = assets.textures.get(&0x59) {
+        draw_textured_pixel_quad(
+            renderer,
+            texture,
+            COMPASS_DEST,
+            inclusive_uv(COMPASS_SOURCE_PIXELS),
+            DrawState::FLAT,
+        )?;
+    }
+    let angle = if needle_angle.is_finite() {
+        needle_angle
+    } else {
+        0.0
+    };
+    let cx = COMPASS_DEST.x + COMPASS_DEST.width * 0.5;
+    let cy = COMPASS_DEST.y + COMPASS_DEST.height * 0.5;
+    let dir = (angle.sin(), -angle.cos());
+    let radius_x = COMPASS_DEST.width * 0.30;
+    let radius_y = COMPASS_DEST.height * 0.30;
+    for step in -2..=6 {
+        let t = step as f32 * 0.16;
+        let x = cx + dir.0 * radius_x * t;
+        let y = cy + dir.1 * radius_y * t;
+        let color = if step >= 0 {
+            Color::rgb(255, 238, 176)
+        } else {
+            Color::rgb(70, 48, 22)
+        };
+        renderer.draw_screen_rect(Rect::new(x - 1.0, y - 1.0, 2.0, 2.0), color)?;
+    }
+    Ok(())
+}
+
+fn draw_hud_message_box(
+    renderer: &mut Renderer,
+    assets: &HudAssets,
+    text: &str,
+    bottom_y: f32,
+) -> Result<f32, Render3dError> {
+    let resolved = assets.localizer.resolve(text.trim());
+    if resolved.trim().is_empty() {
+        return Ok(bottom_y);
+    }
+    let Some(font) = assets.fonts.role(FontRole::Tooltip, 640) else {
+        return Ok(bottom_y);
+    };
+    let style = TextStyle::centered().with_color(Color::WHITE);
+    let metrics = measure_text(
+        font,
+        &resolved,
+        &style,
+        Some((MESSAGE_BOX_MAX_WIDTH - 16.0).max(1.0)),
+    );
+    let box_width = (metrics.width + 16.0).clamp(40.0, MESSAGE_BOX_MAX_WIDTH);
+    let box_height = (metrics.height + 8.0).max(font.line_height as f32 + 8.0);
+    let top = (bottom_y - box_height).max(4.0);
+    let rect = Rect::new((640.0 - box_width) * 0.5, top, box_width, box_height);
+    draw_screen_box(
+        renderer,
+        rect,
+        Color::rgba(0, 0, 0, 235),
+        Color::rgb(168, 138, 72),
+    )?;
+    let text_rect = Rect::new(
+        rect.x + 6.0,
+        rect.y + 4.0,
+        rect.width - 12.0,
+        rect.height - 8.0,
+    );
+    let layout = layout_text(font, &resolved, text_rect, &style);
+    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+        path: std::path::PathBuf::new(),
+        message: format!("HUD message draw failed: {err}"),
+    })?;
+    Ok(top)
+}
+
 /// Draw the HUD in 640x480 pixel coordinates.
 pub fn draw_hud(
     renderer: &mut Renderer,
@@ -393,16 +721,32 @@ pub fn draw_hud(
         }
     }
 
-    // Weapon-box sword silhouette (approximation of the bucket-4 UI model).
-    if state.weapon_sword {
-        let blade = Color::rgb(72, 70, 74);
-        let hilt = Color::rgb(58, 52, 44);
-        renderer.draw_screen_rect(Rect::new(578.0, 29.0, 3.0, 3.0), hilt)?;
-        renderer.draw_screen_rect(Rect::new(576.0, 26.0, 2.0, 9.0), hilt)?;
-        for step in 0..10 {
-            let x = 580.0 + step as f32 * 2.0;
-            let y = 29.0 - step as f32 * 0.62;
-            renderer.draw_screen_rect(Rect::new(x, y, 2.2, 1.6), blade)?;
+    // Weapon-box silhouette driven by the equipped/held item state.
+    if let Some(weapon) = &state.weapon {
+        draw_weapon_box(renderer, weapon.kind, weapon.variant)?;
+    } else if state.weapon_sword {
+        // Fallback synthetic sword silhouette for callers that only set the
+        // legacy boolean flag.
+        draw_weapon_box(renderer, HudWeaponKind::Sword, 0)?;
+    }
+
+    // Compass orb and needle (own pass after the HUD tiles).
+    if state.compass {
+        draw_compass(renderer, assets, state.compass_needle)?;
+    }
+
+    // Active script HUD messages, newest at the bottom above the bottom bar.
+    let mut bottom_y = MESSAGE_BOX_BOTTOM;
+    for message in state
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message.remaining_ticks.unwrap_or(1) > 0)
+        .take(MAX_VISIBLE_HUD_MESSAGES)
+    {
+        let top = draw_hud_message_box(renderer, assets, &message.text, bottom_y)?;
+        if top < bottom_y {
+            bottom_y = (top - 3.0).max(4.0);
         }
     }
 

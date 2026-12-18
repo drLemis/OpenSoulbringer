@@ -1011,6 +1011,14 @@ impl LauncherApp {
             });
             ui.label(RichText::new(meta.help).small().color(MUTED));
             ui.add_space(4.0);
+            let (badge, active) = option_badge_pair(&self.effective, "qol.invert_x");
+            draw_bool_option(
+                ui,
+                option_meta("qol.invert_x").expect("registered option"),
+                &mut self.effective.qol.invert_x,
+                &badge,
+                active,
+            );
             let (badge, active) = option_badge_pair(&self.effective, "qol.invert_y");
             draw_bool_option(
                 ui,

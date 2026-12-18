@@ -108,7 +108,12 @@ entries. `SHIPPED_SCRIPT_FLAG_COUNT` records that observed count.
 - Footer offset dword equal to its own file offset and final dword equal to 0.
 
 The body remains opaque. `to_bytes` re-validates the raw image and returns the
-same bytes.
+same bytes. Generated session saves write `AiSave::minimal()`; loaded original
+saves preserve their opaque `s_ai.sav` bytes. Live AI actors, controller stacks,
+combat slots, script waits, and presentation state are stored and restored by
+the engine sidecar `s_live.json` schema 2 (see
+`docs/notes/save-live-state.md`). Without a sidecar, the session rebuilds AI
+actors deterministically from characters in `s_main.sav`.
 
 ### `data\save.dat`
 
@@ -178,8 +183,8 @@ and `P` actor tail arrays survive the round trip.
 - The `s_script.sav` sections other than the header, flags, and script file list
   remain opaque payloads. The module validates their structure and preserves
   every byte but does not expose per-entry types for them.
-- The `s_ai.sav` body is opaque. A generated AI body is not supported beyond
-  the minimal synthetic image used by tests.
+- The `s_ai.sav` body is opaque. A generated AI body is not supported; generated
+  saves use the minimal image and the session sidecar restores live AI state.
 - The writer creates the slot directory. The original game expects the
   directory to exist before it changes the working directory.
 - `save.dat` timestamps are caller-supplied values. The module does not call a
@@ -207,11 +212,14 @@ and `P` actor tail arrays survive the round trip.
   for menu slots `0..=4`. Use slot `-1` for the automatic save and slot `-2`
   for the temporary save/reload.
 
-Remaining work for the main integration is the session adapter itself. It must
-copy live item, character, door, shop, and actor arrays into these records,
-resolve pointer indices into the runtime pools, and apply area, world-map, and
-last-teleport values after load. The save module does not depend on
-`src/session` or `src/entity`.
+The engine sidecar `s_live.json` schema 2 persists the live session state that
+the native files do not carry: character positions/facing/profiles/model/
+visibility and AI hooks, AI actors and controller stacks, combat slots and RNG,
+pending script job/wait/cursor, script control/metadata, skill points, character
+ID allocator, and presentation/camera state. `current_script` is preserved in
+the `s_script.sav` header instead of being overwritten on save. Untouched
+original saves with no sidecar still resave byte-identically and write no extra
+file. See `docs/notes/save-live-state.md`.
 
 ## Test results
 

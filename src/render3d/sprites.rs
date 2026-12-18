@@ -418,10 +418,79 @@ impl CharacterPages {
             .map_err(|message| Render3dError::InvalidData { path, message })
     }
 
+    /// Load the page set that belongs to a profile directory.
+    ///
+    /// Level profiles (`levels/<level>/<code>/<profile>`) use the sibling
+    /// `<code>/b16s.b16` container. Global player models
+    /// (`data/PCStageN/PCStageN`) use the sibling raw `tpageNN.b16` pages, where
+    /// `NN` is the `.ty7` `tpage=` slot number.
+    pub fn load_for_profile(profile_dir: &Path) -> Result<Self, Render3dError> {
+        let parent = profile_dir
+            .parent()
+            .ok_or_else(|| Render3dError::InvalidData {
+                path: profile_dir.to_path_buf(),
+                message: "profile directory has no parent pages directory".to_owned(),
+            })?;
+        if let Some(path) = find_child_ci(parent, "b16s.b16") {
+            let bytes = fs::read(&path).map_err(|err| Render3dError::Io {
+                path: path.clone(),
+                message: err.to_string(),
+            })?;
+            return Self::parse_container(&bytes)
+                .map_err(|message| Render3dError::InvalidData { path, message });
+        }
+        let mut pages = BTreeMap::new();
+        let read = fs::read_dir(parent).map_err(|err| Render3dError::Io {
+            path: parent.to_path_buf(),
+            message: err.to_string(),
+        })?;
+        for entry in read.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            let Some(slot_text) = lower
+                .strip_prefix("tpage")
+                .and_then(|rest| rest.strip_suffix(".b16"))
+            else {
+                continue;
+            };
+            let Ok(slot) = slot_text.parse::<u8>() else {
+                continue;
+            };
+            let bytes = fs::read(&path).map_err(|err| Render3dError::Io {
+                path: path.clone(),
+                message: err.to_string(),
+            })?;
+            let rgba = decode_b16_page_rgba(&bytes)
+                .map_err(|message| Render3dError::InvalidData { path, message })?;
+            pages.insert(slot, rgba);
+        }
+        if pages.is_empty() {
+            return Err(Render3dError::InvalidData {
+                path: profile_dir.to_path_buf(),
+                message: format!(
+                    "no sibling b16s.b16 container or tpageNN.b16 pages in {}",
+                    parent.display()
+                ),
+            });
+        }
+        Ok(Self { pages })
+    }
+
     /// Decoded RGBA bytes for a slot.
     pub fn page(&self, slot: u8) -> Option<&[u8]> {
         self.pages.get(&slot).map(Vec::as_slice)
     }
+}
+
+fn find_child_ci(dir: &Path, target: &str) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        name.eq_ignore_ascii_case(target).then(|| entry.path())
+    })
 }
 
 /// One screen-space textured sprite quad from a selected `.ty7` record.
@@ -482,6 +551,66 @@ fn default_part_layout(part: &str) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
+/// Animation-driven pose inputs for one character billboard.
+///
+/// The `.ty7` format stores pre-rendered `(rotation, elevation)` views, not
+/// per-clip frame indices. This pose carries the P8.1.1 animation snapshot
+/// values that select the profile view (`rotation`, `elevation`) and drive a
+/// deterministic part-layout offset for the active clip/frame/pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterAnimationPose {
+    /// Actor rotation in radians (`.ty7` `rotation=` lookup).
+    pub rotation: f32,
+    /// View elevation in radians (`.ty7` `elevation=` lookup).
+    pub elevation: f32,
+    /// Active animation clip kind from the session animation runtime.
+    pub clip_kind: crate::animation::AnimationClipKind,
+    /// Zero-based frame index inside the active clip.
+    pub frame_index: u32,
+    /// Frame count of the active clip.
+    pub frame_count: u32,
+    /// Scripted capture pose name, when one is active.
+    pub pose: Option<String>,
+}
+
+impl CharacterAnimationPose {
+    /// Idle pose for a character without an animation snapshot yet.
+    pub fn idle(rotation: f32, elevation: f32) -> Self {
+        Self {
+            rotation: if rotation.is_finite() { rotation } else { 0.0 },
+            elevation,
+            clip_kind: crate::animation::AnimationClipKind::Idle,
+            frame_index: 0,
+            frame_count: 1,
+            pose: None,
+        }
+    }
+
+    /// Build a pose from an actor animation snapshot. Non-finite snapshot
+    /// facing falls back to `fallback_rotation`.
+    pub fn from_snapshot(
+        snapshot: &crate::animation::ActorAnimationSnapshot,
+        fallback_rotation: f32,
+        elevation: f32,
+    ) -> Self {
+        let rotation = if snapshot.facing.is_finite() {
+            snapshot.facing
+        } else if fallback_rotation.is_finite() {
+            fallback_rotation
+        } else {
+            0.0
+        };
+        Self {
+            rotation,
+            elevation,
+            clip_kind: snapshot.kind,
+            frame_index: snapshot.frame_index,
+            frame_count: snapshot.frame_count.max(1),
+            pose: snapshot.pose.clone(),
+        }
+    }
+}
+
 /// Compose an upright billboard part stack for `profile` at a screen anchor.
 ///
 /// `anchor` is the screen position of the character's feet (center bottom);
@@ -494,6 +623,124 @@ pub fn compose_character_sprites(
     elevation: f32,
     anchor: [f32; 2],
     height_px: f32,
+) -> Vec<SpriteQuad> {
+    compose_character_sprites_layout(profile, rotation, elevation, anchor, height_px, None)
+}
+
+/// Compose an animated character billboard for `profile`.
+///
+/// `pose.rotation` and `pose.elevation` select the nearest `.ty7` record for
+/// each part. The animation clip kind, frame index, frame count, and capture
+/// pose name apply a deterministic part-layout offset documented as an
+/// approximation until exact `0x004f98xx` skeleton transforms are traced.
+pub fn compose_character_sprites_animated(
+    profile: &CharacterProfile,
+    pose: &CharacterAnimationPose,
+    anchor: [f32; 2],
+    height_px: f32,
+) -> Vec<SpriteQuad> {
+    compose_character_sprites_layout(
+        profile,
+        pose.rotation,
+        pose.elevation,
+        anchor,
+        height_px,
+        Some(pose),
+    )
+}
+
+fn pose_part_offset(part: &str, pose: &CharacterAnimationPose) -> (f32, f32) {
+    use crate::animation::AnimationClipKind;
+    let frame_count = pose.frame_count.max(1);
+    let frame = pose.frame_index % frame_count;
+    let parity = if frame % 2 == 0 { 1.0 } else { -1.0 };
+    let left_leg = matches!(part, "foot" | "lleg" | "uleg");
+    let right_leg = matches!(part, "rfoot" | "rlleg" | "ruleg" | "rleg");
+    let left_arm = matches!(part, "larm" | "rlarm");
+    let right_arm = matches!(part, "ruarm" | "uarm" | "sword");
+    let torso = matches!(part, "body" | "head");
+    match pose.clip_kind {
+        AnimationClipKind::Idle => {
+            let bob = if frame % 4 == 2 { -0.008 } else { 0.0 };
+            (0.0, bob)
+        }
+        AnimationClipKind::Walk | AnimationClipKind::Run => {
+            let amp = if pose.clip_kind == AnimationClipKind::Run {
+                0.05
+            } else {
+                0.032
+            };
+            let bob = if frame % 2 == 0 { 0.0 } else { -0.02 };
+            if left_leg {
+                (parity * amp, 0.0)
+            } else if right_leg {
+                (-parity * amp, 0.0)
+            } else if left_arm {
+                (-parity * amp * 0.8, 0.0)
+            } else if right_arm {
+                (parity * amp * 0.8, 0.0)
+            } else if torso {
+                (0.0, bob)
+            } else {
+                (0.0, bob)
+            }
+        }
+        AnimationClipKind::Attack => {
+            let progress = if frame_count > 1 {
+                frame as f32 / (frame_count - 1) as f32
+            } else {
+                0.0
+            };
+            if right_arm {
+                (0.03 + progress * 0.10, -progress * 0.03)
+            } else if left_arm {
+                (-progress * 0.04, 0.0)
+            } else if torso {
+                (progress * 0.015, -progress * 0.01)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        AnimationClipKind::Hurt => {
+            let lean = if frame % 2 == 0 { -0.05 } else { 0.035 };
+            if torso || left_arm || right_arm {
+                (lean, 0.01)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        AnimationClipKind::Capture => {
+            let base = pose.pose.as_deref().map_or(0.0, |name| {
+                let hash = name.bytes().fold(2_166_136_261u32, |hash, byte| {
+                    (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+                });
+                ((hash % 7) as f32 - 3.0) * 0.012
+            });
+            let frame_shift = (frame % 4) as f32 * 0.008;
+            if left_arm {
+                (base - frame_shift, -0.02)
+            } else if right_arm {
+                (base + frame_shift, -0.02)
+            } else if torso {
+                (base * 0.5, 0.0)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+        AnimationClipKind::Death => {
+            let sink = (frame + 1) as f32 / frame_count as f32;
+            (0.0, sink * 0.10)
+        }
+    }
+}
+
+fn compose_character_sprites_layout(
+    profile: &CharacterProfile,
+    rotation: f32,
+    elevation: f32,
+    anchor: [f32; 2],
+    height_px: f32,
+    pose: Option<&CharacterAnimationPose>,
 ) -> Vec<SpriteQuad> {
     if height_px <= 0.0 {
         return Vec::new();
@@ -516,9 +763,12 @@ pub fn compose_character_sprites(
         if (rect.u1 - rect.u0) <= 0.0 || (rect.v1 - rect.v0) <= 0.0 {
             continue;
         }
+        let (dx, dy) = pose
+            .map(|pose| pose_part_offset(part_name, pose))
+            .unwrap_or((0.0, 0.0));
         let dest = Rect::new(
-            anchor[0] - w_frac * height_px * 0.5 + (cx - 0.5) * height_px,
-            anchor[1] - height_px + y_frac * height_px,
+            anchor[0] - w_frac * height_px * 0.5 + (cx - 0.5 + dx) * height_px,
+            anchor[1] - height_px + (y_frac + dy) * height_px,
             w_frac * height_px,
             h_frac * height_px,
         );

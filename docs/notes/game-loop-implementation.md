@@ -398,7 +398,7 @@ All `[qol]` defaults remain off/original. In Phase 5.1:
   with `N. `); replay always passes `false`, so it can never change headless
   output.
 - `qol.dialogue_log`, `qol.key_rebinding`, `qol.mouse_sensitivity`,
-  `qol.invert_y`, `qol.pointer_capture`, `qol.subtitle_contrast`,
+  `qol.invert_x`, `qol.invert_y`, `qol.pointer_capture`, `qol.subtitle_contrast`,
   `qol.inventory_sort`, `qol.inventory_filter`, and `qol.item_tooltips` are
   parsed/validated/persisted and guarded by `--parity` when parity-affecting,
   but have no engine hooks yet.

@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use serde::{Deserialize, Serialize};
+
 use super::commands;
 use super::error::VmError;
 use super::host::{ScriptHost, Value};
@@ -61,7 +63,7 @@ pub enum StepOutcome {
     Yielded,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum CursorFrame {
     Seq {
         statements: Vec<Statement>,
@@ -81,7 +83,7 @@ enum CursorFrame {
 /// The synchronous `execute_block` / `run_vig` APIs remain unchanged. Session
 /// integration uses this cursor to suspend a script when dialogue or a timed
 /// wait returns a blocking command outcome.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptCursor {
     frames: Vec<CursorFrame>,
 }
@@ -90,6 +92,40 @@ impl ScriptCursor {
     /// True when the block body has finished or was aborted.
     pub fn is_finished(&self) -> bool {
         self.frames.is_empty()
+    }
+
+    /// Validate persisted cursor structure before restoring it.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.frames.len() > 1024 {
+            return Err("script cursor has too many frames".to_owned());
+        }
+        for frame in &self.frames {
+            if let CursorFrame::Seq {
+                statements, index, ..
+            } = frame
+            {
+                if *index > statements.len() {
+                    return Err("script cursor index is past the statement list".to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Number of active script call frames represented by this cursor.
+    pub fn call_depth(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    CursorFrame::Seq {
+                        call_frame: true,
+                        ..
+                    }
+                )
+            })
+            .count()
     }
 }
 
@@ -157,6 +193,11 @@ impl ScriptVM {
 
     pub fn stats(&self) -> VmStats {
         self.stats
+    }
+
+    /// Set active call depth when restoring a suspended script cursor.
+    pub fn set_call_depth(&mut self, depth: usize) {
+        self.call_depth = depth;
     }
 
     /// Distinct command names executed since the last reset.

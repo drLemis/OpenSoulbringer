@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use opensoulbringer::app::camera::camera_relative_movement;
+use opensoulbringer::render3d::Camera;
 use opensoulbringer::session::{GameSession, SessionConfig};
 use opensoulbringer::world::is_walkable_surface;
 
@@ -86,5 +88,33 @@ fn windowed_preview_start_places_player_on_the_pier() {
     assert_eq!(z, 256);
     // The same helper is a no-op for an unknown point.
     assert!(!session.place_player_at_named_point("pNO_SUCH_POINT").expect("place"));
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn camera_relative_movement_uses_rotated_yaw_on_real_eriv_pier() {
+    let mut session = eriv_session();
+    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    let start = player_position(&session);
+
+    // With the camera yawed 90 degrees, S moves west (-X) along the pier.
+    let camera = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0])
+        .with_yaw(std::f32::consts::FRAC_PI_2);
+    let (world_x, world_y) = camera_relative_movement((0.0, 1.0), camera);
+    assert!((world_x + 1.0).abs() < 1e-4 && world_y.abs() < 1e-4);
+    let step = (
+        (world_x * 96.0).round() as i32,
+        (world_y * 96.0).round() as i32,
+    );
+    assert_eq!(step, (-96, 0));
+
+    assert!(
+        session.move_player(step.0, step.1),
+        "rotated movement must move the player from {:?}",
+        start
+    );
+    let moved = player_position(&session);
+    assert_eq!(i32::from(moved.0), i32::from(start.0) - 96);
+    assert_eq!(moved.1, start.1);
 }
 

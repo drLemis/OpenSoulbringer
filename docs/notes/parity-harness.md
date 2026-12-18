@@ -207,6 +207,8 @@ Supported events (`docs/notes/replay-events.md` is the full reference):
 | `menu_move <dx> <dy>`, `menu_activate` / `menu_confirm`, `menu_back` / `menu_cancel` | Navigate/activate the main menu. |
 | `save_slot <slot-or-name>` | Save to a slot (`0..=4`, `save<N>`, or `save.dat` slot name); requires `--save-dir <scratch>`. |
 | `load_slot <slot-or-name>` / `load <target>` | Load a slot, folder name (`save-1`), or directory. |
+| `fade <target> [duration_ticks]` | Start a deterministic screen fade to opacity `target` (`0..=100`) over the given session ticks (default 1). |
+| `palfade [black\|rpg\|<level>]` | Run the script `PalFade` command and update the fade overlay. |
 | `use_item <id-or-name>` | Use a player backpack item through `GameSession::use_item`. |
 | `equip <id-or-name>` / `equip_item <id-or-name>` | Equip a player backpack item through `GameSession::equip_item`. |
 | `quit` | Stop the replay after events at that tick are applied. |
