@@ -51,6 +51,7 @@ use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
 };
 use super::inventory_view::InventoryViewOptions;
+use super::play_model::WindowMapModel;
 use super::screens::{
     CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
     Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState,
@@ -265,6 +266,7 @@ struct GameWindowApp {
     gamma: GammaControl,
     world_resources: Option<WorldRenderResources>,
     current_map: Option<String>,
+    map_model: WindowMapModel,
     accumulated: Duration,
     last_update: Instant,
     game_ticks_elapsed: u64,
@@ -354,6 +356,7 @@ impl GameWindowApp {
             gamma: GammaControl::new(),
             world_resources: None,
             current_map: None,
+            map_model: WindowMapModel::new(),
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
             game_ticks_elapsed: 0,
@@ -766,6 +769,7 @@ impl GameWindowApp {
             self.place_windowed_preview_start();
         }
         self.session.refresh_world_target();
+        self.map_model.sync(&self.session);
     }
 
     fn player_facing(&self) -> Option<f32> {
@@ -1262,6 +1266,7 @@ impl GameWindowApp {
                 self.hovered_dialogue_row = None;
                 self.status = Some(format!("Quickload loaded {description}"));
                 self.session.refresh_world_target();
+                self.map_model.sync(&self.session);
                 self.refresh_pointer_capture();
             }
             Err(error) => {
@@ -1665,12 +1670,14 @@ impl GameWindowApp {
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
         self.audio.sync_session_events(&self.session);
-        let map_changed = self.current_map.as_deref()
-            != self.session.map().map(|world| world.entry().level.as_str());
-        if map_changed {
+        let observation = self.map_model.observe(&self.session);
+        if observation.needs_world_refresh() {
             self.refresh_world_resources();
         } else {
             self.sync_camera_pose();
+        }
+        if let Some(status) = observation.status {
+            self.status = Some(status);
         }
         self.game_ticks_elapsed = self.game_ticks_elapsed.saturating_add(1);
         self.session.refresh_world_target();
@@ -2440,6 +2447,7 @@ fn draw_game_frame(
             let (tx, ty) = view.world_to_frame(f32::from(position.x), f32::from(position.y));
             let highlight = match target.kind() {
                 crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+                crate::session::WorldTargetKind::Cart => Color::rgb(210, 160, 90),
                 crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
                 crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
                 _ => Color::rgb(255, 238, 176),

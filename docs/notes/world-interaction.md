@@ -20,7 +20,10 @@ pixel-parity work was done beyond a minimal selection marker.
     character inventory or another container,
   - doors on the active map with a populated component.
 - Sorting key is exact integer squared X/Y distance, then kind priority
-  (`Character`, `Door`, `Object`, `WorldItem`), then stable numeric ID.
+  (`Character`, `Door`, `Cart`, `Object`, `WorldItem`), then stable numeric ID.
+- Carts with `rtr.dat`/`MoveCart` positions are `WorldTarget::Cart` candidates
+  with their `cart<id>` name. See `docs/notes/traversal-wiring.md` for riding
+  and map-transition wiring.
 - `refresh_world_target()` stores the nearest target for rendering and tests;
   `world_target()` exposes it. `open_container()` exposes the currently
   searched container view. Both are transient and clear on map/save load.
@@ -78,7 +81,8 @@ pixel-parity work was done beyond a minimal selection marker.
 
 ## Window controls
 
-- `E` (`Interact`): unified nearest-target interaction.
+- `E` (`Interact`): unified nearest-target interaction, including cart
+  boarding and leaving.
 - `X` (`Examine`): examine nearest target.
 - `G` (`TakeAll`): take all from the searched container.
 - `Q` (`UseKey`): unlock nearest locked door with a held key.

@@ -799,6 +799,7 @@ impl GameSession {
         live: Option<&LiveState>,
     ) -> Result<(), SessionError> {
         let save_slot = save.slot;
+        let previous_map = self.active_map.clone().unwrap_or_default();
         if let Some(live) = live {
             Self::validate_live_state_for_load(&save, live)?;
         }
@@ -882,6 +883,9 @@ impl GameSession {
         self.player_model = live.and_then(|state| state.player_model.clone());
         self.world_target = None;
         self.open_container = None;
+        self.riding_cart = None;
+        self.tele_tracker_initialized = false;
+        self.last_tele_rect = None;
         self.world_removed_objects = live
             .map(|state| state.world.removed_objects.clone())
             .unwrap_or_default();
@@ -1038,6 +1042,14 @@ impl GameSession {
         {
             self.ai.set_save_passthrough(body);
         }
+        let to_map = self.active_level().unwrap_or_default();
+        let entry = self.last_teleport.name.clone();
+        let position = self
+            .entities
+            .find_character_by_name("P")
+            .map(|player| player.position)
+            .unwrap_or_default();
+        self.record_map_arrival(previous_map, to_map, entry, position, false);
         Ok(())
     }
 

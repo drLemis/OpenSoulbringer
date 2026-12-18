@@ -1326,6 +1326,7 @@ impl TerrainView {
         let [sx, sy] = anchor;
         let color = match target.kind() {
             crate::session::WorldTargetKind::Door => Color::rgb(255, 170, 64),
+            crate::session::WorldTargetKind::Cart => Color::rgb(210, 160, 90),
             crate::session::WorldTargetKind::Container => Color::rgb(120, 230, 160),
             crate::session::WorldTargetKind::Character => Color::rgb(120, 200, 255),
             _ => Color::rgb(255, 238, 176),

@@ -27,6 +27,7 @@ pub enum WorldTargetKind {
     Container,
     WorldItem,
     Door,
+    Cart,
 }
 
 /// One candidate interaction target in the active map.
@@ -70,6 +71,13 @@ pub enum WorldTarget {
         distance: f32,
         state: DoorState,
     },
+    /// Cart from the active map (`rtr.dat` position or moved by `MoveCart`).
+    Cart {
+        id: i32,
+        name: String,
+        position: WorldPosition,
+        distance: f32,
+    },
 }
 
 impl WorldTarget {
@@ -86,23 +94,28 @@ impl WorldTarget {
             } => WorldTargetKind::Container,
             Self::WorldItem { .. } => WorldTargetKind::WorldItem,
             Self::Door { .. } => WorldTargetKind::Door,
+            Self::Cart { .. } => WorldTargetKind::Cart,
         }
     }
 
-    /// Stable instance name (script ID, object name, item name, or door name).
+    /// Stable instance name (script ID, object name, item name, door name, or
+    /// cart name).
     pub fn name(&self) -> &str {
         match self {
             Self::Character { name, .. }
             | Self::Object { name, .. }
             | Self::WorldItem { name, .. }
-            | Self::Door { name, .. } => name,
+            | Self::Door { name, .. }
+            | Self::Cart { name, .. } => name,
         }
     }
 
     /// Readable item/target label for status and rendering.
     pub fn display_name(&self) -> &str {
         match self {
-            Self::Character { name, .. } | Self::Door { name, .. } => name,
+            Self::Character { name, .. } | Self::Door { name, .. } | Self::Cart { name, .. } => {
+                name
+            }
             Self::Object { display_name, .. } | Self::WorldItem { display_name, .. } => {
                 display_name
             }
@@ -115,7 +128,8 @@ impl WorldTarget {
             Self::Character { position, .. }
             | Self::Object { position, .. }
             | Self::WorldItem { position, .. }
-            | Self::Door { position, .. } => *position,
+            | Self::Door { position, .. }
+            | Self::Cart { position, .. } => *position,
         }
     }
 
@@ -125,7 +139,8 @@ impl WorldTarget {
             Self::Character { distance, .. }
             | Self::Object { distance, .. }
             | Self::WorldItem { distance, .. }
-            | Self::Door { distance, .. } => *distance,
+            | Self::Door { distance, .. }
+            | Self::Cart { distance, .. } => *distance,
         }
     }
 
@@ -240,6 +255,14 @@ pub enum WorldInteractionOutcome {
         state: DoorState,
         key: String,
     },
+    CartBoarded {
+        id: i32,
+        name: String,
+    },
+    CartLeft {
+        id: i32,
+        name: String,
+    },
     OutOfRange {
         name: String,
         range: f32,
@@ -343,6 +366,8 @@ impl WorldInteractionOutcome {
                 None => format!("{name} is locked"),
             },
             Self::DoorUnlocked { name, key, .. } => format!("Unlocked {name} with {key}"),
+            Self::CartBoarded { name, .. } => format!("Boarded {name}"),
+            Self::CartLeft { name, .. } => format!("Left {name}"),
             Self::OutOfRange { name, .. } => format!("{name} is out of interaction range"),
             Self::InventoryFull { item_type } => {
                 format!("Cannot pick up {item_type}: backpack is full")
@@ -445,7 +470,7 @@ impl GameSession {
             let display_name = self.display_name_for_type(&object.item_type);
             candidates.push((
                 dist_sq,
-                2,
+                3,
                 object.id.0,
                 WorldTarget::Object {
                     id: object.id,
@@ -485,7 +510,7 @@ impl GameSession {
                 .count();
             candidates.push((
                 dist_sq,
-                3,
+                4,
                 id.0,
                 WorldTarget::WorldItem {
                     id,
@@ -522,6 +547,38 @@ impl GameSession {
                     position,
                     distance: distance_from_sq(dist_sq),
                     state: door.state,
+                },
+            ));
+        }
+
+        // Carts on the active map with a known position.
+        for (&cart_id, cart) in &self.presentation.carts {
+            let Some((x, y)) = cart.position else {
+                continue;
+            };
+            let z = self
+                .world
+                .as_ref()
+                .and_then(|world| world.height_at(x, y))
+                .unwrap_or(0);
+            let position = WorldPosition::new(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            );
+            let dist_sq = raw_distance_sq(player_pos, position);
+            if (dist_sq as f64) > max_sq {
+                continue;
+            }
+            candidates.push((
+                dist_sq,
+                2,
+                cart_id.max(0) as u32,
+                WorldTarget::Cart {
+                    id: cart_id,
+                    name: super::traversal::cart_name(cart_id),
+                    position,
+                    distance: distance_from_sq(dist_sq),
                 },
             ));
         }
@@ -690,7 +747,47 @@ impl GameSession {
                 }
                 self.interact_with_door(id)
             }
+            WorldTarget::Cart { id, .. } => self.interact_with_cart(id),
         }
+    }
+
+    /// Board or leave a cart within interaction range. While riding, player
+    /// movement and script `MoveCart` moves carry the player with the cart.
+    pub fn interact_with_cart(&mut self, cart_id: i32) -> WorldInteractionOutcome {
+        if let Err(outcome) = self.require_living_player() {
+            return outcome;
+        }
+        let name = super::traversal::cart_name(cart_id);
+        let Some((x, y)) = self.cart_position(cart_id) else {
+            return WorldInteractionOutcome::Failed {
+                message: format!("Cart '{name}' is no longer present"),
+            };
+        };
+        if self.riding_cart == Some(cart_id) {
+            self.riding_cart = None;
+            return WorldInteractionOutcome::CartLeft { id: cart_id, name };
+        }
+        let position = {
+            let z = self
+                .world
+                .as_ref()
+                .and_then(|world| world.height_at(x, y))
+                .unwrap_or(0);
+            WorldPosition::new(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            )
+        };
+        if let Some(outcome) = self.player_distance_outcome(&name, position) {
+            return outcome;
+        }
+        self.riding_cart = Some(cart_id);
+        if let Ok(player) = self.entities.character_by_name_mut("P") {
+            player.position = position;
+        }
+        self.sync_ai_from_entities();
+        WorldInteractionOutcome::CartBoarded { id: cart_id, name }
     }
 
     fn require_living_player(&self) -> Result<(), WorldInteractionOutcome> {
@@ -747,6 +844,20 @@ impl GameSession {
                 name: name.clone(),
                 description: "character".to_owned(),
             },
+            WorldTarget::Cart {
+                id, name, position, ..
+            } => {
+                let riding = self.riding_cart == Some(*id);
+                let description = if riding {
+                    format!("cart, ridden, at ({}, {})", position.x, position.y)
+                } else {
+                    format!("cart, at ({}, {})", position.x, position.y)
+                };
+                WorldInteractionOutcome::Examined {
+                    name: name.clone(),
+                    description,
+                }
+            }
         }
     }
 

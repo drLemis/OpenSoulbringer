@@ -57,7 +57,7 @@ start directly on another map.
 | Cycle target left or right | `Left arrow` or `Right arrow` |
 | Select target under pointer | Left click a living character |
 | Attack current target, or nearest target in range | `F` or the left mouse button |
-| Interact (talk, search container, pick up item, use door) | `E` |
+| Interact (talk, search container, pick up item, use door, board or leave cart) | `E` |
 | Examine nearest target | `X` |
 | Take all from the searched container | `G` |
 | Use a matching key on the nearest locked door | `Q` |
@@ -122,14 +122,26 @@ ID. The selection marker is drawn on the current target in the world view.
 - Near a door, `E` opens or closes it. A locked door unlocks and opens when the
   player backpack holds a matching key. Use `Q` to unlock the nearest locked
   door with a matching key directly, or use a key item from the backpack.
+- Near a cart, `E` boards it. Use `E` again to leave. While you ride a cart,
+  movement keys move the cart and the player together. Script `MoveCart`
+  movement also carries the rider. Cart position and riding state are exposed
+  to the world view and target marker.
 - `X` examines the nearest target and marks items/objects examined or
   identified.
 - `B` drops the first backpack item at the player's position. Dropped items
   become world targets and can be picked up again.
 
+Walking into a `tele.dat` trigger rectangle changes the map or moves the player
+to a same-map destination. The new map loads its terrain, objects, doors, and
+carts. The status line reports the arrival map and entry point. The session
+starts a transition fade-in hook (`100 -> 0` over 4 ticks) for the presentation
+layer. The first tick after map entry records the current trigger rectangle, so
+an entry point inside a gate does not bounce the player back immediately.
+
 Object, container, player inventory, and door changes survive save and load.
-Removed NWOBJ world objects are recorded in the engine `s_live.json` sidecar
-so the original three save files stay unchanged when no interaction occurred.
+Inventory and gold also survive map travel. Removed NWOBJ world objects are
+recorded in the engine `s_live.json` sidecar so the original three save files
+stay unchanged when no interaction occurred.
 
 ## 4. Menus and screens
 
@@ -255,6 +267,10 @@ and captured frames do not apply gamma.
   the original collision shapes, door extents, and cart extents are not
   decoded. Target arrow keys use the page-12 table by default. Original
   executable behavior for the contradictory page-18 mapping is still open.
+- Cart art is a target marker and state position for now. Script `MoveCart`,
+  `rtr.dat` cart positions, and riding input update that state; full cart and
+  door sprite presentation is P8.1.3 work. The screen fade overlay is P8.2.2
+  work; the session publishes the transition fade state.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
   the fixed placeholder character composition for replay and capture parity.
 - Audio uses the configured device when available. Without a device, the

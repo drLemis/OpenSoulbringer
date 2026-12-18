@@ -87,7 +87,10 @@ pub use snapshot::{
 pub use state::LoadedScript;
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
+pub use traversal::{
+    CartView, DoorOutcome, MAP_ARRIVAL_FADE_TICKS, MapArrival, TraversalOutcome,
+    check_teleport_transitions,
+};
 
 /// Small deterministic splitmix64 generator owned by the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +187,12 @@ pub struct GameSession {
     /// Teleport trigger rectangle tracking (transient; not saved).
     tele_tracker_initialized: bool,
     last_tele_rect: Option<String>,
+    /// Monotonic map-arrival counter (transient; not saved).
+    arrival_sequence: u64,
+    /// Latest map arrival/teleport lifecycle record (transient; not saved).
+    last_arrival: Option<MapArrival>,
+    /// Numeric cart ID currently ridden by the player (transient).
+    pub(crate) riding_cart: Option<i32>,
     /// Current nearest/selected world interaction target (transient UI state).
     world_target: Option<WorldTarget>,
     /// Currently opened/searched container view (transient UI state).
@@ -304,6 +313,9 @@ impl GameSession {
             last_teleport: LastTeleport::new(0, ""),
             tele_tracker_initialized: false,
             last_tele_rect: None,
+            arrival_sequence: 0,
+            last_arrival: None,
+            riding_cart: None,
             world_target: None,
             open_container: None,
             world_removed_objects: Vec::new(),
@@ -1232,6 +1244,9 @@ impl GameSession {
         if dx == 0 && dy == 0 {
             return false;
         }
+        if self.riding_cart.is_some() {
+            return self.move_riding_cart_delta(dx, dy);
+        }
         let Some(world) = self.world.as_ref() else {
             return false;
         };
@@ -1335,6 +1350,18 @@ impl GameSession {
     /// Load and activate a map by identifier. The active world is replaced only
     /// when loading succeeds.
     pub fn load_map(&mut self, identifier: &str) -> Result<&WorldMap, SessionError> {
+        self.load_map_impl(identifier, true)?;
+        Ok(self.world.as_ref().expect("world was just assigned"))
+    }
+
+    /// Internal map loader. `record_arrival` records a non-fading map-arrival
+    /// lifecycle entry for direct loads; travel records its own post-placement
+    /// arrival with a transition fade hook.
+    pub(crate) fn load_map_impl(
+        &mut self,
+        identifier: &str,
+        record_arrival: bool,
+    ) -> Result<(), SessionError> {
         let world = WorldMap::load(
             &self.config.data_root,
             &self.maps,
@@ -1342,6 +1369,7 @@ impl GameSession {
             Some(&self.nwobj),
         )
         .map_err(SessionError::Map)?;
+        let previous_map = self.active_map.clone().unwrap_or_default();
         let level = world.entry().level.clone();
         self.reset_entity_store_preserving_definitions()?;
         self.inventory.clear_characters();
@@ -1356,6 +1384,7 @@ impl GameSession {
         self.last_tele_rect = None;
         self.world_target = None;
         self.open_container = None;
+        self.riding_cart = None;
         self.init_cart_positions_for_map();
         self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;
@@ -1372,7 +1401,20 @@ impl GameSession {
         if self.config.script.enabled && self.config.script.run_level_setup {
             self.run_map_entry_hooks();
         }
-        Ok(self.world.as_ref().expect("world was just assigned"))
+        if record_arrival {
+            let world = self.world.as_ref().expect("world was just assigned");
+            let entry = world
+                .entry_start()
+                .map(|start| start.name.clone())
+                .unwrap_or_else(|| world.entry().entry_point.clone());
+            let position = self
+                .entities
+                .find_character_by_name("P")
+                .map(|player| player.position)
+                .unwrap_or_default();
+            self.record_map_arrival(previous_map, level, entry, position, false);
+        }
+        Ok(())
     }
 
     /// Initialize cart records from `levels/<level>/rtr.dat` when present.
