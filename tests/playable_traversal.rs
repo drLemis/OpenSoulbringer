@@ -6,7 +6,28 @@
 
 use std::path::PathBuf;
 
-use opensoulbringer::session::{GameSession, SessionConfig, CartView, DoorOutcome, TraversalOutcome};
+use opensoulbringer::entity::WorldPosition;
+use opensoulbringer::session::{GameSession, SessionConfig};
+
+fn set_player_position(session: &mut GameSession, x: u16, y: u16) {
+    let z = session
+        .map()
+        .and_then(|world| world.height_at(i32::from(x), i32::from(y)))
+        .unwrap_or(0);
+    let player = session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("player P");
+    player.position = WorldPosition::new(x, y, z);
+}
+
+fn player_xy(session: &GameSession) -> (u16, u16) {
+    let player = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("player P");
+    (player.position.x, player.position.y)
+}
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -97,6 +118,99 @@ fn cart_positions_on_eriv() {
         println!("Cart {}: pos={:?}", cart.id, cart.position);
         assert!(cart.id >= 0);
     }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn pier_start_does_not_auto_teleport() {
+    let mut session = eriv_session();
+    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    for _ in 0..10 {
+        session.tick();
+    }
+    assert_eq!(session.map().expect("map").entry().level, "eriv");
+    assert_eq!(player_xy(&session), (19_025, 4_471));
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn walking_onto_the_jetty_teleports_to_constep() {
+    let mut session = eriv_session();
+    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    session.tick();
+    let mut arrived = false;
+    for _ in 0..12 {
+        let _ = session.move_player(96, 0);
+        session.tick();
+        if session.map().expect("map").entry().level == "constep" {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "walking east onto ER_JETTY should travel to constep");
+    let p = player_xy(&session);
+    let world = session.map().expect("world");
+    assert!(
+        world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
+        "constep CT_JETTY landing {:?} must be walkable",
+        p
+    );
+    assert!((i32::from(p.0) - 5632).abs() < 1024 && (i32::from(p.1) - 21760).abs() < 1024, "landing {:?}", p);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn entering_north_arch_teleports_to_faith_without_bounce() {
+    let mut session = eriv_session();
+    session.tick();
+    // Inside ER_NORTH_ARCH: x in 8704..8960, y in 20736..21504.
+    set_player_position(&mut session, 8832, 21120);
+    session.tick();
+    let world = session.map().expect("world");
+    assert_eq!(world.entry().level, "faith");
+    let p = player_xy(&session);
+    assert!(
+        world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
+        "faith FS_EAST_ARCH landing {:?} must be walkable",
+        p
+    );
+    assert!((i32::from(p.0) - 20608).abs() < 1024 && (i32::from(p.1) - 22400).abs() < 1024, "landing {:?}", p);
+    // Standing inside the return gate must not bounce immediately. Entry
+    // hooks/scripts may walk the player, but the map must stay `faith`.
+    for _ in 0..5 {
+        session.tick();
+    }
+    let world = session.map().expect("world");
+    assert_eq!(world.entry().level, "faith");
+    let p_after = player_xy(&session);
+    assert!(
+        world.walkable_for_actor_at(i32::from(p_after.0), i32::from(p_after.1)),
+        "player should stay on walkable ground in faith"
+    );
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn entering_allis_hut_out_teleports_within_eriv_and_does_not_bounce() {
+    let mut session = eriv_session();
+    session.tick();
+    // Inside ER_ALLIS_HUT_OUT: x in 15360..15616, y in 3328..3584.
+    set_player_position(&mut session, 15488, 3456);
+    session.tick();
+    let world = session.map().expect("world");
+    assert_eq!(world.entry().level, "eriv");
+    let p = player_xy(&session);
+    assert_ne!(p, (15488, 3456), "player should leave the trigger rectangle");
+    assert!(
+        world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
+        "hut teleport landing {:?} must be walkable",
+        p
+    );
+    for _ in 0..5 {
+        session.tick();
+    }
+    assert_eq!(session.map().expect("world").entry().level, "eriv");
+    assert_eq!(player_xy(&session), p, "must not bounce between teleport links");
 }
 
 

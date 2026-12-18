@@ -231,6 +231,7 @@ struct GameWindowApp {
     ui: Option<TextUiAssets>,
     terrain: Option<TerrainView>,
     world_resources: Option<WorldRenderResources>,
+    current_map: Option<String>,
     accumulated: Duration,
     last_update: Instant,
     game_ticks_elapsed: u64,
@@ -317,6 +318,7 @@ impl GameWindowApp {
             ui: None,
             terrain: None,
             world_resources: None,
+            current_map: None,
             accumulated: Duration::ZERO,
             last_update: Instant::now(),
             game_ticks_elapsed: 0,
@@ -594,8 +596,10 @@ impl GameWindowApp {
             view.release(renderer);
         }
         let Some(world) = self.session.map() else {
+            self.current_map = None;
             return;
         };
+        self.current_map = Some(world.entry().level.clone());
         let camera_preference = self.args.camera;
         let data_root = self.ctx.game_root.clone();
         let save_camera = self.session.loaded_camera_section();
@@ -1208,6 +1212,16 @@ impl GameWindowApp {
                 InputAction::Save => self.perform_save_action(),
                 InputAction::Quicksave => self.perform_quicksave(),
                 InputAction::Quickload => self.perform_quickload(),
+                InputAction::CameraSpinLeft => {
+                    if let Some(terrain) = self.terrain.as_mut() {
+                        terrain.add_camera_yaw(0.15);
+                    }
+                }
+                InputAction::CameraSpinRight => {
+                    if let Some(terrain) = self.terrain.as_mut() {
+                        terrain.add_camera_yaw(-0.15);
+                    }
+                }
                 InputAction::ChoiceRow(row) => {
                     if self.number_choices && self.session.dialogue().menu_active() {
                         let row = usize::from(row);
@@ -1335,7 +1349,16 @@ impl GameWindowApp {
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
         self.audio.sync_session_events(&self.session);
-        if let (Some(terrain), Some(renderer)) = (self.terrain.as_mut(), self.renderer.as_mut()) {
+        let map_changed = self.current_map.as_deref()
+            != self
+                .session
+                .map()
+                .map(|world| world.entry().level.as_str());
+        if map_changed {
+            self.refresh_world_resources();
+        } else if let (Some(terrain), Some(renderer)) =
+            (self.terrain.as_mut(), self.renderer.as_mut())
+        {
             if let Some(world) = self.session.map() {
                 let _ = terrain.update_follow_camera(renderer, world, &self.session);
             }
@@ -1594,8 +1617,11 @@ impl ApplicationHandler for GameWindowApp {
         if let DeviceEvent::MouseMotion { delta } = event {
             if self.right_button_down && self.in_game && self.screens.is_empty() {
                 let (dx, dy) = self.mouse.apply_delta((delta.0 as f32, delta.1 as f32));
-                self.camera_pan.0 = (self.camera_pan.0 + dx).clamp(-640.0, 640.0);
-                self.camera_pan.1 = (self.camera_pan.1 + dy).clamp(-480.0, 480.0);
+                // RMB drag rotates camera: horizontal = yaw, vertical = pitch.
+                if let Some(terrain) = self.terrain.as_mut() {
+                    terrain.add_camera_yaw(-dx * 0.002);
+                    terrain.add_camera_pitch(-dy * 0.002);
+                }
             }
         }
     }

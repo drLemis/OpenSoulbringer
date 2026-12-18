@@ -4,10 +4,9 @@
 //! links through `maps.dat`, `tele.dat`, and `spos.dat` exactly as the loader
 //! does, and update `last_teleport`, AI sync, and presentation state.
 
-use crate::entity::{DoorId, DoorState, NamedPosition, WorldPosition};
-use crate::session::{GameSession, SessionConfig, SessionError};
-use crate::world::map::{PlayerStart, WorldMap};
-use std::path::Path;
+use crate::entity::{DoorState, NamedPosition, WorldPosition};
+use crate::session::{GameSession, SessionError};
+use crate::world::map::WorldMap;
 
 /// Result of a map travel or named teleport.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,9 +87,22 @@ impl GameSession {
         // Resolve the entry point to a position and angle (strip t_ prefix if present).
         let (position, angle) = self.resolve_named_position(&entry_name_for_resolve)?;
 
-        // Place the player at the resolved position.
+        // Place the player at the resolved position, snapping to a nearby
+        // walkable cell so the player is not trapped inside the gate trigger.
+        let placed = {
+            let world = self.world.as_ref().expect("map was just loaded");
+            let raw_x = i32::from(position.x);
+            let raw_y = i32::from(position.y);
+            let (x, y) = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let z = world.height_at(x, y).unwrap_or(position.z);
+            WorldPosition::new(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            )
+        };
         if let Ok(entity) = self.entities.character_by_name_mut("P") {
-            entity.position = position;
+            entity.position = placed;
             entity.facing = angle;
         }
 
@@ -107,7 +119,7 @@ impl GameSession {
             from_map,
             to_map: map_id.to_owned(),
             entry: entry_name,
-            player_position: position,
+            player_position: placed,
         })
     }
 
@@ -184,14 +196,14 @@ impl GameSession {
         posid: &str,
         mode: Option<&str>,
     ) -> Result<TraversalOutcome, SessionError> {
-        // Resolve target map and entry from tele.dat and maps.dat on the current map.
-        let (target_map, target_entry) = {
+        // Resolve the teleport record and its linked destination on the
+        // current map.
+        let linked = {
             let world = self
                 .map()
                 .ok_or_else(|| SessionError::InvalidState("no active map".to_owned()))?;
-            let text = world.text();
-
-            let tele_record = text
+            let tele_record = world
+                .text()
                 .tele
                 .iter()
                 .find(|t| t.id.eq_ignore_ascii_case(teleport))
@@ -200,8 +212,7 @@ impl GameSession {
                         "teleport {teleport} not found in tele.dat"
                     ))
                 })?;
-
-            let target_entry = tele_record
+            let linked = tele_record
                 .linked_id
                 .as_deref()
                 .filter(|linked| linked.eq_ignore_ascii_case(posid))
@@ -210,37 +221,23 @@ impl GameSession {
                         "teleport {teleport} linked_id does not match posid {posid}"
                     ))
                 })?;
-
-            // Try exact match first, then try stripping "t_" prefix for teleport destinations.
-            // Many teleport linked_ids have "t_" prefix (e.g. "t_FS_EAST_ARCH")
-            // but maps.dat entry_points do not (e.g. "FS_east_arch").
-            let target_map = self
-                .maps
-                .entries()
-                .iter()
-                .find(|e| e.entry_point.eq_ignore_ascii_case(target_entry))
-                .or_else(|| {
-                    target_entry
-                        .strip_prefix("t_")
-                        .and_then(|stripped| {
-                            self.maps
-                                .entries()
-                                .iter()
-                                .find(|e| e.entry_point.eq_ignore_ascii_case(stripped))
-                        })
-                })
-                .map(|e| e.level.clone())
-                .ok_or_else(|| {
-                    SessionError::InvalidState(format!(
-                        "no map with entry_point {target_entry} (or stripped) in maps.dat"
-                    ))
-                })?;
-
-            (target_map, target_entry.to_owned())
+            linked.to_owned()
         };
 
-        // Travel to the target map at the resolved entry.
-        let outcome = self.travel_to_map(&target_map, Some(&target_entry))?;
+        let outcome = match resolve_teleport_link(self.maps(), &linked) {
+            Some(TeleportLink::Travel {
+                map_level,
+                entry_name,
+            }) => self.travel_to_map(&map_level, Some(&entry_name))?,
+            Some(TeleportLink::SameMap { point_name }) => {
+                self.apply_same_map_named_teleport(character, &point_name, &linked)?
+            }
+            None => {
+                return Err(SessionError::InvalidState(format!(
+                    "teleport {teleport} linked_id {linked} has no resolvable destination"
+                )));
+            }
+        };
 
         // Record the teleport move in presentation (mirrors host command).
         self.presentation
@@ -255,6 +252,55 @@ impl GameSession {
             });
 
         Ok(outcome)
+    }
+
+    /// Place `character` at a named point on the current map, snapping to a
+    /// walkable cell. Used by `m_` teleport links and scripted moves.
+    fn apply_same_map_named_teleport(
+        &mut self,
+        character: &str,
+        point_name: &str,
+        entry: &str,
+    ) -> Result<TraversalOutcome, SessionError> {
+        let from_map = self
+            .active_map
+            .as_ref()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let (position, angle) = self.resolve_named_position(point_name)?;
+        let placed = {
+            let world = self
+                .map()
+                .ok_or_else(|| SessionError::InvalidState("no active map".to_owned()))?;
+            let raw_x = i32::from(position.x);
+            let raw_y = i32::from(position.y);
+            let (x, y) = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let z = world.height_at(x, y).unwrap_or(position.z);
+            WorldPosition::new(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            )
+        };
+        if let Ok(entity) = self.entities.character_by_name_mut(character) {
+            entity.position = placed;
+            entity.facing = angle;
+        }
+        self.sync_ai_from_entities();
+        self.last_teleport = crate::save::LastTeleport::new(0, entry);
+        // Suppress an immediate bounce when the destination lies inside a
+        // teleport rectangle.
+        if let Some(world) = self.world.as_ref() {
+            self.last_tele_rect = tele_rect_at(world, i32::from(placed.x), i32::from(placed.y))
+                .map(|rect| rect.id);
+            self.tele_tracker_initialized = true;
+        }
+        Ok(TraversalOutcome {
+            from_map: from_map.clone(),
+            to_map: from_map,
+            entry: entry.to_owned(),
+            player_position: placed,
+        })
     }
 
     /// Toggle the nearest door within `range` world units of the player.
@@ -488,3 +534,132 @@ impl GameSession {
     }
 }
 
+/// Destination resolved from a `tele.dat` `linked_id` value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TeleportLink {
+    /// `m_<name>`: a named point (`tele.dat`/`spos.dat`) on the same map.
+    SameMap { point_name: String },
+    /// `t_<name>`: an entry point on another (or same) map.
+    Travel { map_level: String, entry_name: String },
+}
+
+/// Resolve `m_`/`t_` teleport links through `maps.dat` and the current map.
+fn resolve_teleport_link(maps: &crate::world::MapsTable, linked: &str) -> Option<TeleportLink> {
+    let (prefix, rest) = linked.split_once('_')?;
+    if prefix.eq_ignore_ascii_case("m") {
+        return Some(TeleportLink::SameMap {
+            point_name: rest.to_owned(),
+        });
+    }
+    if prefix.eq_ignore_ascii_case("t") {
+        let code_prefix = rest.split_once('_').map(|(code, _)| code);
+        let entry = maps.entries().iter().find(|entry| {
+            entry.entry_point.eq_ignore_ascii_case(rest)
+                || code_prefix.is_some_and(|code| entry.code.eq_ignore_ascii_case(code))
+        })?;
+        return Some(TeleportLink::Travel {
+            map_level: entry.level.clone(),
+            entry_name: linked.to_owned(),
+        });
+    }
+    None
+}
+
+/// First `tele.dat` trigger rectangle containing world position `(x, y)`.
+fn tele_rect_at(world: &WorldMap, x: i32, y: i32) -> Option<crate::world::NamedPoint> {
+    world.text().tele.iter().find_map(|point| {
+        let width = i32::from(point.size_a.max(1));
+        let height = i32::from(point.size_b.max(1));
+        let inside = x >= point.x
+            && x < point.x.saturating_add(width)
+            && y >= point.y
+            && y < point.y.saturating_add(height);
+        inside.then(|| point.clone())
+    })
+}
+
+/// Return `(x, y)` when walkable for the player, otherwise the nearest
+/// walkable cell center in a deterministic ring search (up to 8 cells).
+fn snap_walkable(world: &WorldMap, x: i32, y: i32) -> Option<(i32, i32)> {
+    if world.walkable_for_actor_at(x, y) {
+        return Some((x, y));
+    }
+    let cell = crate::world::WORLD_CELL_SIZE;
+    let half = cell / 2;
+    let cx = x.div_euclid(cell);
+    let cy = y.div_euclid(cell);
+    for radius in 1i32..=8 {
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx.abs() != radius && dy.abs() != radius {
+                    continue;
+                }
+                let wx = (cx + dx) * cell + half;
+                let wy = (cy + dy) * cell + half;
+                if !(0..=i32::from(u16::MAX)).contains(&wx)
+                    || !(0..=i32::from(u16::MAX)).contains(&wy)
+                {
+                    continue;
+                }
+                if world.walkable_for_actor_at(wx, wy) {
+                    return Some((wx, wy));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Check whether the player has newly entered a `tele.dat` trigger rectangle
+/// and perform the linked same-map or cross-map transition.
+///
+/// The first check after `load_map` only records the current rectangle so
+/// map entry points and windowed preview starts do not immediately bounce.
+/// A transition fires only on entry; leaving and re-entering the rectangle
+/// fires again. Destination occupancy suppresses an immediate reverse bounce.
+pub fn check_teleport_transitions(session: &mut GameSession) -> Option<TraversalOutcome> {
+    let current = {
+        let world = session.map()?;
+        let player = session.entities().find_character_by_name("P")?;
+        let px = i32::from(player.position.x);
+        let py = i32::from(player.position.y);
+        tele_rect_at(world, px, py)
+            .map(|rect| (rect.id, rect.linked_id))
+    };
+
+    if !session.tele_tracker_initialized {
+        session.tele_tracker_initialized = true;
+        session.last_tele_rect = current.as_ref().map(|(id, _)| id.clone());
+        return None;
+    }
+
+    let current_id = current.as_ref().map(|(id, _)| id.clone());
+    if session.last_tele_rect == current_id {
+        return None;
+    }
+    session.last_tele_rect = current_id;
+
+    let (_rect_id, linked) = current?;
+    let linked = linked?;
+    match resolve_teleport_link(session.maps(), &linked)? {
+        TeleportLink::SameMap { point_name } => {
+            session
+                .apply_same_map_named_teleport("P", &point_name, &linked)
+                .ok()
+        }
+        TeleportLink::Travel {
+            map_level,
+            entry_name,
+        } => session
+            .travel_to_map(&map_level, Some(&entry_name))
+            .ok(),
+    }
+}
+
+/// Unit test helpers (no game data required).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{GameSession, SessionConfig};
+    use std::path::Path;
+}

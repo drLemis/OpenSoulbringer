@@ -75,7 +75,7 @@ pub use snapshot::{
     SlotMetadataSnapshot,
 };
 pub use state::LoadedScript;
-pub use traversal::{CartView, DoorOutcome, TraversalOutcome};
+pub use traversal::{CartView, DoorOutcome, TraversalOutcome, check_teleport_transitions};
 use audio_state::SessionAudio;
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub(crate) use state::ScriptHookState;
@@ -168,6 +168,9 @@ pub struct GameSession {
     baseline_live_state: Option<crate::save::LiveState>,
     save_dat: SaveDat,
     last_teleport: LastTeleport,
+    /// Teleport trigger rectangle tracking (transient; not saved).
+    tele_tracker_initialized: bool,
+    last_tele_rect: Option<String>,
     release: ReleaseBlock,
     last_saved_slot: Option<i32>,
     loaded_slot: Option<i32>,
@@ -278,6 +281,8 @@ impl GameSession {
             baseline_live_state: None,
             save_dat,
             last_teleport: LastTeleport::new(0, ""),
+            tele_tracker_initialized: false,
+            last_tele_rect: None,
             release: ReleaseBlock::from_marker("*RELEASE*"),
             last_saved_slot: None,
             loaded_slot: None,
@@ -1024,6 +1029,8 @@ impl GameSession {
         }
         // 4b. Timed item effects, statuses, afflictions, and bombs.
         self.tick_item_effects();
+        // 4c. Teleport rectangle transitions from `tele.dat`.
+        let _ = check_teleport_transitions(self);
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();
@@ -1178,6 +1185,8 @@ impl GameSession {
         self.presentation.reset_for_map();
         self.world = Some(world);
         self.active_map = Some(level.clone());
+        self.tele_tracker_initialized = false;
+        self.last_tele_rect = None;
         self.init_cart_positions_for_map();
         self.sync_script_index_for_active_map();
         self.reset_ai_combat_state()?;

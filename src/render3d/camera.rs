@@ -42,12 +42,20 @@ pub const VISIBLE_TILE_RADIUS: i32 = 16;
 /// `target` is the point the camera looks at; `zoom` is the global positive
 /// zoom (`640` at 640x480), which the projection negates internally as
 /// `int_zoom = -zoom`.
+/// `yaw` and `pitch` are player-controlled rotation angles in radians around
+/// the target point. Yaw rotates horizontally (X-Z plane), pitch rotates
+/// vertically. Both are zero in the original game camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub eye: [f32; 3],
     pub target: [f32; 3],
     pub roll: f32,
     pub zoom: f32,
+    /// Horizontal rotation around target (radians). Positive = counter-clockwise
+    /// when viewed from above (rotates camera left).
+    pub yaw: f32,
+    /// Vertical rotation around target (radians). Positive = look down.
+    pub pitch: f32,
 }
 
 impl Camera {
@@ -58,6 +66,8 @@ impl Camera {
             target,
             roll: 0.0,
             zoom: DEFAULT_BASE_ZOOM,
+            yaw: 0.0,
+            pitch: 0.0,
         }
     }
 
@@ -71,6 +81,68 @@ impl Camera {
     pub const fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom;
         self
+    }
+
+    /// Replace the yaw angle in radians.
+    pub const fn with_yaw(mut self, yaw: f32) -> Self {
+        self.yaw = yaw;
+        self
+    }
+
+    /// Replace the pitch angle in radians.
+    pub const fn with_pitch(mut self, pitch: f32) -> Self {
+        self.pitch = pitch;
+        self
+    }
+
+    /// Apply yaw/pitch rotation to the camera eye around the target.
+    ///
+    /// Returns a new camera with the eye rotated by the stored yaw/pitch.
+    /// The original camera's eye/target are used as the base pose.
+    pub fn rotated(&self) -> Self {
+        if self.yaw == 0.0 && self.pitch == 0.0 {
+            return *self;
+        }
+        // Vector from target to eye.
+        let dx = self.eye[0] - self.target[0];
+        let dy = self.eye[1] - self.target[1];
+        let dz = self.eye[2] - self.target[2];
+        // Full 3D orbit radius around the target and horizontal distance.
+        let radius = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
+        let hdist = (dx * dx + dy * dy).sqrt();
+        // Current yaw and elevation angles of the base eye vector.
+        let base_yaw = dy.atan2(dx);
+        let base_pitch = dz.atan2(hdist);
+        // New angles.
+        let new_yaw = base_yaw + self.yaw;
+        let new_pitch = (base_pitch + self.pitch).clamp(-1.5, 1.5);
+        // New eye position on the same orbit radius around the target.
+        let new_hdist = radius * new_pitch.cos();
+        let new_dx = new_hdist * new_yaw.cos();
+        let new_dy = new_hdist * new_yaw.sin();
+        let new_dz = radius * new_pitch.sin();
+        Self {
+            eye: [
+                self.target[0] + new_dx,
+                self.target[1] + new_dy,
+                self.target[2] + new_dz,
+            ],
+            target: self.target,
+            roll: self.roll,
+            zoom: self.zoom,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    /// Add to yaw (radians). Returns new camera with updated yaw.
+    pub fn add_yaw(&self, delta: f32) -> Self {
+        Self { yaw: self.yaw + delta, ..*self }
+    }
+
+    /// Add to pitch (radians). Returns new camera with updated pitch.
+    pub fn add_pitch(&self, delta: f32) -> Self {
+        Self { pitch: (self.pitch + delta).clamp(-1.5, 1.5), ..*self }
     }
 
     /// Build a camera from the 80-byte `CAM` section of `s_main.sav`.
@@ -91,6 +163,8 @@ impl Camera {
             target,
             roll: if roll.is_finite() { roll } else { 0.0 },
             zoom: DEFAULT_BASE_ZOOM,
+            yaw: 0.0,
+            pitch: 0.0,
         }
     }
 
@@ -101,6 +175,8 @@ impl Camera {
             && self.roll.is_finite()
             && self.zoom.is_finite()
             && self.zoom > 0.0
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
     }
 }
 
@@ -492,6 +568,39 @@ mod tests {
         // Center stays centered under roll.
         assert!((p0.sx - p1.sx).abs() < 1e-3);
         assert!((p0.sy - p1.sy).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rotated_preserves_orbit_radius_and_rotates_eye() {
+        let base = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0]);
+        let radius = |camera: Camera| {
+            let dx = camera.eye[0] - camera.target[0];
+            let dy = camera.eye[1] - camera.target[1];
+            let dz = camera.eye[2] - camera.target[2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        };
+        let base_radius = radius(base);
+
+        let yawed = base.with_yaw(std::f32::consts::FRAC_PI_2).rotated();
+        assert_eq!(yawed.yaw, 0.0);
+        assert_eq!(yawed.pitch, 0.0);
+        assert!((radius(yawed) - base_radius).abs() < 0.01);
+        assert!((yawed.eye[0] + 2048.0).abs() < 0.1);
+        assert!(yawed.eye[1].abs() < 0.1);
+        assert!((yawed.eye[2] - 2048.0).abs() < 0.1);
+
+        let pitched = base.with_pitch(0.5).rotated();
+        assert!((radius(pitched) - base_radius).abs() < 0.01);
+        assert!(pitched.eye[2] > base.eye[2]);
+        // Projection built from a rotated camera keeps the target centered.
+        let centered = Projection::new(
+            base.with_yaw(0.75).with_pitch(0.2).rotated(),
+            ScreenMapping::reference(),
+        )
+        .project(0.0, 0.0, 0.0)
+        .expect("target");
+        assert!((centered.sx - 267.0).abs() < 0.05);
+        assert!((centered.sy - 270.0).abs() < 0.05);
     }
 
     #[test]

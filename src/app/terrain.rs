@@ -121,7 +121,7 @@ pub fn camera_from_save_section(section: &CameraSection) -> Option<Camera> {
 /// Formula: `offset = base.eye - base.target`; `target = player`;
 /// `eye = target + offset`. Non-finite base fields are returned unchanged so
 /// callers keep their safe fallback; non-finite player coordinates use the
-/// base target component instead.
+/// base target component instead. Preserves yaw/pitch for player rotation.
 pub fn follow_camera(base: Camera, player: [f32; 3]) -> Camera {
     if !base.is_valid() {
         return base;
@@ -153,6 +153,8 @@ pub fn follow_camera(base: Camera, player: [f32; 3]) -> Camera {
         target,
         roll: base.roll,
         zoom: base.zoom,
+        yaw: base.yaw,
+        pitch: base.pitch,
     }
 }
 
@@ -241,6 +243,7 @@ pub fn project_world_position(
     if size.0 == 0 || size.1 == 0 || !camera.is_valid() {
         return None;
     }
+    let camera = camera.rotated();
     let projection = Projection::for_output(camera, size.0, size.1);
     let point = projection.project(position[0], position[1], position[2])?;
     (point.sx.is_finite() && point.sy.is_finite()).then_some([point.sx, point.sy])
@@ -397,6 +400,10 @@ pub struct TerrainView {
     warnings: Vec<String>,
     follow_rebuilds: u32,
     last_rebuild_micros: u64,
+    /// Player-controlled camera rotation (yaw/pitch in radians).
+    /// Applied to the base camera when rebuilding the follow view.
+    camera_yaw: f32,
+    camera_pitch: f32,
 }
 
 impl TerrainView {
@@ -563,6 +570,8 @@ impl TerrainView {
             warnings,
             follow_rebuilds: 0,
             last_rebuild_micros: 0,
+            camera_yaw: 0.0,
+            camera_pitch: 0.0,
         })
     }
 
@@ -582,9 +591,16 @@ impl TerrainView {
             return false;
         }
         let target_camera = follow_camera_for_session(default_camera(world), world, session);
+        // Preserve and apply player camera rotation.
+        let target_camera = target_camera
+            .with_yaw(self.camera_yaw)
+            .with_pitch(self.camera_pitch);
         let dx = target_camera.target[0] - self.camera.target[0];
         let dy = target_camera.target[1] - self.camera.target[1];
-        if dx * dx + dy * dy < FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD {
+        let moved = dx * dx + dy * dy >= FOLLOW_REBUILD_THRESHOLD * FOLLOW_REBUILD_THRESHOLD;
+        let rotated = (target_camera.yaw - self.camera.yaw).abs() > 1e-6
+            || (target_camera.pitch - self.camera.pitch).abs() > 1e-6;
+        if !moved && !rotated {
             return false;
         }
         let started = Instant::now();
@@ -654,6 +670,28 @@ impl TerrainView {
     /// Where the active camera came from.
     pub fn camera_source(&self) -> CameraSource {
         self.camera_source
+    }
+
+    /// Current camera yaw (horizontal rotation around target, radians).
+    pub fn camera_yaw(&self) -> f32 {
+        self.camera_yaw
+    }
+
+    /// Current camera pitch (vertical rotation around target, radians).
+    pub fn camera_pitch(&self) -> f32 {
+        self.camera_pitch
+    }
+
+    /// Add to camera yaw (radians). Triggers a follow-camera rebuild on next
+    /// update if the camera source is Follow.
+    pub fn add_camera_yaw(&mut self, delta: f32) {
+        self.camera_yaw += delta;
+    }
+
+    /// Add to camera pitch (radians). Triggers a follow-camera rebuild on next
+    /// update if the camera source is Follow.
+    pub fn add_camera_pitch(&mut self, delta: f32) {
+        self.camera_pitch = (self.camera_pitch + delta).clamp(-1.5, 1.5);
     }
 
     /// Renderer output size the scene was built for.

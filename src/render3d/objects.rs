@@ -477,6 +477,7 @@ pub fn build_objects_with_models(
     models: &BTreeMap<String, ObModel>,
     options: &ObjectRenderOptions,
 ) -> ObjectMesh {
+    let camera = camera.rotated();
     let projection = Projection::new(
         camera,
         ScreenMapping::for_size(options.width, options.height),

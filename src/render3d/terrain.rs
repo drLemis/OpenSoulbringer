@@ -164,6 +164,7 @@ pub fn build_terrain(
     output_size: (u32, u32),
     options: &TerrainRenderOptions,
 ) -> TerrainMesh {
+    let camera = camera.rotated();
     let mapping = ScreenMapping::for_size(output_size.0, output_size.1);
     let projection = Projection::new(camera, mapping);
     let bounds = visible_bounds(world.width(), world.height(), camera);

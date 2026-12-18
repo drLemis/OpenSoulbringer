@@ -245,6 +245,55 @@ fn prepare_following_centers_player_and_updates_on_threshold() {
 }
 
 #[test]
+fn follow_camera_rotation_rebuilds_scene_without_player_movement() {
+    let fixture = terrain_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    let (width, height) = (640u32, 480u32);
+    let mut renderer = Renderer::new(&RenderConfig::headless(width, height)).expect("renderer");
+    let mut view = TerrainView::prepare_following(
+        &mut renderer,
+        &fixture.root,
+        session.map().expect("world"),
+        &session,
+    )
+    .expect("follow prepare");
+    let base_camera = view.camera();
+    let start = follow_position_for_session(session.map().expect("world"), &session)
+        .expect("player position");
+    let base_frame = render_scene(&mut renderer, &mut view, &session);
+
+    view.add_camera_yaw(0.5);
+    assert_eq!(view.camera_yaw(), 0.5);
+    let world = session.map().expect("world");
+    assert!(
+        view.update_follow_camera(&mut renderer, world, &session),
+        "yaw change must rebuild even when the player is stationary"
+    );
+    assert_eq!(view.follow_rebuilds(), 1);
+    assert!((view.camera().yaw - 0.5).abs() < 1e-5);
+    assert_eq!(view.camera().target, start);
+    let rotated_frame = render_scene(&mut renderer, &mut view, &session);
+    assert_ne!(base_frame, rotated_frame, "rotated terrain must render differently");
+
+    // Projection helpers and sprite anchors agree with the rotated camera.
+    let marker = [start[0] + 600.0, start[1] + 300.0, start[2]];
+    let before = project_world_position(base_camera, (width, height), marker);
+    let after = project_world_position(view.camera(), (width, height), marker);
+    assert_ne!(before, after, "rotated projection must move off-center points");
+
+    // Pitch rotation also triggers a rebuild.
+    view.add_camera_pitch(-0.25);
+    let world = session.map().expect("world");
+    assert!(view.update_follow_camera(&mut renderer, world, &session));
+    assert_eq!(view.follow_rebuilds(), 2);
+    assert!((view.camera().pitch + 0.25).abs() < 1e-5);
+
+    // No rotation or target change -> no rebuild.
+    assert!(!view.update_follow_camera(&mut renderer, world, &session));
+    view.release(&mut renderer);
+}
+
+#[test]
 fn follow_scene_draws_visible_player_and_npcs_and_scrolls() {
     let fixture = terrain_fixture();
     let mut session = session_with_demo(&fixture.root);
