@@ -313,8 +313,8 @@ fn heights_cover_normal_diagonal_spt_clamp_and_bounds() {
     assert_eq!(world.height_at(256 + 32, 2 * 256 + 32), Some(725));
     assert_eq!(world.height_at(256 + 200, 2 * 256 + 200), Some(934));
 
-    // Type 7 region (fy > 256 - A || fx < B) on cell (2,1).
-    assert_eq!(world.height_at(2 * 256 + 10, 256 + 10), Some(1215));
+    // Type 7 region (fy > 256 - A || fx > 256 - B) on cell (2,1).
+    assert_eq!(world.height_at(2 * 256 + 10, 256 + 220), Some(1215));
     assert_eq!(world.height_at(2 * 256 + 100, 256 + 100), Some(1082));
 
     // Inside-map coordinates clamp to (width-2)*256 / (height-2)*256.
