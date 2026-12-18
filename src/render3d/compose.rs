@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use crate::renderer::{
+    Color, Rect, RenderConfig, Renderer, RgbaFrame, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH,
+};
 use crate::world::WorldMap;
 
 use super::Render3dError;
@@ -95,6 +97,51 @@ pub fn snow_particles(
         });
     }
     out
+}
+
+/// Shared alpha for the deterministic snow overlay in the app scene and the
+/// full-frame composer.
+pub const SNOW_PARTICLE_ALPHA: u8 = 225;
+
+/// Draw the deterministic snow overlay in 640x480 virtual canvas units.
+///
+/// The particles are authored on the full canvas and drawn through the UI draw
+/// path, so they cover the full output at any resolution and scale
+/// proportionally with the output frame, including non-4:3 sizes. Returns the
+/// number of particles drawn.
+pub fn draw_snow_overlay(
+    renderer: &mut Renderer,
+    snow: &SnowOptions,
+) -> Result<usize, crate::renderer::RendererError> {
+    if !snow.enabled || snow.count == 0 {
+        return Ok(0);
+    }
+    let particles = snow_particles(
+        UI_CANVAS_WIDTH,
+        UI_CANVAS_HEIGHT,
+        snow.seed,
+        snow.tick,
+        snow.count,
+    );
+    let count = particles.len();
+    for particle in particles {
+        let color = Color::rgba(
+            particle.brightness,
+            particle.brightness,
+            particle.brightness,
+            SNOW_PARTICLE_ALPHA,
+        );
+        renderer.draw_ui_rect(
+            Rect::new(
+                particle.x as f32,
+                particle.y as f32,
+                particle.size as f32,
+                particle.size as f32,
+            ),
+            color,
+        )?;
+    }
+    Ok(count)
 }
 
 /// Full-frame options.
@@ -245,34 +292,8 @@ pub fn render_full_frame(
         }
     }
 
-    // Deterministic snow overlay.
-    if options.snow.enabled && options.snow.count > 0 {
-        let particles = snow_particles(
-            options.width.min(536).max(1),
-            options.height.min(420).max(1),
-            options.snow.seed,
-            options.snow.tick,
-            options.snow.count,
-        );
-        stats.snow_particles = particles.len();
-        for particle in particles {
-            let color = Color::rgba(
-                particle.brightness,
-                particle.brightness,
-                particle.brightness,
-                225,
-            );
-            renderer.draw_screen_rect(
-                crate::renderer::Rect::new(
-                    particle.x as f32,
-                    particle.y as f32,
-                    particle.size as f32,
-                    particle.size as f32,
-                ),
-                color,
-            )?;
-        }
-    }
+    // Deterministic snow overlay scaled with the virtual canvas.
+    stats.snow_particles = draw_snow_overlay(&mut renderer, &options.snow)?;
 
     // HUD and cursor.
     if let Some(hud_state) = &options.hud {

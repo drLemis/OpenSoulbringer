@@ -7,6 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use opensoulbringer::app::presentation::{snow_options_for_session, weather_visual_state};
+use opensoulbringer::entity::WorldPosition;
 use opensoulbringer::render3d::Render3dError;
 use opensoulbringer::render3d::camera::{
     Camera, Projection, ScreenMapping, default_camera, save_camera_from_slot,
@@ -16,6 +18,7 @@ use opensoulbringer::render3d::compose::{
 };
 use opensoulbringer::render3d::terrain::{ShadeOptions, TerrainRenderOptions, render_terrain};
 use opensoulbringer::renderer::RgbaFrame;
+use opensoulbringer::session::{GameSession, ScriptToggles, SessionConfig};
 use opensoulbringer::world::WorldMap;
 
 fn game_root() -> PathBuf {
@@ -742,4 +745,72 @@ fn eriv_profiles_render_at_reference_scale_and_bounds() {
             compose_character_sprites_animated(&profile, &pose, position, camera, (640, 480));
         assert_eq!(quads.len(), 12, "{profile_name}");
     }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn original_eriv_indoor_areas_and_interior_levels_suppress_snow() {
+    let root = game_root();
+    let mut session =
+        GameSession::new(SessionConfig::new(&root).with_seed(1)).expect("session");
+    session.load_map("eriv").expect("load eriv");
+    let outdoor = weather_visual_state(&session);
+    assert!(outdoor.snow_enabled, "eriv outdoors must keep snow");
+    assert!(!outdoor.indoors);
+    assert!(snow_options_for_session(&session).enabled);
+
+    // Original eriv `int` area covers the Allis hut interior room at
+    // ER_ALLIS_HUT_IN (512,3072). The exterior start is pP_START (20070,4432).
+    {
+        let player = session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player");
+        player.position = WorldPosition::new(640, 3200, 0);
+    }
+    assert!(session.player_in_indoor_area(), "Allis hut is an int area");
+    assert!(session.player_is_indoors());
+    let indoor = weather_visual_state(&session);
+    assert!(indoor.indoors);
+    assert!(!indoor.snow_enabled);
+    assert_eq!(indoor.snow_count, 0);
+    assert!(!snow_options_for_session(&session).enabled);
+
+    {
+        let player = session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player");
+        player.position = WorldPosition::new(20070, 4432, 0);
+    }
+    assert!(!session.player_in_indoor_area());
+    let outdoor_again = weather_visual_state(&session);
+    assert!(!outdoor_again.indoors);
+    assert!(outdoor_again.snow_enabled);
+    assert!(snow_options_for_session(&session).enabled);
+
+    // Loading an interior level without running setup hooks (matching an
+    // original save without a live-state sidecar) still suppresses legacy snow
+    // because the level script clears weather in TempSetup.
+    let toggles = ScriptToggles {
+        enabled: true,
+        run_global_setup: false,
+        run_level_setup: false,
+        poll_vigs: false,
+        ..ScriptToggles::default()
+    };
+    let mut interior = GameSession::new(
+        SessionConfig::new(&root)
+            .with_seed(1)
+            .with_script_toggles(toggles),
+    )
+    .expect("interior session");
+    interior.load_map("tpalace").expect("load tpalace");
+    assert!(interior.active_level_clears_weather());
+    assert!(interior.presentation().weather.set_weather.is_none());
+    let weather = weather_visual_state(&interior);
+    assert!(weather.indoors);
+    assert!(!weather.snow_enabled);
+    assert_eq!(weather.snow_count, 0);
+    assert!(!snow_options_for_session(&interior).enabled);
 }

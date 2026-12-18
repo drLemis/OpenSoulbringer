@@ -10,8 +10,20 @@ tick. Script and session state now changes the rendered scene.
 - **Weather and snow:** `weather_visual_state` resolves `CueSnow`, `CueRain`,
   `CueHail`, `CueMist`, `CueSand`, and `SetWeather`. A map with no weather
   state keeps the legacy snow default so existing fixture and parity frames do
-  not change. An explicit cue gates snow and rain. `CueSnow 0 0` removes snow.
-  `CueSnow 4 50` enables snow.
+  not change, unless the player is indoors. An explicit cue gates snow and
+  rain. `CueSnow 0 0` removes snow. `CueSnow 4 50` enables snow.
+- **Indoor suppression:** `GameSession::player_is_indoors` combines two
+  source-backed rules. First, `active_level_clears_weather` checks the active
+  level script for the 8-argument all-zero `SetWeather 0 0 0 0 0 0 0 0` command
+  in `SETUP` or `TempSetup`; all 29 original interior/dungeon level scripts
+  clear weather this way, which also keeps snow off when an original save is
+  loaded without a live-state sidecar or when level hooks are skipped. Second,
+  `player_in_indoor_area` checks the player's `areas.dat` zones: original
+  outdoor maps with same-map building interiors mark them with the interior
+  ambient zone names `int` (`eriv`, `nforest`, `obelisk`, `hadesrim`, `dune`,
+  and others) or `intwind` (`jake`, `shdock`, `southsq`), and `jake` also uses
+  `justinside`; explicit `ext`/`outside` zones win if rectangles overlap. When
+  indoors, all precipitation is suppressed regardless of outdoor cues.
 - **Doors:** `door_visual_states` exposes the active-map door state, closed
   ratio, matched object placement indices, and interpolated center. Matched
   door objects use `closed_ratio` to interpolate position and rotation through
@@ -57,6 +69,12 @@ tick. Script and session state now changes the rendered scene.
 `tests/world_presentation.rs` covers:
 
 - `CueSnow 0 0` removes snow and `CueSnow 4 50` restores it.
+- `int`, `intwind`, and `justinside` indoor areas suppress outdoor snow; moving
+  the player back outside restores the legacy outdoor snow.
+- A level script `SetWeather 0 0 0 0 0 0 0 0` suppresses legacy snow even when
+  no runtime weather state exists.
+- Snow particles cover the full output proportionally at 640x480, 1024x768, and
+  1024x600.
 - Opening a door changes state, closed ratio, position, and frame pixels.
 - Remote door opening interpolates `closed_ratio` across ticks and blocks
   player movement until open.
@@ -77,6 +95,10 @@ tick. Script and session state now changes the rendered scene.
   `SwapModel` changes marker color only.
 - `SetWeather` field meanings and exact original weather curves remain
   approximated. Fields `0..=4` map to rain, hail, snow, mist, and sand.
+- Indoor suppression uses the original level-script weather clear and indoor
+  `areas.dat` zone names; it does not yet raytrace roof/sky visibility.
+  Same-map interiors not tagged with those original zones may still show
+  outdoor weather.
 - FX markers show record position and timing classes only. Exact original
   effect sprites and durations remain open research.
 - Door blocking uses a simple 64-unit radius per component center. It is not

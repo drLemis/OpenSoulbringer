@@ -28,6 +28,8 @@ pub const LEGACY_SNOW_COUNT: usize = 110;
 pub struct WeatherVisualState {
     /// True when any weather cue or `SetWeather` record exists.
     pub explicit: bool,
+    /// True when the active level or player position is indoors.
+    pub indoors: bool,
     pub snow_enabled: bool,
     pub snow_count: usize,
     pub rain_enabled: bool,
@@ -40,6 +42,7 @@ impl Default for WeatherVisualState {
     fn default() -> Self {
         Self {
             explicit: false,
+            indoors: false,
             snow_enabled: true,
             snow_count: LEGACY_SNOW_COUNT,
             rain_enabled: false,
@@ -60,8 +63,23 @@ impl Default for WeatherVisualState {
 ///   either value is nonzero.
 /// - `SetWeather` fields `0..=4` are treated as rain, hail, snow, mist, and
 ///   sand intensities. An all-zero `SetWeather` disables weather.
+///
+/// All precipitation is suppressed when the player is indoors: either the
+/// active level script clears weather on entry (`SetWeather 0 ...` in
+/// `SETUP`/`TempSetup`, as every original interior level does) or the player
+/// stands in an original indoor area (`int`, `intwind`, or `justinside`).
 pub fn weather_visual_state(session: &GameSession) -> WeatherVisualState {
-    weather_visual_state_from(&session.presentation().weather)
+    let mut visuals = weather_visual_state_from(&session.presentation().weather);
+    if session.player_is_indoors() {
+        visuals.indoors = true;
+        visuals.snow_enabled = false;
+        visuals.snow_count = 0;
+        visuals.rain_enabled = false;
+        visuals.rain_count = 0;
+        visuals.mist_enabled = false;
+        visuals.sand_enabled = false;
+    }
+    visuals
 }
 
 /// Resolve weather visuals from a `WeatherState` snapshot.
@@ -88,6 +106,7 @@ pub fn weather_visual_state_from(weather: &WeatherState) -> WeatherVisualState {
     let rain_enabled = active(rain) || active(hail);
     WeatherVisualState {
         explicit: true,
+        indoors: false,
         snow_enabled,
         snow_count: if snow_enabled {
             precipitation_count(snow, 44, 16, 200)

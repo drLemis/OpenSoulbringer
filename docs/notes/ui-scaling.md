@@ -30,8 +30,14 @@ projected output anchor back into canvas units.
 - **Target indicators** (`src/app/terrain.rs`) and **presentation markers**
   (`src/app/presentation.rs`): door, cart, fire, FX, ambient fly/prop, dove, and
   light-radius rectangles are authored in canvas units around the converted anchor.
-- **Raw output-pixel draws** remain only for full-output effects that already use
-  `size`: snow, rain, and the liquid placeholder band.
+- **Snow** (`render3d::draw_snow_overlay`, used by `TerrainView::draw_scene` and
+  `render_full_frame`): deterministic particles are authored on the full
+  640x480 virtual canvas and drawn with `draw_ui_rect`, so positions and sizes
+  cover the full output and scale proportionally at any resolution, including
+  non-4:3 sizes. Previously snow was generated in output pixels capped to
+  536x420, which confined it to the top-left of larger windows.
+- **Raw output-pixel draws** remain only for size-driven effects such as rain.
+  Snow now uses the UI canvas path.
 
 ## Cursor hit-testing
 
@@ -45,5 +51,7 @@ output size or present rect.
 
 `tests/ui_scaling.rs` renders the synthetic HUD, cursor, message box, and a sprite
 quad at 640x480, 1024x768, and 1024x600 and checks proportional bounds.
+`tests/render3d.rs` checks that deterministic snow covers the full output
+proportionally at 640x480, 1024x768, and 1024x600.
 `tests/world_presentation.rs` checks a fire marker around its projected anchor at
 the same sizes, and `tests/combat_targeting.rs` checks scaled pointer hit-testing.
