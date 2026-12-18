@@ -11,9 +11,11 @@ Status: implemented 2026-12-18.
   restart after per-map presentation reset.
 - `src/session/traversal.rs`: same-map teleport transition fade restart.
 - `src/app/common.rs`: full-canvas fade overlay, teleport-name overlay, script
-  HUD message overlay, `PhotoOn` HUD suppression, and HUD message view.
+  HUD message overlay, HUD suppression (`PhotoOn`, `Widescreen`, active speech,
+  and choice menus), and HUD message view.
 - `src/app/terrain.rs`: HUD state uses `HideMouse` and `SwordState`; `PhotoOn`
-  skips the render3d HUD/cursor composition.
+  and conversation/cutscene state skip the render3d HUD/cursor composition and
+  hide the software cursor.
 - `src/app/window.rs`: windowed fade-out/fade-in transition state for New Game,
   load slot, quickload, and quit; cursor visibility sync; fade/HUD/teleport
   overlays in the window frame.
@@ -69,6 +71,9 @@ tick 1 palfade black
 
 - `PhotoOn`: hides the gameplay HUD and software cursor composition while
   dialogue text remains visible. `PhotoOff` restores the HUD.
+- `Widescreen` cutscene state, active dialogue speech, or an active choice menu
+  hides the gameplay HUD and software cursor (`hud_visible_from_session` is
+  false). Clearing the flag/finishing dialogue restores normal gameplay HUD.
 - `HideMouse`: passes `cursor = None` to the render3d HUD state and hides the
   window cursor when pointer capture is inactive. `ShowMouse` restores the
   software cursor and window cursor.

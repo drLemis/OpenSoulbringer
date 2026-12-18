@@ -4,17 +4,25 @@
 //! `tests/text_real_data.rs` and are ignored unless `SOULBRINGER_GAME_DIR` is
 //! set.
 
+#[path = "world_common.rs"]
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use common::Fixture;
+use opensoulbringer::app::common::draw_session_overlays;
+use opensoulbringer::config::SubtitleContrast;
 use opensoulbringer::data::lang::parse_uni;
 use opensoulbringer::renderer::{Color, Rect, RenderConfig, Renderer, UvRect};
+use opensoulbringer::session::{GameSession, SessionConfig};
 use opensoulbringer::text::{
-    DialogueView, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FontAtlas, FontRole, FontSet, GlyphPage,
-    GlyphPages, HudView, Localizer, MainMenuAction, MainMenuState, PAGE_FILE_BYTES, PALETTE_BYTES,
-    Palette, QUAD_PIXEL_BIAS, TextAlign, TextError, TextStyle, TextUiAssets, UI_HEIGHT, UI_LAYOUT,
-    UI_WIDTH, UV_TEXEL_BIAS, draw_layout, layout_text, localize, measure_line, measure_text,
+    DialogueRenderOptions, DialogueView, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FontAtlas, FontRole,
+    FontSet, GlyphPage, GlyphPages, HudView, Localizer, MainMenuAction, MainMenuState,
+    PAGE_FILE_BYTES, PALETTE_BYTES, Palette, QUAD_PIXEL_BIAS, TextAlign, TextError, TextStyle,
+    TextUiAssets, UI_HEIGHT, UI_LAYOUT, UI_WIDTH, UV_TEXEL_BIAS, dialogue_screen_rects, draw_layout,
+    draw_dialogue_screen_with_options, layout_text, localize, measure_line, measure_text,
     measure_word, page_uv_biased, page_uv_unbiased, parse_fnt, render_dialogue_frame,
     render_hud_frame, render_main_menu_frame, uv_from_inclusive_pixels,
 };
@@ -997,12 +1005,152 @@ fn text_ui_assets_load_synthetic_dir_and_render_frames_with_fallbacks() {
     let dialogue_frame =
         render_dialogue_frame(&mut renderer, &assets, &dialogue).expect("dialogue frame");
     assert_eq!(dialogue_frame.pixel(10, 10), Some([0, 0, 0, 255]));
+    assert_eq!(
+        dialogue_frame.pixel(20, 200),
+        Some([12, 14, 20, 255]),
+        "dialogue screen draws no darkening scrim outside the box and letterbox"
+    );
+    assert_eq!(
+        dialogue_frame.pixel(20, 470),
+        Some([0, 0, 0, 255]),
+        "bottom letterbox band stays black"
+    );
     // Missing portrait texture uses the documented placeholder border.
     let portrait = UI_LAYOUT.dialogue.portrait;
     let border_pixel = dialogue_frame
         .pixel(portrait.x as u32 + 20, portrait.y as u32)
         .expect("portrait border pixel");
     assert_eq!(border_pixel, [168, 138, 72, 255]);
+
+    // Long dialogue text wraps to multiple lines and grows the box instead of
+    // clipping content.
+    let long_text = vec!["A"; 400].join(" ");
+    let long_view = DialogueView::new(long_text.clone());
+    let rects = dialogue_screen_rects(&assets, &long_view);
+    assert!(rects.text_box.height > UI_LAYOUT.dialogue.text_box.height);
+    assert!(rects.text_box.x < UI_LAYOUT.dialogue.text_box.x);
+    assert!((rects.text_box.right() - UI_LAYOUT.dialogue.text_box.right()).abs() < 1e-4);
+    assert!(rects.text_box.y >= UI_LAYOUT.dialogue.letterbox_top.bottom() - 2.0 - 1e-4);
+    let font = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .expect("magc font");
+    let long_layout = layout_text(
+        font,
+        &long_text,
+        rects.text_rect,
+        &TextStyle::right().with_color(Color::WHITE),
+    );
+    assert!(long_layout.total_lines > 1, "long dialogue text wraps");
+    assert!(!long_layout.overflow, "all long dialogue lines fit");
+    assert_eq!(long_layout.visible_lines, long_layout.total_lines);
+    assert_eq!(
+        long_layout.glyphs.len(),
+        400,
+        "every non-space character is emitted"
+    );
+    let long_frame =
+        render_dialogue_frame(&mut renderer, &assets, &long_view).expect("long dialogue frame");
+    assert_eq!((long_frame.width(), long_frame.height()), (640, 480));
+
+    // Long choices wrap and stack without clipping or overlapping.
+    let long_choice_view =
+        DialogueView::new("ah0001").with_choices(&[long_text.as_str(), "e_optlso"]);
+    let choice_rects = dialogue_screen_rects(&assets, &long_choice_view).choice_rects;
+    assert_eq!(choice_rects.len(), 2);
+    assert!(choice_rects[0].height > UI_LAYOUT.dialogue.choice_row_height);
+    assert!(choice_rects[1].y >= choice_rects[0].bottom());
+    let first_row = choice_rects[0];
+    let first_text_rect = Rect::new(
+        first_row.x + 3.0,
+        first_row.y,
+        (first_row.width - 6.0).max(0.0),
+        first_row.height,
+    );
+    let first_choice_layout = layout_text(
+        font,
+        &long_text,
+        first_text_rect,
+        &TextStyle::left().with_color(Color::WHITE),
+    );
+    assert!(first_choice_layout.total_lines > 1);
+    assert!(!first_choice_layout.overflow);
+    assert_eq!(
+        first_choice_layout.glyphs.len(),
+        400,
+        "every long choice character is emitted"
+    );
+    let choice_frame = render_dialogue_frame(&mut renderer, &assets, &long_choice_view)
+        .expect("long choice frame");
+    assert_eq!((choice_frame.width(), choice_frame.height()), (640, 480));
+
+    // Opt-in subtitle contrast options still alter the rendered dialogue.
+    let render_with_options = |renderer: &mut Renderer, options: &DialogueRenderOptions| {
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::rgb(12, 14, 20)).expect("clear");
+        draw_dialogue_screen_with_options(renderer, &assets, &dialogue, options)
+            .expect("draw dialogue");
+        renderer.end_frame().expect("end frame")
+    };
+    let original_frame = render_with_options(&mut renderer, &DialogueRenderOptions::default());
+    assert_eq!(original_frame.pixels(), dialogue_frame.pixels());
+    let outline_frame = render_with_options(
+        &mut renderer,
+        &DialogueRenderOptions::with_contrast(SubtitleContrast::Outline),
+    );
+    assert_ne!(outline_frame.pixels(), original_frame.pixels());
+    let backing_frame = render_with_options(
+        &mut renderer,
+        &DialogueRenderOptions::with_contrast(SubtitleContrast::Backing),
+    );
+    assert_ne!(backing_frame.pixels(), original_frame.pixels());
+
+    // The fallback text HUD is hidden during a Widescreen cutscene and while
+    // dialogue is active, and returns when they clear.
+    let fixture = Fixture::new();
+    let mut session = GameSession::new(SessionConfig::new(&fixture.root)).expect("session");
+    session.load_map("demo").expect("load demo map");
+    let render_overlays = |renderer: &mut Renderer, session: &GameSession| {
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::rgb(12, 14, 20)).expect("clear");
+        draw_session_overlays(renderer, session, Some(&assets), None, false)
+            .expect("draw session overlays");
+        renderer.end_frame().expect("end frame")
+    };
+    let gameplay_frame = render_overlays(&mut renderer, &session);
+    assert_eq!(
+        gameplay_frame.pixel(600, 300),
+        Some([30, 26, 20, 255]),
+        "fallback text HUD draws the right column during gameplay"
+    );
+    session
+        .execute_action("Widescreen", &["TRUE"])
+        .expect("Widescreen TRUE");
+    let cutscene_frame = render_overlays(&mut renderer, &session);
+    assert_eq!(
+        cutscene_frame.pixel(600, 300),
+        Some([12, 14, 20, 255]),
+        "fallback text HUD is hidden during cutscene"
+    );
+    session
+        .execute_action("Widescreen", &["FALSE"])
+        .expect("Widescreen FALSE");
+    let restored_frame = render_overlays(&mut renderer, &session);
+    assert_eq!(restored_frame.pixels(), gameplay_frame.pixels());
+
+    session
+        .dialogue_mut()
+        .quick_say("as0001", None)
+        .expect("quick say");
+    let speaking_frame = render_overlays(&mut renderer, &session);
+    assert_eq!(
+        speaking_frame.pixel(600, 300),
+        Some([12, 14, 20, 255]),
+        "fallback text HUD is hidden during spoken dialogue"
+    );
+    session.skip_speech();
+    let after_speech = render_overlays(&mut renderer, &session);
+    assert_eq!(after_speech.pixels(), gameplay_frame.pixels());
 
     assets.release(&mut renderer);
     assert_eq!(renderer.texture_count(), 0);

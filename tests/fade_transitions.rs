@@ -208,6 +208,52 @@ fn ui_toggles_present_mouse_photo_sword_and_teleport_names() {
     session.execute_action("PhotoOff", &[]).expect("PhotoOff");
     assert!(hud_visible_from_session(&session));
 
+    // Widescreen cutscene state hides HUD and cursor and restores them when
+    // the cutscene clears the flag.
+    session
+        .execute_action("Widescreen", &["TRUE"])
+        .expect("Widescreen TRUE");
+    assert!(!hud_visible_from_session(&session));
+    assert_eq!(hud_state_from_session(&session, cursor).cursor, None);
+    session
+        .execute_action("Widescreen", &["FALSE"])
+        .expect("Widescreen FALSE");
+    assert!(hud_visible_from_session(&session));
+    assert_eq!(hud_state_from_session(&session, cursor).cursor, cursor);
+
+    // Active dialogue speech hides HUD/cursor and restores them after speech.
+    session
+        .dialogue_mut()
+        .quick_say("as0001", None)
+        .expect("quick say");
+    assert!(!hud_visible_from_session(&session));
+    assert_eq!(hud_state_from_session(&session, cursor).cursor, None);
+    session.skip_speech();
+    assert!(hud_visible_from_session(&session));
+
+    // Active choice menu hides HUD/cursor and restores them afterwards.
+    session.dialogue_mut().register_profile(
+        opensoulbringer::dialogue::Profile::new("NPC", "np", None::<String>, Some("Npc")),
+    );
+    session
+        .dialogue_mut()
+        .add_choice(0, "as0001")
+        .expect("add choice");
+    assert_eq!(
+        session
+            .dialogue_mut()
+            .get_choice("NPC", None)
+            .expect("get choice"),
+        opensoulbringer::dialogue::CommandOutcome::WaitChoice
+    );
+    assert!(session.dialogue().menu_active());
+    assert!(!hud_visible_from_session(&session));
+    assert_eq!(hud_state_from_session(&session, cursor).cursor, None);
+    session.choose_row(0).expect("choose row");
+    assert!(!session.dialogue().menu_active());
+    assert!(hud_visible_from_session(&session));
+    assert_eq!(hud_state_from_session(&session, cursor).cursor, cursor);
+
     session
         .execute_action("UndrawSword", &[])
         .expect("UndrawSword");

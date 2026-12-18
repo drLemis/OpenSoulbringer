@@ -34,8 +34,8 @@ use crate::save::{
 use crate::session::{GameSession, SessionConfig};
 use crate::text::{
     DialogueRenderOptions, DialogueView as TextDialogueView, FontRole, HudView as TextHudView,
-    TextStyle, TextUiAssets, choice_row_label, draw_dialogue_screen_with_options, draw_hud_screen,
-    draw_role_text,
+    TextStyle, TextUiAssets, choice_row_label, dialogue_screen_rects,
+    draw_dialogue_screen_with_options, draw_hud_screen, draw_role_text,
 };
 use crate::world::{WorldRenderResources, draw_world_snapshot};
 
@@ -835,9 +835,17 @@ pub fn hud_view_from_session(session: &GameSession) -> TextHudView {
 }
 
 /// True when the HUD and its software cursor are visible. `PhotoOn` hides the
-/// gameplay HUD for a clean photo view while dialogue remains visible.
+/// gameplay HUD for a clean photo view, and the original conversation/cutscene
+/// presentation hides the HUD while `Widescreen` is active or dialogue speech
+/// or a choice menu is on screen. Normal gameplay restores it when the cutscene
+/// ends.
 pub fn hud_visible_from_session(session: &GameSession) -> bool {
-    !session.presentation().ui_toggles.photo_mode
+    let presentation = session.presentation();
+    let dialogue = session.dialogue();
+    !presentation.ui_toggles.photo_mode
+        && !dialogue.widescreen()
+        && !dialogue.is_speaking()
+        && !dialogue.menu_active()
 }
 
 /// Draw the full-canvas fade overlay from `session.presentation().fade`.
@@ -993,6 +1001,23 @@ pub fn dialogue_view_from_session(
         hovered_choice: hovered_row.or(view.selected_row),
         portrait_texture: None,
     })
+}
+
+/// Measured choice row rectangles for the active dialogue in `session`.
+/// Uses the same text metrics and stacking as the dialogue renderer, so hover
+/// and click hit tests follow wrapped rows.
+pub fn dialogue_choice_rects_from_session(
+    session: &GameSession,
+    ui: Option<&TextUiAssets>,
+    number_choices: bool,
+) -> Vec<Rect> {
+    let Some(assets) = ui else {
+        return Vec::new();
+    };
+    let Some(dialogue) = dialogue_view_from_session(session, None, number_choices) else {
+        return Vec::new();
+    };
+    dialogue_screen_rects(assets, &dialogue).choice_rects
 }
 
 /// Draw the HUD and active dialogue overlay onto the current renderer frame

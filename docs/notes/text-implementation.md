@@ -351,15 +351,20 @@ glyph baselines are approximated.
 
 ### Dialogue
 
-- Overlay: full `(0, 0, 640, 480)`.
+- Legacy full-screen overlay rect: `(0, 0, 640, 480)`. It is retained in the
+  layout struct for compatibility but is not drawn; the reference conversation
+  capture has no dimming scrim.
 - Letterbox bands: `(0, 0, 640, 60)` and `(0, 420, 640, 60)`.
 - Portrait: `(470.5, 19.1) - (614.5, 163.1)`, and mirrored left
   `(25.5, 19.1) - (169.5, 163.1)`.
-- Example one-line text box: `(353.0, 65.8) - (467.2, 116.4)`. Real boxes are
-  sized to text with right edge about `467.2`.
-- Choice rows: start at `x = 1`, `y = 122`, row height `20`, step `21`, row
-  width `320`. These values are placeholders because exact row geometry is
-  Open in the note. Sixteen rows still fit above `480`.
+- Minimum/example one-line text box: `(353.0, 65.8) - (467.2, 116.4)`. Real
+  boxes keep right edge `467.2` and wrap text at most `200` px wide; taller or
+  wider content grows the box (leftward and around the example center, clamped
+  below the top letterbox) instead of clipping.
+- Choice rows: start at `x = 1`, `y = 122`, minimum height `20`, minimum step
+  `21`, width `320`. The renderer measures each choice and stacks taller
+  wrapped rows with the same 1 px gap; window hit tests use the same measured
+  rows.
 
 ## Rendering behavior and approximations
 
@@ -384,15 +389,16 @@ Placeholders and approximations:
 - Missing 8-bit pages draw placeholder fills or borders.
 - Text selection/hover tint is `rgb(255, 238, 176)` over the page artwork.
   Exact original button colors are Open.
-- Quit prompt panel, overlay alpha, Yes/No box fill, and selected state are
-  approximations.
-- Dialogue overlay alpha is `rgba(0, 0, 0, 140)`. Letterbox bands are opaque
-  black.
+- Quit prompt panel, Yes/No box fill, and selected state are approximations.
+- Letterbox bands are opaque black. The dialogue screen draws no full-screen
+  dimming scrim, matching the original ferryman capture.
 - A missing portrait draws a dark panel with a gold border.
-- Dialogue text uses `magc`, right aligned, wrapped, inside the example box with
-  3 px inset.
-- Choice boxes size to measured text, use `magc`, wrap inside the row, and
-  highlight the hovered row with a brighter border.
+- Dialogue text uses `magc`, right aligned, wrapped at `200` px max inside a
+  box sized to the wrapped lines with a 3 px inset. Long lines and choices
+  grow their boxes instead of truncating.
+- Choice boxes size to measured wrapped text, use `magc`, and highlight the
+  hovered row with a brighter border. Wrapped rows stack vertically with a
+  1 px gap; hover and click hit tests use the same measured rows.
 - Message box position `(y = 390, height = 22)` and its styling are
   approximations.
 - The cursor sprite (`tpage82.bin`, slot `0x52`) is not loaded or drawn.
@@ -496,9 +502,11 @@ Real-data test coverage in `tests/text_real_data.rs`:
   labels are not drawn. Only the baked `.b16` art, fills, documented labels,
   and message box render.
 - Exact message box and tooltip geometry is a placeholder above the HUD.
-- Dialogue dynamic box sizing for every widescreen/layout mode, `Hx` special
-  layout, portrait caching slots `0x6D..=0x6F`, and default no-portrait slot
-  behavior are not implemented.
+- Dynamic dialogue box sizing uses a fixed 200 px wrap width and measured
+  height for all shipped languages, but original screen-size/widescreen layout
+  modes and the Hx-specific draw path are still approximations. Portrait
+  caching slots `0x6D..=0x6F` and default no-portrait slot behavior are not
+  implemented.
 - Exact choice row rectangles, hover colors, and row hit testing need original
   frame captures. Current rows are placeholder geometry that fits 16 entries.
 - Portrait orientation, crop, and frame assumptions were checked only visually
