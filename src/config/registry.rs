@@ -205,6 +205,16 @@ const OPTIONS: &[OptionMeta] = &[
         default_value: "1",
     },
     OptionMeta {
+        key: "qol.invert_x",
+        section: "qol",
+        label: "Invert mouse X",
+        help: "Invert horizontal relative mouse motion.",
+        implementation_hook: "input layer pointer delta scaling",
+        parity_impact: ParityImpact::Low,
+        parity_affecting: true,
+        default_value: "false",
+    },
+    OptionMeta {
         key: "qol.invert_y",
         section: "qol",
         label: "Invert mouse Y",

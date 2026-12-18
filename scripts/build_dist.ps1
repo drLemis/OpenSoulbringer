@@ -247,6 +247,7 @@ current = "auto"               # auto | english | dutch | french | german | ital
 # parity-affecting set are rejected by --parity.
 key_rebinding = false
 mouse_sensitivity = 1.0        # 0.1..=10.0
+invert_x = false
 invert_y = false
 pointer_capture = false
 dialogue_log = false

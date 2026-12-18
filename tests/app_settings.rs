@@ -9,6 +9,7 @@ use opensoulbringer::app::common::{
     AppContext, AudioRuntime, configure_session_audio, cursor_to_canvas, frame_limit_interval,
     language_selector, present_options_from_display,
 };
+use opensoulbringer::app::input::MouseSettings;
 use opensoulbringer::app::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
     validate_window_placement, window_state_path,
@@ -326,6 +327,34 @@ fn cursor_mapping_tracks_present_letterbox_and_integer_scale() {
     let bottom_right = cursor_to_canvas((960.0, 600.0), (640, 480), (1280, 720), integer);
     assert!((bottom_right.0 - 640.0).abs() < 1e-3);
     assert!((bottom_right.1 - 480.0).abs() < 1e-3);
+}
+
+#[test]
+fn resolved_qol_mouse_options_map_to_inverted_rmb_camera_math() {
+    let fixture = fixture();
+    fixture.write_text(
+        "config_mouse.toml",
+        r#"schema_version = 1
+
+[qol]
+mouse_sensitivity = 2.5
+invert_x = true
+invert_y = false
+"#,
+    );
+    let ctx = resolve_ctx(&fixture, "config_mouse.toml");
+    let settings = MouseSettings::from_qol(&ctx.resolved.effective.qol);
+    assert_eq!(settings.sensitivity, 2.5);
+    assert!(settings.invert_x);
+    assert!(!settings.invert_y);
+    assert_eq!(settings.apply_delta((8.0, -4.0)), (-20.0, -10.0));
+
+    let both = MouseSettings {
+        invert_x: true,
+        invert_y: true,
+        ..MouseSettings::default()
+    };
+    assert_eq!(both.apply_delta((8.0, -4.0)), (-8.0, 4.0));
 }
 
 #[test]

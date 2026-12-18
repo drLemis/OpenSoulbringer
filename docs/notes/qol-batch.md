@@ -53,10 +53,11 @@ Detailed option -> behavior -> test tables live in
     names). Unknown actions/keys warn at startup. With the default `false`,
     defaults are always used. The typed config schema and launcher do not
     expose a binding editor yet.
-- **Mouse sensitivity, invert-Y, pointer capture:**
-  - `MouseSettings` maps `qol.mouse_sensitivity` (sanitized `0.1..=10.0`) and
-    `qol.invert_y`; relative mouse motion scales/flips in the windowed
-    right-drag camera pan path. Default `1.0` / `false` is identity.
+- **Mouse sensitivity, invert-X/Y, pointer capture:**
+  - `MouseSettings` maps `qol.mouse_sensitivity` (sanitized `0.1..=10.0`),
+    `qol.invert_x`, and `qol.invert_y`; relative mouse motion scales and flips
+    each axis independently in the windowed right-drag camera path. Default
+    `1.0` / `false` / `false` is identity.
   - `PointerCaptureState` activates capture only when
     `qol.pointer_capture` is on, the window is focused, the game is unpaused,
     and right-drag is active. The window then requests cursor confinement and
@@ -159,10 +160,9 @@ Detailed option -> behavior -> test tables live in
   resolution UI, mouse-button/wheel rebinding, reset-to-default button,
   gamepad support, hold/toggle behavior, or raw-input selection yet. Custom
   bindings currently live in the preserved `[qol.bindings]` extra table rather
-  than a typed registry/config field. Mouse sensitivity/invert-Y only affect
-  the windowed right-drag camera pan because the real orbit camera/camera
-  options are not implemented yet; smooth camera and camera distance/zoom are
-  later items. Pointer capture ignores platform grab errors.
+  than a typed registry/config field. Mouse sensitivity/invert-X/invert-Y only
+  affect the windowed right-drag camera rotation; smooth camera and camera
+  distance/zoom are later items. Pointer capture ignores platform grab errors.
 - **Saves QoL:** Quicksave has no in-game slot browser/preview/import/export
   UI, screenshot previews, or screenshot sidecar. Rotating autosaves, extended
   save slots, crash recovery of interrupted saves, and portable-save migration
