@@ -7,7 +7,8 @@ use super::error::DialogueError;
 use super::profile::{Profile, ProfileRegistry, validate_character_id};
 use super::text::{TextDictionary, validate_key};
 use super::voice::{
-    DEFAULT_VOICE_LANGUAGE, VoicePartMap, part_letter, voice_file_name, voice_file_path,
+    DEFAULT_VOICE_LANGUAGE, VoicePartMap, part_letter, split_subtitle_parts, voice_file_name,
+    voice_file_path,
 };
 
 /// Maximum number of choice rows (`0x0213f3f0[16]` in the original engine).
@@ -26,6 +27,8 @@ pub const PORTRAIT_CACHE_CAPACITY: usize = 3;
 pub const DEFAULT_CHOICE_PORTRAIT: &str = "tpage78.bin";
 /// Maximum number of recent dialogue lines kept in the QoL in-memory history.
 pub const DIALOGUE_HISTORY_CAPACITY: usize = 64;
+/// Deterministic session tick length in milliseconds.
+pub const DIALOGUE_TICK_MS: u64 = 100;
 
 /// Deterministic headless timing model for dialogue line parts.
 ///
@@ -153,6 +156,10 @@ pub struct LineView {
     pub part_count: usize,
     pub part_elapsed_ticks: u64,
     pub part_duration_ticks: u64,
+    /// Current subtitle chunk displayed and voiced for this part.
+    pub part_text: String,
+    /// Monotonic line-start sequence, incremented for each started line.
+    pub sequence: u64,
     pub hx_layout: bool,
     pub important: bool,
 }
@@ -235,6 +242,7 @@ struct CurrentLine {
     hx_layout: bool,
     important: bool,
     char_count: usize,
+    parts: Vec<String>,
     part_index: usize,
     part_count: usize,
     part_elapsed_ticks: u64,
@@ -242,6 +250,7 @@ struct CurrentLine {
     voice_part: char,
     voice_file: String,
     voice_path: PathBuf,
+    sequence: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +299,7 @@ pub struct Dialogue {
     choice_layout: ChoiceLayout,
     language: String,
     tick: u64,
+    line_sequence: u64,
     speaking: bool,
     current: Option<CurrentLine>,
     choice_result: i32,
@@ -337,6 +347,7 @@ impl Dialogue {
             choice_layout: ChoiceLayout::default(),
             language: DEFAULT_VOICE_LANGUAGE.to_owned(),
             tick: 0,
+            line_sequence: 0,
             speaking: false,
             current: None,
             choice_result: 0,
@@ -571,19 +582,42 @@ impl Dialogue {
         let portrait = portrait.filter(|file| !file.trim().is_empty());
         let portrait_slot = self.apply_portrait(portrait.clone());
 
-        let part_count = usize::from(self.voice_parts.get(line_id).max(1));
+        // An explicit VoicePartMap entry keeps the injectable even-split test
+        // behavior. Otherwise use the original 200-character subtitle chunker,
+        // so each displayed chunk corresponds to one voice file part.
+        let parts = match self.voice_parts.explicit(line_id) {
+            Some(count) => {
+                let count = usize::from(count.max(1));
+                let chars: Vec<char> = text.chars().collect();
+                let mut segments = Vec::with_capacity(count);
+                let mut offset = 0usize;
+                for index in 0..count {
+                    let length = chars_for_part(char_count, count, index);
+                    let end = offset.saturating_add(length).min(chars.len());
+                    segments.push(chars[offset..end].iter().collect());
+                    offset = end;
+                }
+                segments
+            }
+            None => split_subtitle_parts(&text),
+        };
+        let part_count = parts.len().max(1);
         let part_index = 0usize;
         let voice_part = part_letter(part_index).unwrap_or('a');
         let voice_file = voice_file_name(line_id, voice_part);
         let voice_path = voice_file_path(&self.language, line_id, voice_part);
-        let part_duration_ticks = self
-            .timing
-            .part_duration(chars_for_part(char_count, part_count, part_index));
+        let part_chars = parts
+            .first()
+            .map(|part| part.chars().count())
+            .unwrap_or(char_count);
+        let part_duration_ticks = self.timing.part_duration(part_chars);
         let hx_layout = line_id
             .as_bytes()
             .get(..2)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"hx"));
 
+        self.line_sequence = self.line_sequence.wrapping_add(1);
+        let sequence = self.line_sequence;
         self.record_history(line_id, speaker.as_deref(), &text);
         self.speaking = true;
         self.current = Some(CurrentLine {
@@ -596,6 +630,7 @@ impl Dialogue {
             hx_layout,
             important,
             char_count,
+            parts,
             part_index,
             part_count,
             part_elapsed_ticks: 0,
@@ -603,6 +638,7 @@ impl Dialogue {
             voice_part,
             voice_file,
             voice_path,
+            sequence,
         });
         Ok(LineStart::Started)
     }
@@ -769,6 +805,20 @@ impl Dialogue {
         Ok(())
     }
 
+    /// Override the active part's duration from probed voice audio length.
+    ///
+    /// Windowed play uses the resolved WAV duration (the original engine arms
+    /// its part timer from the voice file in `0x4513c4`). Headless dialogue
+    /// keeps the deterministic [`TimingModel`] tick duration. Returns `true`
+    /// when a line is active.
+    pub fn set_active_part_duration_ms(&mut self, duration_ms: u64) -> bool {
+        let Some(line) = self.current.as_mut() else {
+            return false;
+        };
+        line.part_duration_ticks = duration_ms.div_ceil(DIALOGUE_TICK_MS).max(1);
+        true
+    }
+
     /// Advance the deterministic simulation by one tick.
     pub fn tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
@@ -807,7 +857,13 @@ impl Dialogue {
                         line.voice_file = voice_file_name(&line.id, letter);
                         line.voice_path = voice_file_path(&language, &line.id, letter);
                     }
-                    let chars = chars_for_part(line.char_count, line.part_count, line.part_index);
+                    let chars = line
+                        .parts
+                        .get(line.part_index)
+                        .map(|part| part.chars().count())
+                        .unwrap_or_else(|| {
+                            chars_for_part(line.char_count, line.part_count, line.part_index)
+                        });
                     line.part_duration_ticks = timing.part_duration(chars);
                 } else {
                     finished_line = true;
@@ -1332,22 +1388,31 @@ impl Dialogue {
 
     /// Produce a read-only snapshot for tests and rendering.
     pub fn view(&self) -> DialogueView {
-        let current_line = self.current.as_ref().map(|line| LineView {
-            id: line.id.clone(),
-            text_key: line.text_key.clone(),
-            text: line.text.clone(),
-            speaker: line.speaker.clone(),
-            portrait: line.portrait.clone(),
-            portrait_slot: line.portrait_slot,
-            voice_part: line.voice_part,
-            voice_file: line.voice_file.clone(),
-            voice_path: line.voice_path.clone(),
-            part_index: line.part_index,
-            part_count: line.part_count,
-            part_elapsed_ticks: line.part_elapsed_ticks,
-            part_duration_ticks: line.part_duration_ticks,
-            hx_layout: line.hx_layout,
-            important: line.important,
+        let current_line = self.current.as_ref().map(|line| {
+            let part_text = line
+                .parts
+                .get(line.part_index)
+                .cloned()
+                .unwrap_or_else(|| line.text.clone());
+            LineView {
+                id: line.id.clone(),
+                text_key: line.text_key.clone(),
+                text: line.text.clone(),
+                speaker: line.speaker.clone(),
+                portrait: line.portrait.clone(),
+                portrait_slot: line.portrait_slot,
+                voice_part: line.voice_part,
+                voice_file: line.voice_file.clone(),
+                voice_path: line.voice_path.clone(),
+                part_index: line.part_index,
+                part_count: line.part_count,
+                part_elapsed_ticks: line.part_elapsed_ticks,
+                part_duration_ticks: line.part_duration_ticks,
+                part_text,
+                sequence: line.sequence,
+                hx_layout: line.hx_layout,
+                important: line.important,
+            }
         });
         let choices = self
             .choices
@@ -1379,7 +1444,7 @@ impl Dialogue {
 
         DialogueView {
             speaking: self.speaking,
-            current_text: current_line.as_ref().map(|line| line.text.clone()),
+            current_text: current_line.as_ref().map(|line| line.part_text.clone()),
             speaker: current_line.as_ref().and_then(|line| line.speaker.clone()),
             hx_layout: current_line.as_ref().is_some_and(|line| line.hx_layout),
             current_line,

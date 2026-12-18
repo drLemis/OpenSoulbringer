@@ -1,9 +1,11 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use opensoulbringer::app::common::draw_session_dialogue_overlay_with_options;
 use opensoulbringer::dialogue::{
-    ProfileRegistry, TextDictionary, VoicePartMap, load_stage1_dictionary, voice_file_name,
-    voice_file_path,
+    ProfileRegistry, TextDictionary, VoicePartMap, load_stage1_dictionary, split_subtitle_parts,
+    voice_file_name, voice_file_path,
 };
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer};
 use opensoulbringer::session::{GameSession, SessionConfig};
@@ -74,6 +76,162 @@ fn dialogue_real_english_dictionary_and_profiles_resolve_eriv_and_ash_lines() {
     assert!(empty.is_empty());
 }
 
+fn voice_groups(voice_dir: &Path) -> BTreeMap<String, Vec<char>> {
+    let mut groups: BTreeMap<String, Vec<char>> = BTreeMap::new();
+    for entry in fs::read_dir(voice_dir).expect("read voice dir") {
+        let entry = entry.expect("voice entry");
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let Some(stem) = lower.strip_suffix(".wav") else {
+            continue;
+        };
+        let bytes = stem.as_bytes();
+        if bytes.len() != 7 {
+            continue;
+        }
+        let Ok(line_id) = std::str::from_utf8(&bytes[..6]) else {
+            continue;
+        };
+        if !line_id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let letter = bytes[6] as char;
+        if !letter.is_ascii_lowercase() {
+            continue;
+        }
+        groups.entry(line_id.to_owned()).or_default().push(letter);
+    }
+    for letters in groups.values_mut() {
+        letters.sort_unstable();
+        letters.dedup();
+    }
+    groups
+}
+
+#[test]
+#[ignore = "requires original game data; set SOULBRINGER_GAME_DIR to run"]
+fn dialogue_real_split_subtitle_chunks_match_shipped_voice_parts() {
+    let Ok(root) = std::env::var("SOULBRINGER_GAME_DIR") else {
+        eprintln!("skipped: SOULBRINGER_GAME_DIR is not set");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let dictionary = load_stage1_dictionary(&root).expect("load selected Stage1 dictionary");
+    let voice_dir = root.join("data").join("wavs").join("vo").join("english");
+    let groups = voice_groups(&voice_dir);
+    assert_eq!(groups.len(), 1055, "distinct voiced line ids");
+    let multi = groups.values().filter(|letters| letters.len() > 1).count();
+    assert_eq!(multi, 180, "multi-part voiced lines");
+    let three = groups.values().filter(|letters| letters.len() == 3).count();
+    assert_eq!(three, 27, "three-part voiced lines");
+    let four = groups.values().filter(|letters| letters.len() == 4).count();
+    assert_eq!(four, 1, "four-part voiced lines");
+
+    for (line_id, letters) in &groups {
+        let expected: Vec<char> = (0..letters.len())
+            .map(|index| char::from(b'a' + index as u8))
+            .collect();
+        assert_eq!(letters, &expected, "{line_id} part letters contiguous");
+        let text = dictionary.lookup(line_id).unwrap_or_else(|| {
+            panic!("{line_id} should resolve in the Stage1 dictionary");
+        });
+        let chunks = split_subtitle_parts(text);
+        assert_eq!(
+            chunks.len(),
+            letters.len(),
+            "{line_id} chunks {} vs voice files {}: {chunks:?}",
+            chunks.len(),
+            letters.len()
+        );
+        assert_eq!(chunks.concat(), text, "{line_id} chunks preserve full text");
+    }
+
+    // Affected Eriv lines: long multi-part Hx/ah style lines split on the same
+    // sentence boundaries as the shipped voice files.
+    let ah004b = dictionary.lookup("ah004b").expect("ah004b");
+    let chunks = split_subtitle_parts(ah004b);
+    assert_eq!(chunks.len(), 3);
+    assert!(chunks[0].ends_with("uncle's cabin."), "{:?}", chunks[0]);
+    assert!(chunks[1].ends_with("road north."), "{:?}", chunks[1]);
+    assert!(chunks[2].ends_with("can't miss it."), "{:?}", chunks[2]);
+    let ah004d = dictionary.lookup("ah004d").expect("ah004d");
+    let chunks = split_subtitle_parts(ah004d);
+    assert_eq!(chunks.len(), 2);
+    assert!(chunks[0].ends_with("trinket I found."));
+    assert!(chunks[1].ends_with("comes back!"));
+    let hx0001 = dictionary.lookup("Hx0001").expect("Hx0001");
+    assert_eq!(split_subtitle_parts(hx0001).len(), 1);
+}
+
+#[test]
+#[ignore = "requires original game data; set SOULBRINGER_GAME_DIR to run"]
+fn dialogue_real_session_long_line_splits_and_advances_parts_headless() {
+    let Ok(root) = std::env::var("SOULBRINGER_GAME_DIR") else {
+        eprintln!("skipped: SOULBRINGER_GAME_DIR is not set");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mut session = GameSession::new(SessionConfig::new(&root).with_seed(0)).expect("session");
+    session
+        .dialogue_mut()
+        .say("ah004b", None)
+        .expect("start ah004b");
+    let view = session.dialogue_view();
+    let line = view.current_line.expect("active line");
+    assert_eq!(line.part_count, 3);
+    assert_eq!(line.part_index, 0);
+    assert_eq!(line.voice_part, 'a');
+    assert_eq!(line.voice_file, "ah004ba.wav");
+    assert_eq!(line.part_text.chars().count(), 83);
+    assert!(line.part_text.ends_with("uncle's cabin."));
+    assert_eq!(view.current_text.as_deref(), Some(line.part_text.as_str()));
+    assert_eq!(line.part_duration_ticks, 83);
+    assert_eq!(line.text.chars().count(), 344);
+
+    session.advance_ticks(82);
+    assert_eq!(
+        session
+            .dialogue_view()
+            .current_line
+            .expect("part a")
+            .part_index,
+        0
+    );
+    session.advance_ticks(1);
+    let line = session.dialogue_view().current_line.expect("part b");
+    assert_eq!(line.part_index, 1);
+    assert_eq!(line.voice_part, 'b');
+    assert_eq!(line.voice_file, "ah004bb.wav");
+    assert_eq!(line.part_text.chars().count(), 191);
+    assert!(line.part_text.ends_with("road north."));
+    assert_eq!(line.part_duration_ticks, 191);
+
+    session.advance_ticks(190);
+    assert_eq!(
+        session
+            .dialogue_view()
+            .current_line
+            .expect("part b")
+            .part_index,
+        1
+    );
+    session.advance_ticks(1);
+    let line = session.dialogue_view().current_line.expect("part c");
+    assert_eq!(line.part_index, 2);
+    assert_eq!(line.voice_part, 'c');
+    assert_eq!(line.voice_file, "ah004bc.wav");
+    assert_eq!(line.part_text.chars().count(), 70);
+    assert!(line.part_text.ends_with("can't miss it."));
+    assert_eq!(line.part_duration_ticks, 70);
+
+    session.advance_ticks(70);
+    assert!(!session.dialogue().is_speaking());
+    assert!(session.dialogue_view().current_text.is_none());
+}
+
 #[test]
 #[ignore = "requires original game data; set SOULBRINGER_GAME_DIR to run"]
 fn dialogue_real_portrait_loads_caches_and_draws_without_placeholder() {
@@ -82,8 +240,7 @@ fn dialogue_real_portrait_loads_caches_and_draws_without_placeholder() {
         return;
     };
     let root = PathBuf::from(root);
-    let mut session =
-        GameSession::new(SessionConfig::new(&root).with_seed(0)).expect("session");
+    let mut session = GameSession::new(SessionConfig::new(&root).with_seed(0)).expect("session");
     session
         .dialogue_mut()
         .say("ah2003", None)
@@ -95,10 +252,8 @@ fn dialogue_real_portrait_loads_caches_and_draws_without_placeholder() {
         Some("allis.bin".to_owned())
     );
 
-    let mut renderer =
-        Renderer::new(&RenderConfig::headless(640, 480)).expect("headless renderer");
-    let assets =
-        TextUiAssets::load(&mut renderer, &root.join("data")).expect("load UI assets");
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("headless renderer");
+    let assets = TextUiAssets::load(&mut renderer, &root.join("data")).expect("load UI assets");
     let texture = assets
         .portrait_texture(&mut renderer, portrait.as_deref())
         .expect("upload allis.bin portrait");

@@ -521,6 +521,36 @@ Result: all test targets passed with 0 failures. Lib unit tests: 174 passed, 2 i
 5. Add 3D pan/attenuation and EAX reverb if parity requires them.
 6. Run an app-level focus-loss mute smoke check with the real backend.
 
+## P8.8.3 Update — Multi-Part Dialogue Voice Audio (#113)
+
+Status: implemented. Long dialogue lines now split into the original
+200-character subtitle chunks and play every `<lineid><letter>.wav` voice part
+in order.
+
+- `src/dialogue/voice.rs` adds `VOICE_SUBTITLE_CHUNK_CHARS = 200` and
+  `split_subtitle_parts` (period, then `,?!`, then space, with near-end
+  snapping, matching original `0x621af4`).
+- `src/dialogue/dialogue.rs` stores part chunks per active line, advances
+  `voice_part`/`voice_file`/`part_text` together, exposes `LineView.part_text`
+  and `sequence`, and returns the current chunk in `DialogueView.current_text`.
+  Explicit `VoicePartMap` entries keep the injectable even-split path.
+  `set_active_part_duration_ms` overrides the active part duration for
+  windowed play.
+- `src/audio/engine.rs` adds `voice_part_duration_ms` (WAV probe/cache) and
+  forwards explicit `config.voice_language` to the backend at construction.
+- `src/app/common.rs` routes each dialogue part with its probed WAV duration,
+  arms the dialogue part timer from the same duration, and includes the line
+  sequence in the route key so repeated lines restart audio.
+- `src/session/mod.rs` stops the active voice on `skip_cutscene`.
+- Tests: `tests/cases/core_data/dialogue.rs` splitter/chunk tests;
+  `tests/cases/media_runtime/app_audio_cutscene.rs` three-part playback, skip,
+  and missing-middle-part playback; ignored real-data tests in
+  `tests/cases/real_data/dialogue_real_data.rs` and
+  `tests/cases/real_data/app_audio_cutscene_real_data.rs` validating all 1,055
+  shipped voice groups, `ah004b`/`ah004d`/`Hx0001`, real WAV durations, and
+  skip cleanup. See `docs/notes/audio-backend.md` section 8 and
+  `docs/notes/dialogue-implementation.md` for details.
+
 ### P6.5 verification summary
 
 - Default headless behavior stays on `NullSoundBackend`. No default test opens a `waveOut` device.

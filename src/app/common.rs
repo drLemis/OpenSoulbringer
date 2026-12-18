@@ -17,7 +17,7 @@ use crate::config::{
     CliOverrides, Config, ConfigEnv, DisplaySection, LanguageSetting, QolSection, ResolveRequest,
     ResolvedConfig, SaveSection, normalize_root,
 };
-use crate::dialogue::load_uni_dictionary;
+use crate::dialogue::{DIALOGUE_TICK_MS, load_uni_dictionary};
 use crate::entity::CharacterId;
 use crate::inventory::{ItemClass, ItemDef};
 use crate::render3d::{
@@ -1455,7 +1455,7 @@ pub struct AudioRuntime {
     /// Device error or Null-selection reason, for diagnostics/status.
     backend_diagnostic: Option<String>,
     /// Last voice line/part started through the dialogue route.
-    last_voice: Option<(String, usize)>,
+    last_voice: Option<(String, usize, u64)>,
     /// Configured gains from `[audio]` (before focus-loss mute).
     base_volumes: AudioVolumes,
     /// Whether focus-loss mute is enabled by `[audio] mute_on_focus_loss`.
@@ -1859,16 +1859,32 @@ impl AudioRuntime {
         let Some(line) = view.current_line else {
             return;
         };
-        let key = (line.id.clone(), line.part_index);
+        let key = (line.id.clone(), line.part_index, line.sequence);
         if self.last_voice.as_ref() == Some(&key) {
             return;
         }
-        let duration_ms = line.part_duration_ticks.saturating_mul(100);
+        let fallback_ms = line
+            .part_duration_ticks
+            .saturating_mul(DIALOGUE_TICK_MS)
+            .max(1);
+        let audio_ms = {
+            let engine = session.audio_mut();
+            engine.voice_part_duration_ms(&line.id, line.voice_part)
+        };
+        let duration_ms = match audio_ms {
+            Some(ms) if ms > 0 => {
+                // Original `0x4513c4` arms part timing from the resolved voice
+                // WAV length; mirror that in the session dialogue timer.
+                session.dialogue_mut().set_active_part_duration_ms(ms);
+                ms
+            }
+            _ => fallback_ms,
+        };
         let engine = session.audio_mut();
         if line.part_index == 0 {
-            let _ = engine.say(&line.id, Some(duration_ms.max(1)));
+            let _ = engine.say(&line.id, Some(duration_ms));
         } else {
-            let _ = engine.start_voice_part(&line.id, line.voice_part, Some(duration_ms.max(1)));
+            let _ = engine.start_voice_part(&line.id, line.voice_part, Some(duration_ms));
         }
         self.last_voice = Some(key);
     }
