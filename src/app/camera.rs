@@ -41,6 +41,62 @@ pub const GAMMA_MIN: f32 = 0.6;
 pub const GAMMA_MAX: f32 = 1.8;
 /// Gamma step per F2/F3 press.
 pub const GAMMA_STEP: f32 = 0.1;
+/// Neutral movement basis that matches the fixed world axes: `W`/`Up` moves
+/// toward `-Y`, and `D`/`Right` moves toward `+X`.
+pub const WORLD_MOVEMENT_BASIS: ([f32; 2], [f32; 2]) = ([0.0, -1.0], [1.0, 0.0]);
+
+/// Horizontal movement basis for `camera`: `(forward, right)` unit vectors in
+/// world `(X, Y)` coordinates.
+///
+/// `forward` points from the camera eye toward the target on the ground plane
+/// (`W`/`Up`, away from the camera). `right` points to screen right (`D`).
+/// The camera `yaw` and `pitch` rotation are applied before projection.
+/// Degenerate or non-finite cameras fall back to [`WORLD_MOVEMENT_BASIS`].
+pub fn camera_movement_basis(camera: Camera) -> ([f32; 2], [f32; 2]) {
+    let rotated = camera.rotated();
+    let dx = rotated.target[0] - rotated.eye[0];
+    let dy = rotated.target[1] - rotated.eye[1];
+    let length = dx.hypot(dy);
+    if !length.is_finite() || length < 1e-6 {
+        return WORLD_MOVEMENT_BASIS;
+    }
+    let forward = [dx / length, dy / length];
+    let right = [-forward[1], forward[0]];
+    (forward, right)
+}
+
+/// Transform raw held movement input into a normalized world `(X, Y)`
+/// direction for `basis`.
+///
+/// Input uses the window key convention: `+x` is `MoveRight`, `+y` is
+/// `MoveDown`, so `W`/`Up` is `(0, -1)` and `D`/`Right` is `(1, 0)`.
+/// Diagonal input is scaled by `1/sqrt(2)` before rotation so the fixed step
+/// stays at the same speed. Zero or non-finite input returns `(0, 0)`.
+pub fn movement_in_basis(input: (f32, f32), basis: ([f32; 2], [f32; 2])) -> (f32, f32) {
+    let (dx, dy) = input;
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return (0.0, 0.0);
+    }
+    let right_amount = dx;
+    let forward_amount = -dy;
+    let (right_amount, forward_amount) = if right_amount != 0.0 && forward_amount != 0.0 {
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        (right_amount * diagonal, forward_amount * diagonal)
+    } else {
+        (right_amount, forward_amount)
+    };
+    let (forward, right) = basis;
+    (
+        right_amount * right[0] + forward_amount * forward[0],
+        right_amount * right[1] + forward_amount * forward[1],
+    )
+}
+
+/// Transform raw held movement input into a normalized world `(X, Y)`
+/// direction relative to `camera`.
+pub fn camera_relative_movement(input: (f32, f32), camera: Camera) -> (f32, f32) {
+    movement_in_basis(input, camera_movement_basis(camera))
+}
 
 /// Build `cam.dat` camera presets from the loaded level text data.
 pub fn cam_presets_from_world(world: &WorldMap) -> Vec<(String, Camera)> {
@@ -506,5 +562,70 @@ mod tests {
         assert_eq!(mid.eye, [5.0, 10.0, 15.0]);
         assert_eq!(mid.target, [20.5, 25.5, 30.5]);
         assert_eq!(mid.zoom, 960.0);
+    }
+
+    fn default_follow_camera() -> Camera {
+        Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0])
+    }
+
+    fn assert_direction(actual: (f32, f32), expected: (f32, f32)) {
+        assert!(
+            (actual.0 - expected.0).abs() < 1e-4 && (actual.1 - expected.1).abs() < 1e-4,
+            "direction {actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn camera_relative_movement_follows_camera_yaw() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let base = default_follow_camera();
+        // Yaw 0: W/Up moves -Y away from the camera; D moves +X to screen right.
+        assert_direction(camera_relative_movement((0.0, -1.0), base), (0.0, -1.0));
+        assert_direction(camera_relative_movement((0.0, 1.0), base), (0.0, 1.0));
+        assert_direction(camera_relative_movement((1.0, 0.0), base), (1.0, 0.0));
+        assert_direction(camera_relative_movement((-1.0, 0.0), base), (-1.0, 0.0));
+
+        // Yaw 90 degrees: the camera moves to -X. W moves +X and D moves +Y.
+        let yaw_90 = base.with_yaw(FRAC_PI_2);
+        assert_direction(camera_relative_movement((0.0, -1.0), yaw_90), (1.0, 0.0));
+        assert_direction(camera_relative_movement((0.0, 1.0), yaw_90), (-1.0, 0.0));
+        assert_direction(camera_relative_movement((1.0, 0.0), yaw_90), (0.0, 1.0));
+        assert_direction(camera_relative_movement((-1.0, 0.0), yaw_90), (0.0, -1.0));
+
+        // Yaw 180 degrees: the camera moves to +Y. W moves +Y and D moves -X.
+        let yaw_180 = base.with_yaw(PI);
+        assert_direction(camera_relative_movement((0.0, -1.0), yaw_180), (0.0, 1.0));
+        assert_direction(camera_relative_movement((0.0, 1.0), yaw_180), (0.0, -1.0));
+        assert_direction(camera_relative_movement((1.0, 0.0), yaw_180), (-1.0, 0.0));
+        assert_direction(camera_relative_movement((-1.0, 0.0), yaw_180), (1.0, 0.0));
+
+        // Pitch keeps the horizontal forward axis unchanged.
+        let pitched = yaw_90.with_pitch(0.4);
+        assert_direction(camera_relative_movement((0.0, -1.0), pitched), (1.0, 0.0));
+    }
+
+    #[test]
+    fn camera_relative_movement_normalizes_diagonals() {
+        use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+
+        let base = default_follow_camera();
+        for yaw in [0.0, FRAC_PI_2, PI] {
+            let camera = base.with_yaw(yaw);
+            for input in [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let direction = camera_relative_movement(input, camera);
+                assert!(
+                    (direction.0.hypot(direction.1) - 1.0).abs() < 1e-4,
+                    "diagonal input {input:?} at yaw {yaw} has length {}",
+                    direction.0.hypot(direction.1)
+                );
+            }
+            let diagonal = camera_relative_movement((1.0, -1.0), camera);
+            assert!((diagonal.0.abs() - FRAC_1_SQRT_2).abs() < 1e-4);
+            assert!((diagonal.1.abs() - FRAC_1_SQRT_2).abs() < 1e-4);
+            let axis = camera_relative_movement((0.0, -1.0), camera);
+            assert!((axis.0.hypot(axis.1) - 1.0).abs() < 1e-4);
+        }
+        assert_eq!(camera_relative_movement((0.0, 0.0), base), (0.0, 0.0));
     }
 }

@@ -5,7 +5,8 @@ use std::path::Path;
 
 use common::Fixture;
 use opensoulbringer::app::camera::{
-    CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, script_camera_active,
+    CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, camera_movement_basis,
+    camera_relative_movement, movement_in_basis, script_camera_active,
 };
 use opensoulbringer::app::terrain::{
     CameraDecision, CameraPreference, CameraSource, TerrainView, select_camera,
@@ -367,6 +368,46 @@ fn player_camera_controls_change_dynamic_view_only() {
     capture.set_camera_behind(0.0);
     capture.set_zoom_held(true);
     assert_eq!(resolve(&session, &mut capture), capture_before);
+}
+
+#[test]
+fn movement_uses_follow_and_script_camera_orientation() {
+    let fixture = camera_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    let mut arbiter = arbiter_for(&session, CameraPreference::Follow);
+    let forward_input = (0.0, -1.0);
+    let assert_direction = |actual: (f32, f32), expected: (f32, f32)| {
+        assert!(
+            (actual.0 - expected.0).abs() < 1e-4 && (actual.1 - expected.1).abs() < 1e-4,
+            "direction {actual:?} != {expected:?}"
+        );
+    };
+
+    let base = resolve(&session, &mut arbiter).camera;
+    assert_direction(camera_relative_movement(forward_input, base), (0.0, -1.0));
+
+    arbiter.add_yaw(std::f32::consts::FRAC_PI_2);
+    let turned = resolve(&session, &mut arbiter).camera;
+    assert_direction(camera_relative_movement(forward_input, turned), (1.0, 0.0));
+    // The same basis helper handles raw held input before fixed-step rounding.
+    let (world_x, world_y) = movement_in_basis(forward_input, camera_movement_basis(turned));
+    assert_direction((world_x, world_y), (1.0, 0.0));
+
+    // A script camera cut keeps player yaw controls and uses the resulting pose.
+    arbiter.reset_controls();
+    session
+        .execute_action("CamCut", &["p", "180"])
+        .expect("CamCut p 180");
+    let cut = resolve(&session, &mut arbiter);
+    assert_eq!(cut.source, CameraSource::Script);
+    assert_direction(
+        camera_relative_movement(forward_input, cut.camera),
+        (0.0, 1.0),
+    );
+
+    // Static camera preferences stay on the fixed world-axis movement fallback.
+    let capture = arbiter_for(&session, CameraPreference::Capture);
+    assert!(!capture.is_dynamic());
 }
 
 fn render_scene(renderer: &mut Renderer, view: &mut TerrainView, session: &GameSession) -> Vec<u8> {
