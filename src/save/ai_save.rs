@@ -3,6 +3,11 @@
 //! The AI subsystem body is polymorphic and not decoded. This module keeps the
 //! complete file image and validates the fixed format marker, grid dimensions,
 //! header end-offset word, and two-word footer.
+//!
+//! Generated session saves write [`AiSave::minimal`] for `s_ai.sav` and store
+//! live AI actors, controller stacks, combat slots, and related session state
+//! in the `s_live.json` sidecar (schema 2, see `live_state.rs`). Loaded
+//! original saves keep their opaque `s_ai.sav` bytes unchanged.
 
 use std::path::Path;
 

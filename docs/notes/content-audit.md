@@ -150,6 +150,13 @@ These findings come from the generated-save reload diagnostic test and the persi
 
 Test: `original_generated_save_reload_gap_diagnostic`.
 
+Update 2026-12-18 (P8.6.2): these generated-save reload gaps are fixed. The
+`s_live.json` schema 2 sidecar restores character positions/facing/profiles,
+door keys, AI actors/controllers, combat state, character IDs, `current_script`,
+`player_model`, pending script waits, and presentation/camera state. The
+diagnostic now reports `KNOWN GENERATED-SAVE RELOAD GAPS: []`. The table below
+is the original audit record.
+
 After the eriv talk gift flow and save/reload cycle, these differences remain:
 
 | Field | Before save | After reload |
