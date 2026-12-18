@@ -87,9 +87,17 @@ pub struct AiConfig {
     pub max_outer_substeps: u32,
     /// Safety cap for inner substeps per outer substep.
     pub max_inner_substeps: u32,
-    /// Base walk speed (`0x1007d974` = `2000.0f`).
+    /// Walk speed in world units per second at the 100 ms session tick.
+    ///
+    /// The original controller factor is `2000.0f` (`0x1007d974`); calibrated
+    /// by `0.24` to `480.0` units/s (`48` units/tick) for issue #112 so normal
+    /// NPC walking matches the calibrated player walk speed and does not sprint.
     pub walk_speed: f32,
-    /// Base run speed (`0x1007d978` = `2500.0f`).
+    /// Run speed in world units per second at the 100 ms session tick.
+    ///
+    /// The original controller factor is `2500.0f` (`0x1007d978`); calibrated
+    /// by `0.24` to `600.0` units/s (`60` units/tick), preserving the source
+    /// 1.25 walk:run ratio.
     pub run_speed: f32,
     /// Global speed scale (`[DAT_100a5c00+0x1c]` in the original speed
     /// formulas; default `1.0`).
@@ -138,8 +146,8 @@ impl Default for AiConfig {
             context_0x24: DEFAULT_CONTEXT_0X24,
             max_outer_substeps: DEFAULT_MAX_OUTER_SUBSTEPS,
             max_inner_substeps: DEFAULT_MAX_INNER_SUBSTEPS,
-            walk_speed: 2000.0,
-            run_speed: 2500.0,
+            walk_speed: 480.0,
+            run_speed: 600.0,
             speed_scale: 1.0,
             arrival_radius: 70.0,
             default_engage_radius: 500.0,

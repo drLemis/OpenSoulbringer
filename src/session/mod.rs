@@ -2026,6 +2026,34 @@ impl GameSession {
         }
     }
 
+    /// True while a scripted cutscene, dialogue, or `PlayerControl off` state
+    /// owns the player. The window suppresses player keyboard movement, click
+    /// and hold movement, and world context clicks while this is true.
+    pub fn player_input_locked(&self) -> bool {
+        self.cutscene_active()
+            || !self.dialogue.player_control()
+            || self.dialogue.menu_active()
+            || self.dialogue.is_speaking()
+            || self.player_script_controlled()
+    }
+
+    /// True while the player character `P` has an active scripted AI controller
+    /// or is in scripted behavior mode. Scripted `MoveC` and other AI controllers
+    /// still move actors while player input is locked.
+    pub fn player_script_controlled(&self) -> bool {
+        let Ok(player) = self.entities.character_by_name("P") else {
+            return false;
+        };
+        if player.ai.behavior == crate::entity::AiBehaviorMode::Scripted {
+            return true;
+        }
+        self.ai_actor_for_character
+            .get(&player.id)
+            .copied()
+            .and_then(|actor_id| self.ai.actor(actor_id))
+            .is_some_and(|actor| !actor.is_idle())
+    }
+
     /// True while a scripted cutscene/sequence owns presentation state or a
     /// blocking cutscene-style wait. Used to suppress world clicks and resolve
     /// the `.` skip shortcut contextually.
@@ -2068,6 +2096,7 @@ impl GameSession {
         self.dialogue.clear_pending_controls();
         self.dialogue.skip();
         self.dialogue.set_widescreen(false);
+        self.dialogue.set_player_control(true);
         self.presentation.ui_toggles.photo_mode = false;
         self.presentation.ui_toggles.mouse_visible = true;
         self.presentation.camera.normal_cam();

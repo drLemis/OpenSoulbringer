@@ -43,9 +43,11 @@ References:
   - `context_0x24: f32` (default `24.0`; approximation of the open
     `context+0x24` field), `max_outer_substeps: u32` (`16`),
     `max_inner_substeps: u32` (`64`).
-  - `walk_speed: f32 = 2000.0`, `run_speed: f32 = 2500.0`,
-    `speed_scale: f32 = 1.0` (matches `0x1007d974`/`0x1007d978` speed
-    factors with `[DAT_100a5c00+0x1c]` modeled as `speed_scale`).
+  - `walk_speed: f32 = 480.0`, `run_speed: f32 = 600.0`,
+    `speed_scale: f32 = 1.0` (source speed factors
+    `0x1007d974`/`0x1007d978` are `2000`/`2500`, calibrated by `0.24` to
+    `480`/`600` units/s = `48`/`60` units per 100 ms tick for issue #112;
+    `[DAT_100a5c00+0x1c]` remains modeled as `speed_scale`).
   - `arrival_radius: f32 = 70.0` (`0x42700000` observed in controller
     update), `default_engage_radius: f32 = 500.0`,
     `default_follow_distance: f32 = 500.0` (`AI+0x144` passes `500.0f`),

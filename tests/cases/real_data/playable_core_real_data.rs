@@ -89,10 +89,10 @@ fn camera_relative_movement_uses_rotated_yaw_on_real_eriv_pier() {
     let (world_x, world_y) = camera_relative_movement((0.0, 1.0), camera);
     assert!((world_x + 1.0).abs() < 1e-4 && world_y.abs() < 1e-4);
     let step = (
-        (world_x * 96.0).round() as i32,
-        (world_y * 96.0).round() as i32,
+        (world_x * 48.0).round() as i32,
+        (world_y * 48.0).round() as i32,
     );
-    assert_eq!(step, (-96, 0));
+    assert_eq!(step, (-48, 0));
 
     assert!(
         session.move_player(step.0, step.1),
@@ -100,6 +100,6 @@ fn camera_relative_movement_uses_rotated_yaw_on_real_eriv_pier() {
         start
     );
     let moved = player_position(&session);
-    assert_eq!(i32::from(moved.0), i32::from(start.0) - 96);
+    assert_eq!(i32::from(moved.0), i32::from(start.0) - 48);
     assert_eq!(moved.1, start.1);
 }

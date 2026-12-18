@@ -4,7 +4,8 @@ use crate::common::Fixture;
 use opensoulbringer::app::terrain::project_world_position;
 use opensoulbringer::app::window::{
     LmbWorldHover, canvas_to_output_point, click_move_step, execute_world_context_click,
-    is_double_click, screen_to_ground_point, world_hover_at_cursor,
+    is_double_click, player_click_step, player_keyboard_step, screen_to_ground_point,
+    world_hover_at_cursor,
 };
 use opensoulbringer::entity::{Alignment, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::default_camera;
@@ -66,9 +67,9 @@ fn click_destination_run_steps_and_blocked_paths_are_deterministic() {
 
     // A ground click destination is reached by fixed normal steps.
     let normal_first = click_move_step([100.0, 100.0], [260.0, 100.0], false);
-    assert_eq!(normal_first, (96, 0));
+    assert_eq!(normal_first, (48, 0));
     let run_first = click_move_step([100.0, 100.0], [260.0, 100.0], true);
-    assert_eq!(run_first, (144, 0));
+    assert_eq!(run_first, (72, 0));
     assert!(run_first.0 > normal_first.0);
 
     for _ in 0..8 {
@@ -99,7 +100,7 @@ fn click_destination_run_steps_and_blocked_paths_are_deterministic() {
     assert!(session.map().unwrap().walkable_for_actor_at(240, 300));
     assert!(!session.map().unwrap().walkable_for_actor_at(300, 300));
     let blocked_step = click_move_step([240.0, 300.0], [300.0, 300.0], false);
-    assert_eq!(blocked_step, (60, 0));
+    assert_eq!(blocked_step, (48, 0));
     assert!(!session.move_player(blocked_step.0, blocked_step.1));
     assert_eq!(player_position(&session), (240, 300));
 }
@@ -292,5 +293,228 @@ fn pointer_hover_and_context_hit_testing_scales_with_render_size() {
     assert_eq!(
         outcome,
         opensoulbringer::app::window::WorldClickOutcome::Disabled
+    );
+}
+
+#[test]
+fn player_and_npc_walk_run_speeds_are_calibrated_for_100ms_tick() {
+    let config = opensoulbringer::ai::AiConfig::default();
+    assert_eq!(config.walk_speed, 480.0);
+    assert_eq!(config.run_speed, 600.0);
+    assert_eq!(config.speed_scale, 1.0);
+    assert!((config.run_speed / config.walk_speed - 1.25).abs() < 1e-6);
+    assert!((config.walk_speed * 0.1 - 48.0).abs() < 1e-4);
+    assert!((config.run_speed * 0.1 - 60.0).abs() < 1e-4);
+
+    // Player walk/run step per 100 ms tick: 48 / 72 units (1.5x run).
+    let walk = click_move_step([0.0, 0.0], [1000.0, 0.0], false);
+    let run = click_move_step([0.0, 0.0], [1000.0, 0.0], true);
+    assert_eq!(walk, (48, 0));
+    assert_eq!(run, (72, 0));
+    assert!(run.0 > walk.0, "run must be clearly faster than walk");
+    assert_eq!(
+        player_keyboard_step((1.0, 0.0), None, false, false, false),
+        walk
+    );
+    assert_eq!(
+        player_keyboard_step((1.0, 0.0), None, true, false, false),
+        run
+    );
+
+    // NPC walking moves 48 units per tick and running 60 units per tick.
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "618,68,0.0,64,64\r\npFAR\r\nNULL\r\n",
+            "618,168,0.0,64,64\r\npFAR_RUN\r\nNULL\r\n",
+        ),
+    );
+    let mut session = session(&fixture, 104);
+    spawn_character(&mut session, "ALLIS", 150, 100);
+    spawn_character(&mut session, "RUNNER", 150, 200);
+    session
+        .execute_action("MoveC", &["ALLIS", "pFAR"])
+        .expect("MoveC walk");
+    session
+        .execute_action("MoveC", &["RUNNER", "pFAR_RUN", "run"])
+        .expect("MoveC run");
+    for tick in 1..=2 {
+        session.tick();
+        let allis = session
+            .entities()
+            .find_character_by_name("ALLIS")
+            .expect("ALLIS");
+        let runner = session
+            .entities()
+            .find_character_by_name("RUNNER")
+            .expect("RUNNER");
+        let walked = 150 + tick as i32 * 48;
+        let ran = 150 + tick as i32 * 60;
+        assert!(
+            (i32::from(allis.position.x) - walked).abs() <= 1,
+            "tick {tick}: NPC walk x={} expected ~{walked}",
+            allis.position.x
+        );
+        assert!(
+            (i32::from(runner.position.x) - ran).abs() <= 1,
+            "tick {tick}: NPC run x={} expected ~{ran}",
+            runner.position.x
+        );
+    }
+}
+
+#[test]
+fn session_lock_suppresses_keyboard_and_click_movement_until_released() {
+    let fixture = Fixture::new();
+    let mut session = session(&fixture, 105);
+    place_player(&mut session, 100, 100);
+    let locked = |session: &GameSession| session.player_input_locked();
+    let dead = |session: &GameSession| !session.player_is_alive();
+    let forward = (0.0, -1.0);
+
+    // Baseline: movement and ground clicks are available.
+    assert!(!locked(&session));
+    assert_eq!(
+        player_keyboard_step(forward, None, false, locked(&session), dead(&session)),
+        (0, -48)
+    );
+    assert_eq!(
+        player_click_step(
+            [100.0, 100.0],
+            [260.0, 100.0],
+            false,
+            locked(&session),
+            dead(&session)
+        ),
+        Some((48, 0))
+    );
+    let lock = locked(&session);
+    assert_eq!(
+        execute_world_context_click(
+            &mut session,
+            None,
+            opensoulbringer::app::parity::CursorClickAction::MoveToLocation,
+            lock
+        ),
+        opensoulbringer::app::window::WorldClickOutcome::MoveToLocation
+    );
+
+    // Dialogue speech locks keyboard, hold/click movement, and world clicks.
+    session
+        .dialogue_mut()
+        .quick_say("as0001", None)
+        .expect("quick say");
+    assert!(locked(&session));
+    assert_eq!(
+        player_keyboard_step(forward, None, false, locked(&session), dead(&session)),
+        (0, 0)
+    );
+    assert_eq!(
+        player_click_step(
+            [100.0, 100.0],
+            [260.0, 100.0],
+            true,
+            locked(&session),
+            dead(&session)
+        ),
+        None
+    );
+    let lock = locked(&session);
+    assert_eq!(
+        execute_world_context_click(
+            &mut session,
+            None,
+            opensoulbringer::app::parity::CursorClickAction::MoveToLocation,
+            lock
+        ),
+        opensoulbringer::app::window::WorldClickOutcome::Disabled
+    );
+    session.skip_speech();
+    assert!(!locked(&session));
+    assert_eq!(
+        player_keyboard_step(forward, None, false, locked(&session), dead(&session)),
+        (0, -48)
+    );
+    assert_eq!(
+        player_click_step(
+            [100.0, 100.0],
+            [260.0, 100.0],
+            false,
+            locked(&session),
+            dead(&session)
+        ),
+        Some((48, 0))
+    );
+
+    // Choice menus lock input and choosing a row restores it.
+    session
+        .execute_action("ResetChoice", &[])
+        .expect("ResetChoice");
+    session
+        .execute_action("AddChoice", &["1", "tx0001"])
+        .expect("AddChoice");
+    session
+        .dialogue_mut()
+        .register_character("NPC", "Tcitizen_Npc")
+        .expect("register NPC profile");
+    session
+        .execute_action("GetChoice", &["NPC"])
+        .expect("GetChoice");
+    assert!(session.dialogue().menu_active());
+    assert!(locked(&session));
+    assert_eq!(
+        player_keyboard_step(forward, None, false, locked(&session), dead(&session)),
+        (0, 0)
+    );
+    session.choose_row(0).expect("choose row");
+    assert!(!session.dialogue().menu_active());
+    assert!(!locked(&session));
+
+    // Widescreen cutscene flag locks and restores world clicks.
+    session
+        .execute_action("Widescreen", &["TRUE"])
+        .expect("Widescreen TRUE");
+    assert!(locked(&session));
+    let lock = locked(&session);
+    assert_eq!(
+        execute_world_context_click(
+            &mut session,
+            None,
+            opensoulbringer::app::parity::CursorClickAction::MoveToLocation,
+            lock
+        ),
+        opensoulbringer::app::window::WorldClickOutcome::Disabled
+    );
+    session
+        .execute_action("Widescreen", &["FALSE"])
+        .expect("Widescreen FALSE");
+    assert!(!locked(&session));
+
+    // PlayerControl off locks manual input even outside a widescreen cutscene.
+    session
+        .execute_action("PlayerControl", &["off"])
+        .expect("PlayerControl off");
+    assert!(!session.dialogue().player_control());
+    assert!(locked(&session));
+    assert_eq!(
+        player_click_step(
+            [100.0, 100.0],
+            [260.0, 100.0],
+            false,
+            locked(&session),
+            dead(&session)
+        ),
+        None
+    );
+    session
+        .execute_action("PlayerControl", &["on"])
+        .expect("PlayerControl on");
+    assert!(!locked(&session));
+    assert_eq!(
+        player_keyboard_step(forward, None, true, locked(&session), dead(&session)),
+        (0, -72)
     );
 }
