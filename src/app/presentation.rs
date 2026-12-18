@@ -3,7 +3,8 @@
 //! Script commands store world presentation state in `PresentationState`.
 //! This module converts that state into deterministic visible output:
 //! weather/snow/rain gating, door and cart transform state, swaps, fires, FX
-//! records, liquids, doves, ambient props, and light radius markers.
+//! records, doves, ambient props, and light radius markers. World-space water
+//! surfaces live in `render3d::water`.
 //!
 //! Maps without these presentation states keep the legacy scene bytes: snow
 //! stays enabled by default, no extra overlay draws, and the base object mesh
@@ -993,55 +994,5 @@ pub fn draw_rain_overlay(
             )
             .map_err(|error| format!("rain draw failed: {error}"))?;
     }
-    Ok(())
-}
-
-fn liquid_color(surface: &str, water_type: Option<i32>) -> Color {
-    let lower = surface.to_ascii_lowercase();
-    if lower.contains("lava") || water_type == Some(2) {
-        return Color::rgba(220, 84, 28, 56);
-    }
-    match water_type {
-        Some(1) => Color::rgba(42, 158, 140, 52),
-        _ => Color::rgba(42, 112, 196, 52),
-    }
-}
-
-/// Draw a basic liquid/water band when `SetLiquid` state exists.
-///
-/// The original liquid surface geometry is not decoded yet. This deterministic
-/// band maps surface name, `SetWaterType`, level, and depth to a translucent
-/// lower-screen overlay.
-pub fn draw_liquid_overlay(
-    renderer: &mut Renderer,
-    session: &GameSession,
-    size: (u32, u32),
-) -> Result<(), String> {
-    let presentation = session.presentation();
-    if presentation.liquids.is_empty() {
-        return Ok(());
-    }
-    let liquid = presentation
-        .liquids
-        .get("all")
-        .or_else(|| presentation.liquids.values().next());
-    let Some(liquid) = liquid else {
-        return Ok(());
-    };
-    let height = (12.0
-        + (liquid.level.unsigned_abs() % 256) as f32 * 0.12
-        + (liquid.depth.unsigned_abs() % 64) as f32 * 0.5)
-        .clamp(8.0, size.1 as f32 * 0.6);
-    let top = size.1 as f32 - height;
-    let color = liquid_color(&liquid.surface, presentation.water_type);
-    renderer
-        .draw_screen_rect(Rect::new(0.0, top, size.0 as f32, height), color)
-        .map_err(|error| format!("liquid overlay draw failed: {error}"))?;
-    renderer
-        .draw_screen_rect(
-            Rect::new(0.0, top, size.0 as f32, 2.0),
-            color.with_alpha(color.a.saturating_add(60)),
-        )
-        .map_err(|error| format!("liquid overlay draw failed: {error}"))?;
     Ok(())
 }

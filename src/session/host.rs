@@ -1492,6 +1492,7 @@ impl GameSession {
                         level,
                         depth,
                         anim,
+                        started_tick: self.tick,
                     },
                 );
                 continue_outcome(ActionOutcome::Continue)

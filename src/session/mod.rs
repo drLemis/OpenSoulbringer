@@ -1426,6 +1426,7 @@ impl GameSession {
         self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
         self.presentation.reset_for_map();
+        self.presentation.water_started_tick = self.tick;
         if replacing_map {
             if previous_fade.target >= 100 || (previous_fade.is_opaque() && !previous_fade.active) {
                 // A script already faded to opaque black: stay black until it

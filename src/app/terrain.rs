@@ -28,9 +28,10 @@ use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
 use crate::render3d::{
     Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudState, ObModel,
     ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
-    TerrainRenderOptions, TerrainRenderStats, TextureCache, build_objects_with_models,
-    build_objects_with_placements, build_terrain, capture_camera, compose_character_sprites_animated,
-    default_camera, draw_hud, draw_object_mesh, load_models, snow_particles,
+    TerrainRenderOptions, TerrainRenderStats, TextureCache, WATER_DRAW_STATE, WATER_PAGE,
+    build_objects_with_models, build_objects_with_placements, build_terrain, build_water_mesh,
+    capture_camera, compose_character_sprites_animated, default_camera, draw_hud,
+    draw_object_mesh, load_models, snow_particles,
 };
 use crate::renderer::{
     Color, Rect, Renderer, TriangleBatch, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
@@ -44,8 +45,8 @@ use super::common::{
     hud_visible_from_session, hud_weapon_from_session,
 };
 use super::presentation::{
-    draw_liquid_overlay, draw_rain_overlay, draw_world_presentation_markers,
-    effective_object_placements, snow_options_for_session, unmatched_door_markers,
+    draw_rain_overlay, draw_world_presentation_markers, effective_object_placements,
+    snow_options_for_session, unmatched_door_markers,
 };
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
@@ -1332,6 +1333,9 @@ impl TerrainView {
             .map_err(|error| format!("object draw failed: {error}"))?;
         }
 
+        // World-space liquid/water pass uses raw tile heights and session state.
+        self.draw_water_surface(renderer, session)?;
+
         let mut door_markers = effective
             .as_ref()
             .map(|effective| effective.door_markers.clone())
@@ -1356,7 +1360,6 @@ impl TerrainView {
                     }
                 }
             }
-            draw_liquid_overlay(renderer, session, self.size)?;
             draw_world_presentation_markers(
                 renderer,
                 session,
@@ -1427,6 +1430,48 @@ impl TerrainView {
                 draw_hud(renderer, assets, &state)
                     .map_err(|error| format!("HUD draw failed: {error}"))?;
             }
+        }
+        Ok(())
+    }
+
+    /// Draw world-space water surfaces for active `SetLiquid` records.
+    ///
+    /// Page `0x56` resolves through the level `bins.bin` override before the
+    /// global page. When the page is unavailable the mesh still draws with
+    /// deterministic fallback vertex colors.
+    fn draw_water_surface(
+        &mut self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+    ) -> Result<(), String> {
+        let Some(world) = session.map() else {
+            return Ok(());
+        };
+        let presentation = session.presentation();
+        if presentation.liquids.is_empty() {
+            return Ok(());
+        }
+        let texture = self
+            .cache
+            .upload_page(renderer, &self.data_root, WATER_PAGE)
+            .ok();
+        let mesh = build_water_mesh(
+            world,
+            presentation,
+            self.camera,
+            self.size,
+            session.tick_count(),
+            texture.is_some(),
+        );
+        for batch in &mesh.batches {
+            if batch.vertices.is_empty() {
+                continue;
+            }
+            let triangles =
+                TriangleBatch::new(texture, batch.vertices.clone()).with_filter(batch.filter);
+            renderer
+                .draw_world_triangles_with_state(&triangles, WATER_DRAW_STATE)
+                .map_err(|error| format!("water draw failed: {error}"))?;
         }
         Ok(())
     }

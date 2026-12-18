@@ -455,6 +455,10 @@ pub struct LiquidState {
     pub level: i32,
     pub depth: i32,
     pub anim: i32,
+    /// Session tick when the script appended this record. Wave phase starts at
+    /// zero on this tick so mid-level `SetLiquid` calls keep their own origin.
+    #[serde(default)]
+    pub started_tick: u64,
 }
 
 /// One `AddBigFire` record.
@@ -785,6 +789,10 @@ pub struct PresentationState {
     pub liquids: BTreeMap<String, LiquidState>,
     pub water_type: Option<i32>,
     pub water_anim_speed: Option<i32>,
+    /// Session tick when the active map loaded; water animation time resets to
+    /// zero on level load.
+    #[serde(default)]
+    pub water_started_tick: u64,
     pub big_fires: Vec<FireRecord>,
     pub carts: BTreeMap<i32, CartState>,
     pub effects: Vec<EffectRecord>,
