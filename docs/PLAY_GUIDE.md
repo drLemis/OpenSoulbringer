@@ -292,6 +292,17 @@ and captured frames do not apply gamma.
   windowed errors. Gameplay feedback uses the HUD message path.
 - Static camera modes (`save`, `default`, `capture`, and replay default) keep
   the fixed placeholder character composition for replay and capture parity.
+- Weather cues gate snow and rain. `CueSnow 0 0` turns snow off, and
+  `CueSnow` with a nonzero value turns it on. Maps with no weather state keep
+  the legacy snow default.
+- Door, cart, fire, FX, dove, ambient, and light-radius visuals are basic
+  markers unless the level supplies a matching object model. Door opening
+  interpolates `closed_ratio`, and closed doors block player movement within
+  a small radius.
+- `SwapObj` swaps matching model names. `SwapModel` changes character marker
+  color. Exact original swap object references remain open research.
+- Liquid rendering uses a lower-screen color band. Exact original liquid
+  surface geometry and `SetWeather` field curves remain open research.
 - Audio uses the configured device when available. Without a device, the
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke

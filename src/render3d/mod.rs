@@ -36,7 +36,8 @@ pub use hud::{
 pub use objects::{
     ObFace, ObHeaderCounts, ObModel, ObObjectDef, ObVertex, ObjectBatch, ObjectMesh,
     ObjectRenderOptions, ObjectRenderStats, build_objects, build_objects_with_models,
-    draw_object_mesh, face_screen_area, load_models, ob_uv_to_normalized, transform_ob_vertex,
+    build_objects_with_placements, draw_object_mesh, face_screen_area, load_models,
+    ob_uv_to_normalized, transform_ob_vertex,
 };
 pub use pages::{
     LevelPageTable, Palette, TextureCache, TexturePage, decode_b16_page_rgba,

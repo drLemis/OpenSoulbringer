@@ -477,6 +477,21 @@ pub fn build_objects_with_models(
     models: &BTreeMap<String, ObModel>,
     options: &ObjectRenderOptions,
 ) -> ObjectMesh {
+    build_objects_with_placements(world, camera, models, world.objects(), options)
+}
+
+/// Build the object pass with an explicit model cache and placement list.
+///
+/// This is the additive form used by presentation state (doors, carts, and
+/// swaps) to move or replace object placements without changing the default
+/// `world.objects()` pass.
+pub fn build_objects_with_placements(
+    world: &WorldMap,
+    camera: Camera,
+    models: &BTreeMap<String, ObModel>,
+    placements: &[ObjectPlacement],
+    options: &ObjectRenderOptions,
+) -> ObjectMesh {
     let camera = camera.rotated();
     let projection = Projection::new(
         camera,
@@ -488,11 +503,9 @@ pub fn build_objects_with_models(
     };
     // Collect triangles per page with their sort depth (average w).
     let mut by_page: BTreeMap<u8, Vec<(f32, [Vertex; 3])>> = BTreeMap::new();
-    let placements = world.objects();
-    let _ = placements;
     let fade = options.shade.enabled && options.shade.fade;
 
-    for placement in world.objects() {
+    for placement in placements {
         let Some(model) = models.get(&placement.model) else {
             continue;
         };

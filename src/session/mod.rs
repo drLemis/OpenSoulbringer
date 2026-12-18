@@ -1284,13 +1284,16 @@ impl GameSession {
             crate::combat::CHARACTER_COLLISION_RADIUS,
             0,
         );
+        let door_blocked = |target_x: i32, target_y: i32| -> bool {
+            self.door_blocks_segment((cx, cy), (target_x, target_y))
+        };
         let try_target = |target_x: i32, target_y: i32| -> Option<(i32, i32)> {
             if !(0..=i32::from(u16::MAX)).contains(&target_x)
                 || !(0..=i32::from(u16::MAX)).contains(&target_y)
             {
                 return None;
             }
-            if !world.walkable_for_actor_at(target_x, target_y) {
+            if !world.walkable_for_actor_at(target_x, target_y) || door_blocked(target_x, target_y) {
                 return None;
             }
             let to = WorldPoint::new(target_x as f32, target_y as f32);

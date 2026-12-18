@@ -523,10 +523,9 @@ impl GameSession {
             DoorState::Locking => DoorState::Locked,
         };
         door_mut.state = new_state;
-        door_mut.closed_ratio = if matches!(new_state, DoorState::Open | DoorState::Opening) {
-            0.0
-        } else {
-            1.0
+        door_mut.closed_ratio = match new_state {
+            DoorState::Open | DoorState::Opening => 0.0,
+            DoorState::Closed | DoorState::Closing | DoorState::Locked | DoorState::Locking => 1.0,
         };
 
         // Queue a door transition event for the tick loop.
@@ -624,8 +623,7 @@ impl GameSession {
 
         let door_mut = self.entities.door_mut(door_id)?;
 
-        door_mut.state = DoorState::Open;
-        door_mut.closed_ratio = 0.0;
+        door_mut.open_direct();
         self.pending_events
             .push(crate::session::SessionEvent::DoorTransition {
                 door_id,
@@ -639,6 +637,34 @@ impl GameSession {
             state: DoorState::Open,
             was_locked,
         })
+    }
+
+    /// True when a closed or partly closed door on the current map blocks the
+    /// straight segment `from` to `to` in world units.
+    pub(crate) fn door_blocks_segment(&self, from: (i32, i32), to: (i32, i32)) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            return false;
+        };
+        let level = world.entry().level.clone();
+        let start = [from.0 as f32, from.1 as f32];
+        let end = [to.0 as f32, to.1 as f32];
+        for door in self.entities.doors() {
+            if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
+                continue;
+            }
+            if door.closed_ratio <= 0.5 {
+                continue;
+            }
+            for component in door.components.iter().filter(|c| c.is_present()) {
+                let position = component.interpolated_position(door.closed_ratio);
+                if point_to_segment_distance_squared(position, start, end)
+                    <= DOOR_BLOCK_RADIUS * DOOR_BLOCK_RADIUS
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// List all carts on the current map with their positions.
@@ -748,6 +774,28 @@ impl GameSession {
 /// Stable display name for a numeric cart ID.
 pub(crate) fn cart_name(cart_id: i32) -> String {
     format!("cart{cart_id}")
+}
+
+/// World-unit radius used for basic closed-door blocking in `move_player`.
+pub(crate) const DOOR_BLOCK_RADIUS: f32 = 64.0;
+
+/// Squared distance from world `point` to segment `start..end` in the X/Y plane.
+fn point_to_segment_distance_squared(point: [f32; 3], start: [f32; 2], end: [f32; 2]) -> f32 {
+    let px = point[0] - start[0];
+    let py = point[1] - start[1];
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let length_squared = dx * dx + dy * dy;
+    let t = if length_squared > 0.0 {
+        ((px * dx + py * dy) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest_x = start[0] + t * dx;
+    let closest_y = start[1] + t * dy;
+    let ex = point[0] - closest_x;
+    let ey = point[1] - closest_y;
+    ex * ex + ey * ey
 }
 
 /// Destination resolved from a `tele.dat` `linked_id` value.
