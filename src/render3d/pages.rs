@@ -45,7 +45,11 @@ impl Palette {
             let r = expand_6bit(bytes[index * 3]);
             let g = expand_6bit(bytes[index * 3 + 1]);
             let b = expand_6bit(bytes[index * 3 + 2]);
-            *entry = [r, g, b, 255];
+            // Palette index 0 is the transparent color key for object and
+            // sprite pages (for example chain fences, trees, and building
+            // cutouts). Every nonzero index is opaque.
+            let a = if index == 0 { 0 } else { 255 };
+            *entry = [r, g, b, a];
         }
         Ok(Self { entries })
     }
@@ -425,7 +429,7 @@ mod tests {
     fn palette_expands_six_bit_components_to_a1r5g5b5_rgba() {
         let palette = Palette::parse(&synthetic_palette()).expect("palette");
         // index 0: 1*4=4 -> v5=0 -> 0; 2*4=8 -> v5=1 -> 8; 3*4=12 -> v5=1 -> 8
-        assert_eq!(palette.entries[0], [0, 8, 8, 255]);
+        assert_eq!(palette.entries[0], [0, 8, 8, 0]);
         // index 1: 63 -> 252 -> v5=31 -> 255; 31 ->124 -> v5=15 -> 123; 0 -> 0
         assert_eq!(palette.entries[1], [255, 123, 0, 255]);
         let err = Palette::parse(&[0u8; 10]).expect_err("short palette");

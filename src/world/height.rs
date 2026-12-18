@@ -144,8 +144,10 @@ pub fn spt_region_contains(shape_type: u8, bound_a: u16, bound_b: u16, fx: i64, 
         4 => fx < b,
         5 => fy < a || fx < b,
         6 => fy < a || fx > 256 - b,
-        7 => fy > 256 - a || fx < b,
-        8 => fy > 256 - a || fx > 256 - b,
+        // Renderer and height lookup branches `0x50273f`/`0x5d70af` use
+        // east for type 7 and west for type 8 (opposite of the early note).
+        7 => fy > 256 - a || fx > 256 - b,
+        8 => fy > 256 - a || fx < b,
         _ => false,
     }
 }
@@ -221,8 +223,8 @@ mod tests {
             (4, (10, 200), outside),  // fx < B (B=32)
             (5, (100, 10), outside),  // fy < A || fx < B
             (6, (240, 100), outside), // fy < A || fx > 256 - B
-            (7, (10, 100), outside),  // fy > 256 - A || fx < B
-            (8, (240, 100), outside), // fy > 256 - A || fx > 256 - B
+            (7, (240, 220), outside), // fy > 256 - A || fx > 256 - B
+            (8, (10, 220), outside),  // fy > 256 - A || fx < B
         ];
         for (shape_type, inside, outside) in cases {
             let mut cells = vec![base_cell(2000); 16];

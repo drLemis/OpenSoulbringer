@@ -216,6 +216,9 @@ fn terrain_build_counts_diagonal_and_special_quads() {
     assert_eq!(stats.cells_skipped_border, 9);
     assert!(stats.normal_cells > 0);
     assert!(stats.special_top_quads >= 1);
+    assert!(stats.special_walls >= 1);
+    // The demo map contains shapes 0, 1, 7, and 9; none may fall back.
+    assert_eq!(stats.special_types_skipped, 0);
     assert_eq!(terrain_triangles(&mesh), stats.triangles_emitted);
     assert!(stats.triangles_emitted > 0);
     // Each triangle in the batch has three vertices.

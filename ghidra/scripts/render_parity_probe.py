@@ -64,8 +64,8 @@ def height_at(map_data, spt_data, width, height, x, y):
                or (typ == 4 and fx < b)
                or (typ == 5 and (fy < a or fx < b))
                or (typ == 6 and (fy < a or fx > 256 - b))
-               or (typ == 7 and (fy > 256 - a or fx < b))
-               or (typ == 8 and (fy > 256 - a or fx > 256 - b)))
+               or (typ == 7 and (fy > 256 - a or fx > 256 - b))
+               or (typ == 8 and (fy > 256 - a or fx < b)))
         if hit:
             return hc(tx, ty) + dy
     h00, h10 = hc(tx, ty), hc(tx + 1, ty)

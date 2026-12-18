@@ -32,7 +32,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::renderer::{Color, FilterMode, Renderer, TriangleBatch, Vertex};
+use crate::renderer::{
+    AlphaTest, BlendState, Color, CompareFunction, DrawState, FilterMode, Renderer, TriangleBatch,
+    Vertex,
+};
 use crate::world::{ObjectPlacement, WorldMap};
 
 use super::Render3dError;
@@ -608,7 +611,15 @@ pub fn draw_object_mesh(
         }
         let triangles =
             TriangleBatch::new(Some(texture), batch.vertices.clone()).with_filter(batch.filter);
-        renderer.draw_world_triangles(&triangles)?;
+        // Palette index 0 is transparent on object/sprite pages such as
+        // chain fences, trees, and building cutouts.
+        let state = DrawState::new(
+            BlendState::STRAIGHT_ALPHA,
+            CompareFunction::LessEqual,
+            true,
+            AlphaTest::GREATER_ZERO,
+        );
+        renderer.draw_world_triangles_with_state(&triangles, state)?;
     }
     Ok(())
 }

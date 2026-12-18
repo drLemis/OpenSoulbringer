@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::renderer::{
-    Color, FilterMode, RenderConfig, Renderer, RgbaFrame, TriangleBatch, Vertex,
+    AlphaTest, BlendState, Color, CompareFunction, DrawState, FilterMode, RenderConfig, Renderer,
+    RgbaFrame, TriangleBatch, Vertex,
 };
 use crate::world::{SptRecord, WorldMap};
 
@@ -144,11 +145,14 @@ pub struct TerrainRenderStats {
     pub cells_skipped_border: usize,
     pub triangles_emitted: usize,
     pub triangles_culled: usize,
-    /// `.spt` type 0/9 top quads emitted (spg `refs[4]`).
+    /// `.spt` top polygons emitted: types 0/9 use `refs[4]`; types 1..4 use
+    /// `refs[4]`; L-shaped types 5..8 use `refs[6]` and `refs[7]`.
     pub special_top_quads: usize,
-    /// `.spt` type 0 side walls emitted (spg `refs[0..4]`, bits 0..3 of
-    /// `has_spt`).
+    /// `.spt` wall/cliff polygons emitted: types 0..4 use `refs[0..4]` with
+    /// bits 0..3 of `has_spt`; types 5..8 add inner cliff quads and use
+    /// `refs[0..6]` with bits 0..5.
     pub special_walls: usize,
+    /// Unsupported `.spt` shape types that were not reconstructed.
     pub special_types_skipped: usize,
     pub pages: Vec<u8>,
     pub visible_bounds: Option<VisibleBounds>,
@@ -276,11 +280,14 @@ pub fn build_terrain(
                 }
             }
 
-            // Special `.spt` geometry: type 0 is a box with top `refs[4]` and
-            // four optional walls `refs[0..4]` selected by bits 0..3 of the
-            // `has_spt` byte; type 9 is only the full top quad `refs[4]`.
+            // Special `.spt` geometry. Types 0 and 9 are full-cell boxes and
+            // full top quads. Types 1..4 are clipped strips with one clipped
+            // top quad and clipped walls; types 5..8 are L-shaped corner
+            // regions with two top quads, four clipped outer walls, and two
+            // inner cliff walls. The normal quad above remains the base
+            // terrain for types 1..9 (only type 0 removes it).
             if let (Some(record), Some(shape)) = (special, shape_type) {
-                if shape == 0 || shape == 9 {
+                if shape <= 9 {
                     if xu + 1 < width && yu + 1 < height {
                         let base_entries = [
                             corners[0].map(|entry| entry.projected),
@@ -316,10 +323,6 @@ pub fn build_terrain(
                     } else {
                         stats.cells_skipped_border += 1;
                     }
-                } else if (1..=8).contains(&shape) {
-                    // Polygons for types 1..8 are not reconstructed in wave 1;
-                    // the normal quad above remains the documented fallback.
-                    stats.special_types_skipped += 1;
                 }
             }
         }
@@ -355,6 +358,22 @@ fn build_special_polygons(
     options: &TerrainRenderOptions,
     stats: &mut TerrainRenderStats,
 ) -> Vec<(Vec<TerrainVertex>, u8)> {
+    if (1..=8).contains(&shape_type) {
+        return build_clipped_special_polygons(
+            world,
+            camera,
+            projection,
+            x,
+            y,
+            cell,
+            record,
+            shape_type,
+            base_entries,
+            corner_shades,
+            options,
+            stats,
+        );
+    }
     let spg_records = world.spg();
     let corners_world = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
     let mut top_entries: [Option<(super::camera::ProjectedPoint, i32)>; 4] = [None; 4];
@@ -428,6 +447,371 @@ fn build_special_polygons(
                 stats.special_walls += 1;
                 out.push((vertices, page));
             }
+        }
+    }
+    out
+}
+
+/// One unprojected top/boundary vertex of a clipped `.spt` shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SpecialPoint {
+    world_x: f32,
+    world_y: f32,
+    height: f32,
+}
+
+/// Read the signed height offset fields of a 40-byte `.spt` record.
+///
+/// Offsets 0x10..0x1f hold eight signed `i16` offsets in order, and offset
+/// `0x20` holds the ninth. Types 0..4 use offsets 0..5; types 5..8 use all
+/// nine for their six top/boundary heights and three base heights.
+fn spt_height_offset(record: &SptRecord, index: usize) -> i32 {
+    match index {
+        0..=3 => record.corner_dy[index] as i32,
+        4 => record.extra_heights[0] as i16 as i32,
+        5 => record.extra_heights[1] as i16 as i32,
+        6 => (record.reserved & 0xffff) as u16 as i16 as i32,
+        7 => (record.reserved >> 16) as u16 as i16 as i32,
+        8 => record.secondary_height as i16 as i32,
+        _ => 0,
+    }
+}
+
+/// Compute the P0..P(n-1) vertex positions for `.spt` shape types 1..8.
+///
+/// Coordinates and thresholds follow the original `0x004fb4fc` branches:
+/// shape 1 clips a north strip (`y < A`), 2 an east strip (`x > 256 - B`),
+/// 3 a south strip (`y > 256 - A`), 4 a west strip (`x < B`), and shapes
+/// 5..8 are corner L-regions formed by the matching pairs of threshold edges.
+fn special_top_points(
+    shape_type: u8,
+    x: u32,
+    y: u32,
+    cell_height: i32,
+    record: &SptRecord,
+) -> [SpecialPoint; 9] {
+    let x0 = x as f32 * 256.0;
+    let x1 = x0 + 256.0;
+    let y0 = y as f32 * 256.0;
+    let y1 = y0 + 256.0;
+    let a = record.bound_a as f32;
+    let b = record.bound_b as f32;
+    let mut points = [SpecialPoint {
+        world_x: 0.0,
+        world_y: 0.0,
+        height: 0.0,
+    }; 9];
+    let mut set = |index: usize, world_x: f32, world_y: f32, offset_index: usize| {
+        points[index] = SpecialPoint {
+            world_x,
+            world_y,
+            height: (cell_height + spt_height_offset(record, offset_index)) as f32,
+        };
+    };
+    match shape_type {
+        1 => {
+            let ya = y0 + a;
+            set(0, x0, y0, 0);
+            set(1, x1, y0, 1);
+            set(2, x1, ya, 2);
+            set(3, x0, ya, 3);
+            set(4, x1, ya, 4);
+            set(5, x0, ya, 5);
+        }
+        2 => {
+            let xb = x1 - b;
+            set(0, xb, y0, 0);
+            set(1, x1, y0, 1);
+            set(2, x1, y1, 2);
+            set(3, xb, y1, 3);
+            set(4, xb, y0, 4);
+            set(5, xb, y1, 5);
+        }
+        3 => {
+            let ya = y1 - a;
+            set(0, x0, ya, 0);
+            set(1, x1, ya, 1);
+            set(2, x1, y1, 2);
+            set(3, x0, y1, 3);
+            set(4, x0, ya, 4);
+            set(5, x1, ya, 5);
+        }
+        4 => {
+            let xb = x0 + b;
+            set(0, x0, y0, 0);
+            set(1, xb, y0, 1);
+            set(2, xb, y1, 2);
+            set(3, x0, y1, 3);
+            set(4, xb, y0, 4);
+            set(5, xb, y1, 5);
+        }
+        5 => {
+            let ya = y0 + a;
+            let xb = x0 + b;
+            set(0, x0, y0, 0);
+            set(1, x1, y0, 1);
+            set(2, x1, ya, 2);
+            set(3, xb, ya, 3);
+            set(4, xb, y1, 4);
+            set(5, x0, y1, 5);
+            set(6, x1, ya, 6);
+            set(7, xb, ya, 7);
+            set(8, xb, y1, 8);
+        }
+        6 => {
+            let ya = y0 + a;
+            let xb = x1 - b;
+            set(0, x0, y0, 0);
+            set(1, x1, y0, 1);
+            set(2, x1, y1, 2);
+            set(3, xb, y1, 3);
+            set(4, xb, ya, 4);
+            set(5, x0, ya, 5);
+            set(6, xb, y1, 6);
+            set(7, xb, ya, 7);
+            set(8, x0, ya, 8);
+        }
+        7 => {
+            let ya = y1 - a;
+            let xb = x1 - b;
+            set(0, xb, y0, 0);
+            set(1, x1, y0, 1);
+            set(2, x1, y1, 2);
+            set(3, x0, y1, 3);
+            set(4, x0, ya, 4);
+            set(5, xb, ya, 5);
+            set(6, xb, y0, 6);
+            set(7, xb, ya, 7);
+            set(8, x0, ya, 8);
+        }
+        8 => {
+            let ya = y1 - a;
+            let xb = x0 + b;
+            set(0, x0, y0, 0);
+            set(1, xb, y0, 1);
+            set(2, xb, ya, 2);
+            set(3, x1, ya, 3);
+            set(4, x1, y1, 4);
+            set(5, x0, y1, 5);
+            set(6, xb, y0, 6);
+            set(7, xb, ya, 7);
+            set(8, x1, ya, 8);
+        }
+        _ => {}
+    }
+    points
+}
+
+// Symbolic vertex ids used by the clipped-shape polygon tables.
+const P0: u8 = 0;
+const P1: u8 = 1;
+const P2: u8 = 2;
+const P3: u8 = 3;
+const P4: u8 = 4;
+const P5: u8 = 5;
+const P6: u8 = 6;
+const P7: u8 = 7;
+const P8: u8 = 8;
+const BASE_NW: u8 = 9;
+const BASE_NE: u8 = 10;
+const BASE_SE: u8 = 11;
+const BASE_SW: u8 = 12;
+
+/// One clipped `.spt` polygon: `has_spt` bit, `refs` slot, vertex ids, and
+/// per-vertex shade-corner indices (0=NW, 1=NE, 2=SE, 3=SW).
+#[derive(Debug, Clone, Copy)]
+struct SpecialPolygon {
+    bit: u8,
+    ref_slot: u8,
+    is_top: bool,
+    points: [u8; 4],
+    shades: [u8; 4],
+}
+
+const fn wall(bit: u8, ref_slot: u8, points: [u8; 4], shades: [u8; 4]) -> SpecialPolygon {
+    SpecialPolygon {
+        bit,
+        ref_slot,
+        is_top: false,
+        points,
+        shades,
+    }
+}
+
+const fn top(bit: u8, ref_slot: u8, points: [u8; 4], shades: [u8; 4]) -> SpecialPolygon {
+    SpecialPolygon {
+        bit,
+        ref_slot,
+        is_top: true,
+        points,
+        shades,
+    }
+}
+
+static SHAPE1_POLYGONS: [SpecialPolygon; 5] = [
+    wall(0x01, 0, [P1, P0, BASE_NW, BASE_NE], [1, 0, 0, 1]),
+    wall(0x02, 1, [P2, P1, BASE_NE, P4], [1, 1, 1, 1]),
+    wall(0x04, 2, [P3, P2, P4, P5], [0, 1, 1, 0]),
+    wall(0x08, 3, [P0, P3, P5, BASE_NW], [0, 0, 0, 0]),
+    top(0x10, 4, [P0, P1, P2, P3], [0, 1, 1, 0]),
+];
+
+static SHAPE2_POLYGONS: [SpecialPolygon; 5] = [
+    wall(0x01, 0, [P1, P0, P4, BASE_NE], [1, 1, 1, 1]),
+    wall(0x02, 1, [P2, P1, BASE_NE, BASE_SE], [2, 1, 1, 2]),
+    wall(0x04, 2, [P3, P2, BASE_SE, P5], [2, 2, 2, 2]),
+    wall(0x08, 3, [P0, P3, P5, P4], [1, 2, 2, 1]),
+    top(0x10, 4, [P0, P1, P2, P3], [1, 1, 2, 2]),
+];
+
+static SHAPE3_POLYGONS: [SpecialPolygon; 5] = [
+    wall(0x01, 0, [P1, P0, P4, P5], [2, 3, 3, 2]),
+    wall(0x02, 1, [P2, P1, P5, BASE_SE], [2, 2, 2, 2]),
+    wall(0x04, 2, [P3, P2, BASE_SE, BASE_SW], [3, 2, 2, 3]),
+    wall(0x08, 3, [P0, P3, BASE_SW, P4], [3, 3, 3, 3]),
+    top(0x10, 4, [P0, P1, P2, P3], [3, 2, 2, 3]),
+];
+
+static SHAPE4_POLYGONS: [SpecialPolygon; 5] = [
+    wall(0x01, 0, [P1, P0, BASE_NW, P4], [0, 0, 0, 0]),
+    wall(0x02, 1, [P2, P1, P4, P5], [3, 0, 0, 3]),
+    wall(0x04, 2, [P3, P2, P5, BASE_SW], [3, 3, 3, 3]),
+    wall(0x08, 3, [P0, P3, BASE_SW, BASE_NW], [0, 3, 3, 0]),
+    top(0x10, 4, [P0, P1, P2, P3], [0, 0, 3, 3]),
+];
+
+static SHAPE5_POLYGONS: [SpecialPolygon; 8] = [
+    wall(0x01, 0, [P1, P0, BASE_NW, BASE_NE], [1, 0, 0, 1]),
+    wall(0x02, 1, [P2, P1, BASE_NE, P6], [1, 1, 1, 1]),
+    wall(0x04, 2, [P3, P2, P6, P7], [0, 1, 1, 0]),
+    wall(0x08, 3, [P4, P3, P7, P8], [3, 0, 0, 3]),
+    wall(0x10, 4, [P5, P4, P8, BASE_SW], [3, 3, 3, 3]),
+    wall(0x20, 5, [P0, P5, BASE_SW, BASE_NW], [0, 3, 3, 0]),
+    top(0x40, 6, [P0, P1, P2, P3], [0, 1, 1, 0]),
+    top(0x80, 7, [P0, P3, P4, P5], [0, 0, 3, 3]),
+];
+
+static SHAPE6_POLYGONS: [SpecialPolygon; 8] = [
+    wall(0x01, 0, [P1, P0, BASE_NW, BASE_NE], [1, 0, 0, 1]),
+    wall(0x02, 1, [P2, P1, BASE_NE, BASE_SE], [2, 1, 1, 2]),
+    wall(0x04, 2, [P3, P2, BASE_SE, P6], [2, 2, 2, 2]),
+    wall(0x08, 3, [P4, P3, P6, P7], [1, 2, 2, 1]),
+    wall(0x10, 4, [P5, P4, P7, P8], [0, 1, 1, 0]),
+    wall(0x20, 5, [P0, P5, P8, BASE_NW], [0, 0, 0, 0]),
+    top(0x40, 6, [P0, P1, P4, P5], [0, 1, 1, 0]),
+    top(0x80, 7, [P4, P1, P2, P3], [1, 1, 2, 2]),
+];
+
+static SHAPE7_POLYGONS: [SpecialPolygon; 8] = [
+    wall(0x01, 0, [P1, P0, P6, BASE_NE], [1, 1, 1, 1]),
+    wall(0x02, 1, [P2, P1, BASE_NE, BASE_SE], [2, 1, 1, 2]),
+    wall(0x04, 2, [P3, P2, BASE_SE, BASE_SW], [3, 2, 2, 3]),
+    wall(0x08, 3, [P4, P3, BASE_SW, P8], [3, 3, 3, 3]),
+    wall(0x10, 4, [P5, P4, P8, P7], [2, 3, 3, 3]),
+    wall(0x20, 5, [P0, P5, P7, P6], [1, 2, 2, 1]),
+    top(0x40, 6, [P0, P1, P2, P5], [1, 1, 2, 2]),
+    top(0x80, 7, [P4, P5, P2, P3], [3, 2, 2, 3]),
+];
+
+static SHAPE8_POLYGONS: [SpecialPolygon; 8] = [
+    wall(0x01, 0, [P1, P0, BASE_NW, P6], [0, 0, 0, 0]),
+    wall(0x02, 1, [P2, P1, P6, P7], [3, 0, 0, 3]),
+    wall(0x04, 2, [P3, P2, P7, P8], [2, 3, 3, 2]),
+    wall(0x08, 3, [P4, P3, P8, BASE_SE], [2, 2, 2, 2]),
+    wall(0x10, 4, [P5, P4, BASE_SE, BASE_SW], [3, 2, 2, 3]),
+    wall(0x20, 5, [P0, P5, BASE_SW, BASE_NW], [0, 3, 3, 0]),
+    top(0x40, 6, [P0, P1, P2, P5], [0, 0, 3, 3]),
+    top(0x80, 7, [P2, P3, P4, P5], [3, 2, 2, 3]),
+];
+
+fn special_polygons(shape_type: u8) -> &'static [SpecialPolygon] {
+    match shape_type {
+        1 => &SHAPE1_POLYGONS,
+        2 => &SHAPE2_POLYGONS,
+        3 => &SHAPE3_POLYGONS,
+        4 => &SHAPE4_POLYGONS,
+        5 => &SHAPE5_POLYGONS,
+        6 => &SHAPE6_POLYGONS,
+        7 => &SHAPE7_POLYGONS,
+        8 => &SHAPE8_POLYGONS,
+        _ => &[],
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_clipped_special_polygons(
+    world: &WorldMap,
+    camera: Camera,
+    projection: &Projection,
+    x: u32,
+    y: u32,
+    cell: &crate::world::MapCell,
+    record: &SptRecord,
+    shape_type: u8,
+    base_entries: [Option<super::camera::ProjectedPoint>; 4],
+    corner_shades: [Option<i32>; 4],
+    options: &TerrainRenderOptions,
+    stats: &mut TerrainRenderStats,
+) -> Vec<(Vec<TerrainVertex>, u8)> {
+    let spg_records = world.spg();
+    let top_points = special_top_points(shape_type, x, y, cell.height, record);
+    let mut top_entries: [Option<super::camera::ProjectedPoint>; 9] = [None; 9];
+    for (index, point) in top_points.iter().enumerate() {
+        top_entries[index] = projection.project(point.world_x, point.world_y, point.height);
+    }
+    let fade = options.shade.enabled && options.shade.fade;
+    let mut out = Vec::new();
+    for polygon in special_polygons(shape_type) {
+        if cell.has_spt & polygon.bit == 0 {
+            continue;
+        }
+        let mut spec = [None; 4];
+        let mut valid = true;
+        for slot in 0..4 {
+            let point_id = polygon.points[slot];
+            let shade_id = polygon.shades[slot] as usize;
+            let entry = if (point_id as usize) < top_points.len() {
+                let point = top_points[point_id as usize];
+                top_entries[point_id as usize].map(|projected| {
+                    let shade = corner_shades[shade_id].unwrap_or_else(|| {
+                        signed_faded_shade(
+                            cell.lighting,
+                            fade_distance(camera, point.world_x, point.world_y),
+                            fade,
+                        )
+                    });
+                    (projected, shade)
+                })
+            } else {
+                let corner = (point_id - BASE_NW) as usize;
+                base_entries
+                    .get(corner)
+                    .copied()
+                    .flatten()
+                    .map(|projected| (projected, corner_shades[shade_id].unwrap_or(0)))
+            };
+            if entry.is_none() {
+                valid = false;
+                break;
+            }
+            spec[slot] = entry;
+        }
+        if !valid {
+            continue;
+        }
+        if let Some((vertices, page)) = build_quad_polygon(
+            spec,
+            spg_records,
+            record.refs[polygon.ref_slot as usize],
+            options,
+            stats,
+        ) {
+            if polygon.is_top {
+                stats.special_top_quads += 1;
+            } else {
+                stats.special_walls += 1;
+            }
+            out.push((vertices, page));
         }
     }
     out
@@ -583,7 +967,14 @@ pub fn draw_terrain_mesh(
         }
         let triangles =
             TriangleBatch::new(Some(texture), batch.vertices.clone()).with_filter(batch.filter);
-        renderer.draw_world_triangles(&triangles)?;
+        // Palette index 0 is transparent (cutout) on terrain and object pages.
+        let state = DrawState::new(
+            BlendState::STRAIGHT_ALPHA,
+            CompareFunction::LessEqual,
+            true,
+            AlphaTest::GREATER_ZERO,
+        );
+        renderer.draw_world_triangles_with_state(&triangles, state)?;
     }
     Ok(())
 }
@@ -731,5 +1122,139 @@ mod tests {
         assert!(winding_culled(v0, v1, v2));
         // Reversed winding passes.
         assert!(!winding_culled(v0, v2, v1));
+    }
+
+    fn shape_test_record(shape_type: u8) -> SptRecord {
+        SptRecord {
+            refs: [0, 1, 2, 3, 4, 5, 6, 7],
+            corner_dy: [10, 20, 30, 40],
+            extra_heights: [50, 60],
+            reserved: 70 | (80 << 16),
+            secondary_height: 90,
+            shape_type,
+            reserved2: 0,
+            bound_a: 64,
+            bound_b: 32,
+        }
+    }
+
+    fn assert_point(point: SpecialPoint, x: f32, y: f32, height: f32) {
+        assert_eq!((point.world_x, point.world_y, point.height), (x, y, height));
+    }
+
+    #[test]
+    fn clipped_shape_top_points_match_exe_thresholds_and_heights() {
+        // Cell (10, 20): X0=2560, X1=2816, Y0=5120, Y1=5376; H=1000.
+        // Shape offsets: P0..P8 use 1000 + [10,20,30,40,50,60,70,80,90].
+        let (x0, x1, y0, y1) = (2560.0, 2816.0, 5120.0, 5376.0);
+        let hs = |offset: f32| 1000.0 + offset;
+
+        let p = special_top_points(1, 10, 20, 1000, &shape_test_record(1));
+        let ya = y0 + 64.0;
+        assert_point(p[0], x0, y0, hs(10.0));
+        assert_point(p[1], x1, y0, hs(20.0));
+        assert_point(p[2], x1, ya, hs(30.0));
+        assert_point(p[3], x0, ya, hs(40.0));
+        assert_point(p[4], x1, ya, hs(50.0));
+        assert_point(p[5], x0, ya, hs(60.0));
+
+        let p = special_top_points(2, 10, 20, 1000, &shape_test_record(2));
+        let xb = x1 - 32.0;
+        assert_point(p[0], xb, y0, hs(10.0));
+        assert_point(p[1], x1, y0, hs(20.0));
+        assert_point(p[2], x1, y1, hs(30.0));
+        assert_point(p[3], xb, y1, hs(40.0));
+        assert_point(p[4], xb, y0, hs(50.0));
+        assert_point(p[5], xb, y1, hs(60.0));
+
+        let p = special_top_points(3, 10, 20, 1000, &shape_test_record(3));
+        let ya = y1 - 64.0;
+        assert_point(p[0], x0, ya, hs(10.0));
+        assert_point(p[1], x1, ya, hs(20.0));
+        assert_point(p[2], x1, y1, hs(30.0));
+        assert_point(p[3], x0, y1, hs(40.0));
+        assert_point(p[4], x0, ya, hs(50.0));
+        assert_point(p[5], x1, ya, hs(60.0));
+
+        let p = special_top_points(4, 10, 20, 1000, &shape_test_record(4));
+        let xb = x0 + 32.0;
+        assert_point(p[0], x0, y0, hs(10.0));
+        assert_point(p[1], xb, y0, hs(20.0));
+        assert_point(p[2], xb, y1, hs(30.0));
+        assert_point(p[3], x0, y1, hs(40.0));
+        assert_point(p[4], xb, y0, hs(50.0));
+        assert_point(p[5], xb, y1, hs(60.0));
+
+        let p = special_top_points(5, 10, 20, 1000, &shape_test_record(5));
+        let (ya, xb) = (y0 + 64.0, x0 + 32.0);
+        assert_point(p[0], x0, y0, hs(10.0));
+        assert_point(p[1], x1, y0, hs(20.0));
+        assert_point(p[2], x1, ya, hs(30.0));
+        assert_point(p[3], xb, ya, hs(40.0));
+        assert_point(p[4], xb, y1, hs(50.0));
+        assert_point(p[5], x0, y1, hs(60.0));
+        assert_point(p[6], x1, ya, hs(70.0));
+        assert_point(p[7], xb, ya, hs(80.0));
+        assert_point(p[8], xb, y1, hs(90.0));
+
+        let p = special_top_points(6, 10, 20, 1000, &shape_test_record(6));
+        let (ya, xb) = (y0 + 64.0, x1 - 32.0);
+        assert_point(p[0], x0, y0, hs(10.0));
+        assert_point(p[1], x1, y0, hs(20.0));
+        assert_point(p[2], x1, y1, hs(30.0));
+        assert_point(p[3], xb, y1, hs(40.0));
+        assert_point(p[4], xb, ya, hs(50.0));
+        assert_point(p[5], x0, ya, hs(60.0));
+        assert_point(p[6], xb, y1, hs(70.0));
+        assert_point(p[7], xb, ya, hs(80.0));
+        assert_point(p[8], x0, ya, hs(90.0));
+
+        // Shapes 7 and 8 follow the EXE branches: 7 clips the east/south
+        // thresholds (`x > 256-B || y > 256-A`), 8 the west/south thresholds.
+        let p = special_top_points(7, 10, 20, 1000, &shape_test_record(7));
+        let (ya, xb) = (y1 - 64.0, x1 - 32.0);
+        assert_point(p[0], xb, y0, hs(10.0));
+        assert_point(p[1], x1, y0, hs(20.0));
+        assert_point(p[2], x1, y1, hs(30.0));
+        assert_point(p[3], x0, y1, hs(40.0));
+        assert_point(p[4], x0, ya, hs(50.0));
+        assert_point(p[5], xb, ya, hs(60.0));
+        assert_point(p[6], xb, y0, hs(70.0));
+        assert_point(p[7], xb, ya, hs(80.0));
+        assert_point(p[8], x0, ya, hs(90.0));
+
+        let p = special_top_points(8, 10, 20, 1000, &shape_test_record(8));
+        let (ya, xb) = (y1 - 64.0, x0 + 32.0);
+        assert_point(p[0], x0, y0, hs(10.0));
+        assert_point(p[1], xb, y0, hs(20.0));
+        assert_point(p[2], xb, ya, hs(30.0));
+        assert_point(p[3], x1, ya, hs(40.0));
+        assert_point(p[4], x1, y1, hs(50.0));
+        assert_point(p[5], x0, y1, hs(60.0));
+        assert_point(p[6], xb, y0, hs(70.0));
+        assert_point(p[7], xb, ya, hs(80.0));
+        assert_point(p[8], x1, ya, hs(90.0));
+    }
+
+    #[test]
+    fn clipped_shape_polygon_tables_cover_all_has_spt_bits() {
+        for shape in 1..=4u8 {
+            let polys = special_polygons(shape);
+            assert_eq!(polys.len(), 5, "shape {shape} polygon count");
+            for (index, polygon) in polys.iter().enumerate() {
+                assert_eq!(polygon.bit, 1 << index);
+                assert_eq!(polygon.ref_slot as usize, index);
+                assert_eq!(polygon.is_top, index == 4);
+            }
+        }
+        for shape in 5..=8u8 {
+            let polys = special_polygons(shape);
+            assert_eq!(polys.len(), 8, "shape {shape} polygon count");
+            for (index, polygon) in polys.iter().enumerate() {
+                assert_eq!(polygon.bit, 1 << index);
+                assert_eq!(polygon.ref_slot as usize, index);
+                assert_eq!(polygon.is_top, index >= 6);
+            }
+        }
     }
 }

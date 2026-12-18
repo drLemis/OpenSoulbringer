@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 
+use opensoulbringer::app::common::draw_session_dialogue_overlay_with_options;
 use opensoulbringer::dialogue::{
     ProfileRegistry, TextDictionary, VoicePartMap, load_stage1_dictionary, voice_file_name,
     voice_file_path,
 };
+use opensoulbringer::renderer::{Color, RenderConfig, Renderer};
+use opensoulbringer::session::{GameSession, SessionConfig};
+use opensoulbringer::text::{DialogueRenderOptions, TextUiAssets};
 
 #[test]
 #[ignore = "requires original game data; set SOULBRINGER_GAME_DIR to run"]
@@ -68,4 +72,73 @@ fn dialogue_real_english_dictionary_and_profiles_resolve_eriv_and_ash_lines() {
 
     let empty = TextDictionary::new();
     assert!(empty.is_empty());
+}
+
+#[test]
+#[ignore = "requires original game data; set SOULBRINGER_GAME_DIR to run"]
+fn dialogue_real_portrait_loads_caches_and_draws_without_placeholder() {
+    let Ok(root) = std::env::var("SOULBRINGER_GAME_DIR") else {
+        eprintln!("skipped: SOULBRINGER_GAME_DIR is not set");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mut session =
+        GameSession::new(SessionConfig::new(&root).with_seed(0)).expect("session");
+    session
+        .dialogue_mut()
+        .say("ah2003", None)
+        .expect("start Allis dialogue line");
+    let view = session.dialogue_view();
+    let portrait = view.portrait.clone();
+    assert_eq!(
+        portrait.as_deref().map(str::to_ascii_lowercase),
+        Some("allis.bin".to_owned())
+    );
+
+    let mut renderer =
+        Renderer::new(&RenderConfig::headless(640, 480)).expect("headless renderer");
+    let assets =
+        TextUiAssets::load(&mut renderer, &root.join("data")).expect("load UI assets");
+    let texture = assets
+        .portrait_texture(&mut renderer, portrait.as_deref())
+        .expect("upload allis.bin portrait");
+    assert_eq!(
+        assets.portrait_texture(&mut renderer, portrait.as_deref()),
+        Some(texture),
+        "second request should reuse the cached portrait texture"
+    );
+    assert_eq!(
+        assets.portrait_texture(&mut renderer, Some("mmm_missing.bin")),
+        None
+    );
+
+    // Draw the overlay twice and ensure the portrait region is not the
+    // placeholder fill (26, 24, 34) or border.
+    renderer.begin_frame().expect("begin frame");
+    renderer.clear(Color::BLACK).expect("clear");
+    draw_session_dialogue_overlay_with_options(
+        &mut renderer,
+        &session,
+        Some(&assets),
+        None,
+        false,
+        DialogueRenderOptions::default(),
+    )
+    .expect("draw dialogue overlay");
+    let frame = renderer.end_frame().expect("end frame");
+    let mut has_portrait_color = false;
+    for y in 24..158 {
+        for x in 475..610 {
+            let at = ((y * frame.width() + x) * 4) as usize;
+            let pixel = &frame.pixels()[at..at + 4];
+            if pixel[0] > 120 && pixel[1] > 90 && pixel[2] < 120 {
+                has_portrait_color = true;
+            }
+        }
+    }
+    assert!(
+        has_portrait_color,
+        "Allis portrait should draw warm skin/hat colors over the placeholder"
+    );
+    assets.release(&mut renderer);
 }

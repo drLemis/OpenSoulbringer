@@ -162,9 +162,11 @@ For cell `(x,y)` the quad corners are the neighboring cell entries:
 - Winding cull uses the original `sy_up` test:
   `(v0.x-v2.x)*(v0.y-v1.y) < (v0.x-v1.x)*(v0.y-v2.y)`.
 
-### `.spt` special cells (0 and 9)
+### `.spt` special cells (types 0..9)
 
-The type dispatch in `0x004fb4fc` was re-checked for the box cases:
+The type dispatch in `0x004fb4fc` is reconstructed for all ten shape types.
+Types 1..8 keep their normal terrain quad underneath and add clipped special
+geometry over it; only type 0 suppresses the normal quad.
 
 - **Type 9** (`0x50545d` branch) draws one full top quad using
   `.spg[refs[4]]` and corner heights `cell.height + corner_dy[0..3]`, corners
@@ -179,16 +181,30 @@ The type dispatch in `0x004fb4fc` was re-checked for the box cases:
   - Base corners use the normal corner projection entries (neighbor cell
     base heights); wall UVs are the four corners of the selected `.spg`
     record in that vertex order; material is the `.spg` tpage low byte.
-- Top/wall vertex shades use the corresponding normal corner entry shade, as
-  the original block copies the `+0x14` shade dwords from the normal
-  projection table into the special polygon vertex records.
+- **Types 1..4** are clipped strips. The top uses the four clipped top
+  vertices with `refs[4]` (bit `0x10`); `refs[0..3]` are the clipped outer
+  walls selected by bits `0x01..0x08`. Type 1 clips `y < Y0+A`, type 2
+  `x > X1-B`, type 3 `y > Y1-A`, and type 4 `x < X0+B`. Boundary base
+  vertices use `.spt` height offsets at `0x18/0x1a`; full outer corners use
+  the neighbor-cell projection entries.
+- **Types 5..8** are L-shaped corner regions. The six top boundary points
+  split into two top quads using `refs[6]` and `refs[7]` (bits `0x40` and
+  `0x80`). `refs[0..5]` (bits `0x01..0x20`) are the four clipped outer walls
+  plus two inner cliff walls. Top/boundary heights use signed `.spt` offsets
+  at `0x10..0x1b` and base cliff heights use offsets `0x1c`, `0x1e`, `0x20`.
+  The EXE branches map type 5 to `y < Y0+A || x < X0+B`, type 6 to
+  `y < Y0+A || x > X1-B`, type 7 to `y > Y1-A || x > X1-B`, and type 8 to
+  `y > Y1-A || x < X0+B`. (The shape 7/8 `fx` direction in
+  `ghidra/notes/world-load.md` is swapped relative to both the renderer
+  branch `0x50273f`/`0x503dc6` and the height lookup `0x5d6e1c` branches.)
+- Top/wall vertex shades use the corresponding normal corner entry shade.
+  The original blocks copy the `+0x14` shade dwords from the corner
+  projection table into each polygon vertex record (including the interior
+  boundary vertices).
 - `eriv` arrival road tiles (`spt 204..207`, type 9) resolve `.spg[refs[4]]`:
   for `(77,17)` `refs=(0,14,1,0,2)`, so the top uses `spg[2]` (`tpage 0`),
   not `refs[0]`. Allis's hut wall cells (`60..64, 11..14`) use type `0`
   refs such as `spg[139/130]` (`tpage 15`, window/plank region) for walls.
-- Types `1..8`: the per-type clipped polygons in `0x004fb4fc` are still not
-  reconstructed in wave 1. Those cells keep their normal quad as the
-  documented fallback and increment `special_types_skipped`.
 
 ### Shade and distance fade
 

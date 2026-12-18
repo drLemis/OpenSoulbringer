@@ -32,6 +32,8 @@ fn write_synthetic_terrain_assets(fixture: &Fixture) {
     fixture.write("data/RPG.PAL", &palette);
     fixture.write("data/tpage0.bin", &vec![1u8; 65_536]);
     fixture.write("data/tpage1.bin", &vec![2u8; 65_536]);
+    // The demo map's shape-7 special cell references `.spg[1]` (tpage 5).
+    fixture.write("data/tpage5.bin", &vec![2u8; 65_536]);
 }
 
 fn terrain_fixture() -> Fixture {

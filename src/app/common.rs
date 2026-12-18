@@ -687,7 +687,9 @@ pub fn draw_session_dialogue_overlay_with_options(
     let Some(assets) = ui else {
         return Ok(());
     };
-    if let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
+    if let Some(mut dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
+        let portrait = session.dialogue_view().portrait;
+        dialogue.portrait_texture = assets.portrait_texture(renderer, portrait.as_deref());
         draw_dialogue_screen_with_options(renderer, assets, &dialogue, &render_options)
             .map_err(|error| error.to_string())?;
     }
@@ -709,7 +711,9 @@ pub fn draw_session_overlays_with_options(
     };
     let hud = hud_view_from_session(session);
     draw_hud_screen(renderer, assets, &hud).map_err(|error| error.to_string())?;
-    if let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
+    if let Some(mut dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) {
+        let portrait = session.dialogue_view().portrait;
+        dialogue.portrait_texture = assets.portrait_texture(renderer, portrait.as_deref());
         draw_dialogue_screen_with_options(renderer, assets, &dialogue, &render_options)
             .map_err(|error| error.to_string())?;
     }

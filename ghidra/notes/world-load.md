@@ -240,8 +240,8 @@ Slope tile (`tile+0x2a != 0`):
   - `4`: `fx < B`
   - `5`: `fy < A || fx < B`
   - `6`: `fy < A || fx > 256 - B`
-  - `7`: `fy > 256 - A || fx < B`
-  - `8`: `fy > 256 - A || fx > 256 - B`
+  - `7`: `fy > 256 - A || fx > 256 - B` (renderer `0x50273f` and height lookup `0x5d70af`)
+  - `8`: `fy > 256 - A || fx < B` (renderer `0x503dc6` and height lookup `0x5d7127`)
   Otherwise the code falls back to the flat-tile bilinear formula.
 
 ## 3. Collision, walkability, invisibility, areas, and queries

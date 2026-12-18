@@ -11,7 +11,9 @@ use opensoulbringer::render3d::Render3dError;
 use opensoulbringer::render3d::camera::{
     Camera, Projection, ScreenMapping, default_camera, save_camera_from_slot,
 };
-use opensoulbringer::render3d::compose::{CharacterPose, FullFrameOptions, render_full_frame};
+use opensoulbringer::render3d::compose::{
+    CharacterPose, FullFrameOptions, SnowOptions, render_full_frame,
+};
 use opensoulbringer::render3d::terrain::{ShadeOptions, TerrainRenderOptions, render_terrain};
 use opensoulbringer::renderer::RgbaFrame;
 use opensoulbringer::world::WorldMap;
@@ -195,6 +197,7 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     assert_eq!(save_stats.normal_cells, 838);
     assert_eq!(save_stats.special_top_quads, 22);
     assert_eq!(save_stats.special_walls, 9);
+    assert_eq!(save_stats.special_types_skipped, 0);
     assert_eq!(save_stats.triangles_emitted, 1736);
     assert!(save_stats.pages.contains(&0));
     assert!(save_stats.pages.contains(&10));
@@ -215,10 +218,11 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         .expect("save eriv_default_camera.png");
     assert_eq!(default_stats.cells_considered, 33 * 33);
     assert_eq!(default_stats.normal_cells, 1079);
-    assert_eq!(default_stats.special_top_quads, 0);
-    assert_eq!(default_stats.special_walls, 0);
-    assert_eq!(default_stats.triangles_emitted, 2144);
-    assert_eq!(default_stats.pages, vec![0, 1, 2, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(default_stats.special_top_quads, 11);
+    assert_eq!(default_stats.special_walls, 13);
+    assert_eq!(default_stats.special_types_skipped, 0);
+    assert_eq!(default_stats.triangles_emitted, 2192);
+    assert_eq!(default_stats.pages, vec![0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 15]);
     assert!(nonblack_pixels(&default_frame) > 20_000);
 
     let (capture_frame, capture_stats) =
@@ -230,6 +234,7 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     assert!(capture_stats.normal_cells > 500);
     assert!(capture_stats.special_top_quads > 10);
     assert!(capture_stats.special_walls > 5);
+    assert_eq!(capture_stats.special_types_skipped, 0);
     assert!(capture_stats.triangles_emitted > 1000);
     assert!(capture_stats.pages.contains(&0));
     assert!(capture_stats.pages.contains(&13));
@@ -339,4 +344,78 @@ fn eriv_full_frames_with_objects_character_snow_and_hud() {
             None => eprintln!("metrics unavailable (python/Pillow not found)"),
         }
     }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_smithy_clipped_special_shapes_have_no_side_gap() {
+    let (root, world) = load_eriv();
+    let cells = [(51u32, 91u32), (54, 91)];
+    let expected_shapes = [4u8, 2];
+    for ((x, y), expected_shape) in cells.iter().zip(expected_shapes) {
+        let cell = world.cell(*x, *y).expect("smithy cell");
+        assert_ne!(cell.has_spt, 0);
+        let record = world.spt_record(cell.spt_id as usize).expect("spt record");
+        assert_eq!(record.shape_type, expected_shape);
+    }
+
+    let options = FullFrameOptions {
+        draw_objects: true,
+        character: None,
+        hud: None,
+        snow: SnowOptions {
+            enabled: false,
+            ..SnowOptions::default()
+        },
+        ..FullFrameOptions::default()
+    };
+    let cameras = [
+        Camera::new([15848.0, 25000.0, 2548.0], [14336.0, 23552.0, 500.0]),
+        Camera::new([12824.0, 25000.0, 2548.0], [14336.0, 23552.0, 500.0]),
+    ];
+    for camera in cameras {
+        let (frame, stats) =
+            render_full_frame(&root, &world, camera, &options).expect("smithy full frame");
+        assert_eq!(stats.terrain.special_types_skipped, 0);
+        assert!(stats.terrain.special_top_quads >= 30);
+        assert!(stats.terrain.special_walls >= 40);
+        // The smithy occupies the center of both 45-degree views. The old
+        // fallback left a black side gap here; full geometry plus objects
+        // must cover it almost completely.
+        let mut black = 0usize;
+        let mut total = 0usize;
+        for y in 80..340 {
+            for x in 120..520 {
+                let index = ((y * frame.width() + x) * 4) as usize;
+                let pixel = &frame.pixels()[index..index + 4];
+                if pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 {
+                    black += 1;
+                }
+                total += 1;
+            }
+        }
+        assert!(
+            black * 20 < total,
+            "smithy view has {black}/{total} black pixels in its central region"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn tpalace_l_shaped_cells_emit_clipped_polygons() {
+    let root = game_root();
+    let world = WorldMap::load_identifier(&root, "tpalace", None).expect("load tpalace");
+    for (x, y, shape) in [(58u32, 108u32, 5u8), (59, 108, 6), (59, 109, 7)] {
+        let cell = world.cell(x, y).expect("tpalace cell");
+        let record = world.spt_record(cell.spt_id as usize).expect("spt record");
+        assert_eq!(record.shape_type, shape);
+    }
+    let camera = Camera::new([16744.0, 29224.0, 3776.0], [15232.0, 27776.0, 1728.0]);
+    let (frame, stats) = render_terrain(&root, &world, camera, &TerrainRenderOptions::default())
+        .expect("tpalace render");
+    assert_eq!(stats.special_types_skipped, 0);
+    assert!(stats.special_top_quads >= 100);
+    assert!(stats.special_walls >= 150);
+    assert!(nonblack_pixels(&frame) > 150_000);
 }

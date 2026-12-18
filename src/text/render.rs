@@ -5,9 +5,10 @@
 //! are present; missing optional art falls back to documented placeholder
 //! rectangles and labels.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::SubtitleContrast;
 use crate::data::b16::RawPage;
@@ -93,6 +94,12 @@ pub struct TextUiAssets {
     pub main_menu_background: Option<TextureId>,
     /// Localized strings from optional `e_panel.uni` and `Stage1.uni`.
     pub localizer: Localizer,
+    /// Game `data` directory containing `ports/` for dialogue portraits.
+    data_dir: PathBuf,
+    /// Uploaded portrait page textures keyed by lowercased file name.
+    /// `None` records a missing optional portrait so each frame does not
+    /// retry the file lookup.
+    portrait_cache: RefCell<BTreeMap<String, Option<TextureId>>>,
 }
 
 impl TextUiAssets {
@@ -146,6 +153,8 @@ impl TextUiAssets {
             textures,
             main_menu_background,
             localizer,
+            data_dir: data_dir.to_path_buf(),
+            portrait_cache: RefCell::new(BTreeMap::new()),
         })
     }
 
@@ -165,6 +174,7 @@ impl TextUiAssets {
             atlas,
             textures,
             main_menu_background,
+            portrait_cache,
             ..
         } = self;
         atlas.release(renderer);
@@ -174,6 +184,53 @@ impl TextUiAssets {
         for texture in textures.values().copied() {
             let _ = renderer.release_texture(texture);
         }
+        for texture in portrait_cache
+            .into_inner()
+            .into_values()
+            .flatten()
+        {
+            let _ = renderer.release_texture(texture);
+        }
+    }
+
+    /// Resolve and upload a dialogue portrait from `data/ports/` (cached by
+    /// case-insensitive file name). Returns `None` when the requested file is
+    /// absent or malformed so the dialogue view keeps its placeholder box.
+    pub fn portrait_texture(
+        &self,
+        renderer: &mut Renderer,
+        file: Option<&str>,
+    ) -> Option<TextureId> {
+        let file = file?.trim();
+        if file.is_empty() {
+            return None;
+        }
+        let key = file.to_ascii_lowercase();
+        if let Some(cached) = self.portrait_cache.borrow().get(&key) {
+            return *cached;
+        }
+        let texture = self.load_portrait_texture(renderer, file);
+        self.portrait_cache.borrow_mut().insert(key, texture);
+        texture
+    }
+
+    fn load_portrait_texture(
+        &self,
+        renderer: &mut Renderer,
+        file: &str,
+    ) -> Option<TextureId> {
+        let file_name = Path::new(file).file_name()?.to_str()?;
+        let ports_dir = self.data_dir.join("ports");
+        let path = find_file_case_insensitive(&ports_dir, file_name).ok()?;
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("b16"))
+        {
+            let bytes = fs::read(&path).ok()?;
+            return renderer.create_texture_b16_page(&bytes).ok();
+        }
+        self.upload_palette_page(renderer, &path).ok()
     }
 
     /// Upload one 8-bit 256 x 256 page file (for example a portrait `.bin`)
