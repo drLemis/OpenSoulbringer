@@ -706,8 +706,28 @@ fn scripted_cutscene_moves_and_animates_during_waits_and_captures() {
     );
 
     // Arrival completes the controller and releases UUComplete, but the script
-    // still resumes on the next tick.
-    session.tick();
+    // still resumes on the next tick. Walk speed is calibrated to 48 units per
+    // 100 ms tick, so the 430-unit trip spans several ticks.
+    assert!(
+        session.player_input_locked(),
+        "scripted MoveC locks player input while ALLIS moves"
+    );
+    let mut arrival_ticks = 2usize;
+    let mut last_position = tick_two_position;
+    while session.dialogue().has_pending_control("ALLIS") && arrival_ticks < 32 {
+        session.tick();
+        arrival_ticks += 1;
+        let current = character_position(&session, "ALLIS");
+        assert_ne!(
+            current, last_position,
+            "MoveC must keep advancing toward pFAR on tick {arrival_ticks}"
+        );
+        last_position = current;
+    }
+    assert!(
+        arrival_ticks >= 8,
+        "calibrated walk speed must not teleport across the map in {arrival_ticks} ticks"
+    );
     assert!(!session.dialogue().has_pending_control("ALLIS"));
     assert!(session.flag("gg_step_capture").is_none());
     assert!(session.game_snapshot().scripts.pending_job.is_some());
@@ -1049,6 +1069,123 @@ fn scripted_cutscene_skip_cancels_sequence_cleans_up_and_resumes_play() {
     assert_eq!(first.0, second.0, "skip path replay must be deterministic");
     assert_eq!(first.1, second.1);
     assert!(first.2 && second.2);
+}
+
+#[test]
+fn scripted_cutscene_locks_player_input_moves_actors_and_restores_control() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
+            "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
+            "618,118,0.0,64,64\r\npFAR\r\nNULL\r\n",
+        ),
+    );
+    let script = concat!(
+        "VIG PlayerLockProbe FALSE\n",
+        " Add gg_lock_started\n",
+        " Widescreen TRUE\n",
+        " PlayerControl off\n",
+        " MoveC ALLIS pFAR\n",
+        " UUComplete ALLIS\n",
+        " Add gg_lock_move_done\n",
+        " Widescreen FALSE\n",
+        " PlayerControl on\n",
+        " Add gg_lock_done\n",
+        "END\n",
+    );
+
+    // Skip mid-cutscene releases the lock and resets PlayerControl/Widescreen.
+    let mut skipped = make_session(&fixture, 88);
+    skipped.load_map("demo").expect("load demo");
+    spawn_character(&mut skipped, "ALLIS", 150, 150);
+    skipped
+        .load_script_source("player_lock.s", script)
+        .expect("load lock script");
+    skipped
+        .run_vig_now("PlayerLockProbe")
+        .expect("run lock probe");
+    assert!(skipped.player_input_locked());
+    assert!(!skipped.dialogue().player_control());
+    assert!(skipped.dialogue().widescreen());
+    let start = skipped
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    for _ in 0..4 {
+        skipped.tick();
+    }
+    let moved = skipped
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    assert_ne!(
+        (moved.x, moved.y),
+        (start.x, start.y),
+        "scripted MoveC must keep moving ALLIS while player input is locked"
+    );
+    assert!(skipped.player_input_locked());
+    assert!(skipped.player_script_controlled() || skipped.cutscene_active());
+    assert!(skipped.skip_cutscene(), "skip cancels active cutscene");
+    assert!(skipped.dialogue().player_control());
+    assert!(!skipped.dialogue().widescreen());
+    assert!(!skipped.player_input_locked());
+    let stopped = skipped
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    skipped.tick();
+    let after_skip = skipped
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    assert_eq!(
+        (after_skip.x, after_skip.y),
+        (stopped.x, stopped.y),
+        "skip stops scripted movement"
+    );
+    assert_eq!(skipped.script_errors(), &[]);
+
+    // Normal completion restores the flags at the end of the scripted scene.
+    let mut completed = make_session(&fixture, 89);
+    completed.load_map("demo").expect("load demo");
+    spawn_character(&mut completed, "ALLIS", 150, 150);
+    completed
+        .load_script_source("player_lock.s", script)
+        .expect("load lock script");
+    completed
+        .run_vig_now("PlayerLockProbe")
+        .expect("run lock probe");
+    let mut ticks = 0usize;
+    while completed.flag("gg_lock_done").is_none() && ticks < 64 {
+        assert!(completed.player_input_locked(), "locked at tick {ticks}");
+        assert!(completed.player_is_alive());
+        completed.tick();
+        ticks += 1;
+    }
+    assert!(ticks >= 8, "calibrated MoveC must span several ticks");
+    assert!(completed.flag("gg_lock_move_done").is_some());
+    assert!(completed.flag("gg_lock_done").is_some());
+    assert!(!completed.player_input_locked());
+    assert!(completed.dialogue().player_control());
+    assert!(!completed.dialogue().widescreen());
+    let arrived = completed
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS")
+        .position;
+    let dx = i32::from(arrived.x) - 650;
+    let dy = i32::from(arrived.y) - 150;
+    assert!(
+        dx * dx + dy * dy <= 70 * 70,
+        "scripted MoveC must reach pFAR while player input is locked"
+    );
+    assert_eq!(completed.script_errors(), &[]);
 }
 
 #[test]

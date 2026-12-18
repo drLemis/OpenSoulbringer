@@ -88,10 +88,16 @@ use super::window_state::{
 };
 
 const TICK_MS: u64 = 100;
-const MOVE_STEP_FIXED: f32 = 96.0;
+/// Normal walking step in 24.8 fixed world units per 100 ms session tick.
+///
+/// Calibrated against the source controller speeds (2000/2500 units/s scaled
+/// by 0.24 to 480/600 units/s at the 100 ms tick) so normal walking is not
+/// sprint speed. The previous 96-unit step (960 units/s) crossed almost four
+/// 256-unit map cells per second.
+const MOVE_STEP_FIXED: f32 = 48.0;
 /// Running world step per tick while Shift, Always Run, CapsLock, or a
-/// double-click run click is active.
-const RUN_STEP_FIXED: f32 = 144.0;
+/// double-click run click is active (1.5x walking speed, 720 units/s).
+const RUN_STEP_FIXED: f32 = 72.0;
 /// Stop click/hold movement inside this world-unit distance of the target.
 const CLICK_ARRIVAL_RADIUS: f32 = 4.0;
 /// Two ground clicks within this interval and canvas distance count as a
@@ -142,6 +148,39 @@ fn movement_step_with_run(input: (f32, f32), camera: Option<Camera>, run: bool) 
         (world_x * step).round() as i32,
         (world_y * step).round() as i32,
     )
+}
+
+/// Keyboard movement delta for one 100 ms tick. Returns `(0, 0)` when player
+/// input is locked (cutscene, dialogue, `PlayerControl off`, blocked screen) or
+/// the player is dead.
+pub fn player_keyboard_step(
+    input: (f32, f32),
+    camera: Option<Camera>,
+    run: bool,
+    locked: bool,
+    dead: bool,
+) -> (i32, i32) {
+    if locked || dead {
+        return (0, 0);
+    }
+    movement_step_with_run(input, camera, run)
+}
+
+/// Click/hold movement delta for one 100 ms tick. Returns `None` when player
+/// input is locked, the player is dead, or the destination is inside the
+/// arrival radius.
+pub fn player_click_step(
+    player: [f32; 2],
+    target: [f32; 2],
+    run: bool,
+    locked: bool,
+    dead: bool,
+) -> Option<(i32, i32)> {
+    if locked || dead {
+        return None;
+    }
+    let step = click_move_step(player, target, run);
+    (step != (0, 0)).then_some(step)
 }
 
 /// Convert a pointer in 640x480 UI canvas units to renderer output pixels.
@@ -1821,12 +1860,17 @@ impl GameWindowApp {
         self.sync_cursor_visibility();
     }
 
-    fn dialogue_is_active(&self) -> bool {
-        self.session.dialogue().menu_active() || self.session.dialogue().is_speaking()
+    /// True while player-initiated movement and world clicks must be
+    /// suppressed: active cutscene/scripted control, `PlayerControl off`,
+    /// dialogue speech/choice, or an open blocking screen/panel.
+    fn player_input_locked(&self) -> bool {
+        !self.screens.is_empty()
+            || self.session.combo_editor().open()
+            || self.session.player_input_locked()
     }
 
     fn perform_player_attack(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = self.session.player_attack_current();
@@ -1835,7 +1879,7 @@ impl GameWindowApp {
     }
 
     fn perform_player_interact(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = self.session.interact_nearest_world();
@@ -1844,7 +1888,7 @@ impl GameWindowApp {
     }
 
     fn perform_player_examine(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = self.session.examine_nearest_world();
@@ -1853,7 +1897,7 @@ impl GameWindowApp {
     }
 
     fn perform_player_take_all(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let Some(container) = self.session.open_container().map(|view| view.container) else {
@@ -1866,7 +1910,7 @@ impl GameWindowApp {
     }
 
     fn perform_player_use_key(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = self.session.use_key_on_nearest_door();
@@ -1875,7 +1919,7 @@ impl GameWindowApp {
     }
 
     fn perform_player_drop(&mut self) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = self.session.drop_first_inventory_item("P");
@@ -1902,7 +1946,7 @@ impl GameWindowApp {
     }
 
     fn perform_target_action(&mut self, action: InputAction) {
-        if self.dialogue_is_active() {
+        if self.player_input_locked() {
             return;
         }
         let outcome = match action {
@@ -2350,7 +2394,7 @@ impl GameWindowApp {
         let actions = self.bindings.actions_for_key(code);
         let slot_override = if self.in_game
             && self.screens.is_empty()
-            && !self.dialogue_is_active()
+            && !self.player_input_locked()
         {
             actions.iter().find_map(|action| match action {
                 InputAction::ActivateActionSlot(slot) => {
@@ -2372,7 +2416,7 @@ impl GameWindowApp {
             )
         });
         let route_target_action =
-            if self.in_game && self.screens.is_empty() && !self.dialogue_is_active() {
+            if self.in_game && self.screens.is_empty() && !self.player_input_locked() {
                 target_action.filter(|_| {
                     let conflicts_with_movement = actions.iter().any(|action| {
                         matches!(
@@ -2977,6 +3021,10 @@ impl GameWindowApp {
             self.left_button_down = false;
             return;
         }
+        if self.player_input_locked() {
+            self.reset_click_move();
+            return;
+        }
         let cutscene = self.session.cutscene_active();
         let hover = self.hover_at_cursor();
         let hover_target = hover
@@ -3048,7 +3096,7 @@ impl GameWindowApp {
             self.hovered_target = None;
         } else {
             self.hovered_dialogue_row = None;
-            self.hovered_target = if self.dialogue_is_active() {
+            self.hovered_target = if self.player_input_locked() {
                 None
             } else {
                 self.hovered_target_at_cursor()
@@ -3064,30 +3112,29 @@ impl GameWindowApp {
             return;
         }
         let dead_player = !self.session.player_is_alive();
-        if dead_player {
+        let movement_locked = self.player_input_locked();
+        if dead_player || movement_locked {
             self.reset_click_move();
         }
         let shift_held = self.shift_held();
         let keyboard_run = self.run_state.should_run(shift_held);
-        let input = if dead_player {
+        let input = if dead_player || movement_locked {
             (0.0, 0.0)
         } else {
             self.bindings.movement_input(&self.held_keys)
         };
-        if !dead_player && (input.0 != 0.0 || input.1 != 0.0) {
+        if !movement_locked && (input.0 != 0.0 || input.1 != 0.0) {
             self.click_destination = None;
             self.click_run = false;
             let camera = self.active_movement_camera();
-            let (step_x, step_y) = movement_step_with_run(input, camera, keyboard_run);
+            let (step_x, step_y) =
+                player_keyboard_step(input, camera, keyboard_run, movement_locked, dead_player);
             if (step_x != 0 || step_y != 0) && self.session.move_player(step_x, step_y) {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.clear_zoom();
                 }
             }
-        } else if dead_player
-            || self.session.cutscene_active()
-            || self.dialogue_is_active()
-        {
+        } else if dead_player || movement_locked {
             self.click_destination = None;
             self.click_run = false;
         } else {
@@ -3099,24 +3146,29 @@ impl GameWindowApp {
             if let Some(destination) = self.click_destination {
                 if let Some(player) = self.player_ground_point() {
                     let run = self.run_state.should_run(shift_held) || self.click_run;
-                    let (step_x, step_y) = click_move_step(player, destination, run);
-                    if step_x == 0 && step_y == 0 {
-                        self.click_destination = None;
-                        self.click_run = false;
-                    } else if self.session.move_player(step_x, step_y) {
-                        if let Some(arbiter) = self.camera_arbiter.as_mut() {
-                            arbiter.clear_zoom();
-                        }
-                        if let Some(moved) = self.player_ground_point() {
-                            let dx = destination[0] - moved[0];
-                            let dy = destination[1] - moved[1];
-                            if dx * dx + dy * dy <= CLICK_ARRIVAL_RADIUS * CLICK_ARRIVAL_RADIUS {
-                                self.click_destination = None;
-                                self.click_run = false;
+                    if let Some((step_x, step_y)) =
+                        player_click_step(player, destination, run, movement_locked, dead_player)
+                    {
+                        if self.session.move_player(step_x, step_y) {
+                            if let Some(arbiter) = self.camera_arbiter.as_mut() {
+                                arbiter.clear_zoom();
                             }
+                            if let Some(moved) = self.player_ground_point() {
+                                let dx = destination[0] - moved[0];
+                                let dy = destination[1] - moved[1];
+                                if dx * dx + dy * dy
+                                    <= CLICK_ARRIVAL_RADIUS * CLICK_ARRIVAL_RADIUS
+                                {
+                                    self.click_destination = None;
+                                    self.click_run = false;
+                                }
+                            }
+                        } else {
+                            // Blocked by collision/walkability: stop deterministically.
+                            self.click_destination = None;
+                            self.click_run = false;
                         }
                     } else {
-                        // Blocked by collision/walkability: stop deterministically.
                         self.click_destination = None;
                         self.click_run = false;
                     }
@@ -3395,7 +3447,9 @@ impl ApplicationHandler for GameWindowApp {
                 ..
             } => {
                 if state == ElementState::Pressed {
-                    self.left_button_down = self.in_game && self.screens.is_empty();
+                    self.left_button_down = self.in_game
+                        && self.screens.is_empty()
+                        && !self.player_input_locked();
                     self.handle_mouse_click(event_loop);
                 } else {
                     self.left_button_down = false;
@@ -4304,16 +4358,58 @@ mod tests {
         assert_eq!(opposite, (0.0, 0.0));
 
         // Static/fallback movement keeps the original fixed world axes.
-        assert_eq!(movement_step(forward, None), (0, -96));
-        assert_eq!(movement_step(diagonal, None), (68, -68));
+        assert_eq!(movement_step(forward, None), (0, -48));
+        assert_eq!(movement_step(diagonal, None), (34, -34));
 
         let base = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0]);
         // Yaw 90 degrees moves W/Up toward +X.
         let yaw_90 = base.with_yaw(FRAC_PI_2);
-        assert_eq!(movement_step(forward, Some(yaw_90)), (96, 0));
+        assert_eq!(movement_step(forward, Some(yaw_90)), (48, 0));
         // The same fixed diagonal length stays normalized after rotation.
         let (diagonal_x, diagonal_y) = movement_step(diagonal, Some(yaw_90));
-        assert_eq!((diagonal_x, diagonal_y), (68, 68));
+        assert_eq!((diagonal_x, diagonal_y), (34, 34));
+    }
+
+    #[test]
+    fn player_walk_and_run_steps_are_calibrated_and_lockable() {
+        use super::{click_move_step, player_click_step, player_keyboard_step};
+
+        let forward = (0.0, -1.0);
+        assert_eq!(
+            player_keyboard_step(forward, None, false, false, false),
+            (0, -48)
+        );
+        let run_step = player_keyboard_step(forward, None, true, false, false);
+        assert_eq!(run_step, (0, -72));
+        assert!(run_step.1.abs() > 48, "run must be clearly faster than walk");
+        // Locked cutscene/dialogue/PlayerControl off and dead players cannot move.
+        assert_eq!(
+            player_keyboard_step(forward, None, false, true, false),
+            (0, 0)
+        );
+        assert_eq!(
+            player_keyboard_step(forward, None, true, false, true),
+            (0, 0)
+        );
+        assert_eq!(click_move_step([0.0, 0.0], [500.0, 0.0], false), (48, 0));
+        assert_eq!(click_move_step([0.0, 0.0], [500.0, 0.0], true), (72, 0));
+        assert_eq!(
+            player_click_step([0.0, 0.0], [500.0, 0.0], false, false, false),
+            Some((48, 0))
+        );
+        assert_eq!(
+            player_click_step([0.0, 0.0], [500.0, 0.0], true, true, false),
+            None
+        );
+        // Input resumes cleanly once the lock is released.
+        assert_eq!(
+            player_keyboard_step(forward, None, false, false, false),
+            (0, -48)
+        );
+        assert_eq!(
+            player_click_step([0.0, 0.0], [500.0, 0.0], false, false, false),
+            Some((48, 0))
+        );
     }
 
     #[test]

@@ -199,10 +199,11 @@ Survey findings:
 - `src/entity/store.rs:1042-1076::EntityStore::tick`: character loop is empty
   (no per-character movement); all character position updates come from AI
   mirror (`src/session/ai_combat.rs:1618-1674`) or direct script writes.
-- `src/ai/engine.rs:1350-1372::update_move_to`: completes when within
+- `src/ai/engine.rs:1465-1475::update_move_to` completes within
   `arrival_radius` (default 70) of destination, otherwise calls
-  `steer_toward`; `steer_toward` (`1419-1558`) moves `speed * dt` per
-  simulation tick (walk 2000, run 2500 units/s; 200/250 units per 100 ms
+  `steer_toward`; `steer_toward` moves `speed * dt` per simulation tick.
+  Source factors are walk `2000`, run `2500` units/s; issue #112 calibrated
+  the defaults to walk `480`, run `600` units/s (`48`/`60` units per 100 ms
   tick), sets facing to `atan2(delta.y, delta.x)`, and sets velocity.
 - `src/ai/script.rs:563-583`: `LookAtTurn`/`LookAtTurnFollow` replace the
   controller stack, unlike `Face` (`555-562`) which only turns immediately.
@@ -287,11 +288,12 @@ presentation clocks, and animation frames while the script VM is suspended on
 `Say`, `GetChoice`, `Wait`, or `UUComplete`:
 
 - `MoveC`/`MoveCDir`: the actor moves along the AI path at the configured
-  walk/run speed (2000/2500 units/s, with the command's optional run/walk
-  mode), updates entity position and facing toward the movement delta every
-  tick, and plays the walk/run clip. The next script command that relies on
-  arrival (`UUComplete`, a dependent `MoveC`, `LookAtTurn`, `Capture`) must
-  wait until the controller stack is idle or is intentionally replaced.
+  walk/run speed (source 2000/2500 units/s, calibrated default 480/600
+  units/s, with the command's optional run/walk mode), updates entity position
+  and facing toward the movement delta every tick, and plays the walk/run
+  clip. The next script command that relies on arrival (`UUComplete`, a
+  dependent `MoveC`, `LookAtTurn`, `Capture`) must wait until the controller
+  stack is idle or is intentionally replaced.
 - `PlaceC`/`MoveC_1tel`: position and facing change immediately (snap), no
   interpolation required for the current model.
 - `LookAtTurn`/`LookAtTurnFollow`/`EngageAndFace`: actor turns to the target

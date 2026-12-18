@@ -221,7 +221,7 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
     let mut seen = [false; 5];
     let mut finished_tick = None;
 
-    for tick in 0..=1700u64 {
+    for tick in 0..=2000u64 {
         let decision = arbiter.resolve(session.map().expect("world"), &session);
         let camera = session.presentation().camera.clone();
         let waiting = session.game_snapshot().scripts.pending_wait;
@@ -385,7 +385,7 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
     }
 
     assert!(
-        finished_tick.is_some_and(|tick| tick <= 1650),
+        finished_tick.is_some_and(|tick| tick <= 1900),
         "ErivFerryVig did not finish: finished_tick={finished_tick:?} errors={:?}",
         session.script_errors()
     );
@@ -394,9 +394,11 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
     assert_eq!(pan_names, vec!["chat"]);
     assert_eq!(cut_renders, 4);
     assert!(pan_final_checked);
+    // Calibrated AI walk speed is 48 units/tick: the ~4872-unit walk to pP_END
+    // spans ~100 ticks, while the shorter Moves complete within the bound.
     assert!(
-        max_character_wait >= 2 && max_character_wait <= 30,
-        "UUComplete Character waits must finish promptly, max={max_character_wait}"
+        max_character_wait >= 8 && max_character_wait <= 130,
+        "UUComplete Character waits must follow calibrated walk pacing, max={max_character_wait}"
     );
     assert_eq!(seen, [true; 5], "missing cutscene movement milestones");
     assert_eq!(p_capture_indices, (0..=9).collect());

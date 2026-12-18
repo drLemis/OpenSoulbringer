@@ -741,7 +741,9 @@ fn ai_snapshot_contains_clock_controllers_paths_targets_and_passthrough() {
     engine
         .handle_script_command("AttackDemo", &["A", "B"], &world)
         .unwrap();
-    engine.run_frames(0.1, 40);
+    // Calibrated walk speed (480 units/s) needs several seconds to cross the
+    // test grid before the attack windup completes.
+    engine.run_frames(0.1, 120);
     let snap = engine.snapshot();
     assert_eq!(snap.queued_attack_requests.len(), 1);
     assert_eq!(
@@ -813,7 +815,11 @@ fn movecdir_sets_arrival_facing_while_movec_does_not() {
     }
     let arrived = engine.actor(actor).unwrap();
     assert!(arrived.is_idle(), "MoveCDir must arrive");
-    assert_eq!(arrived.position, center(6, 1));
+    assert!(
+        arrived.position.distance(center(6, 1)) <= 70.0 + 0.5,
+        "MoveCDir must stop within the arrival radius, got {:?}",
+        arrived.position
+    );
     assert!(normalize_angle(arrived.facing - 1.25).abs() < 1e-4);
 
     // MoveC shares the approach movement but leaves facing at the movement

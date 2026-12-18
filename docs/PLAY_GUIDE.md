@@ -113,9 +113,12 @@ show a hover bracket, and a hostile or selected target uses the fight cursor
 behavior.
 
 A click destination stops at blocked terrain, closed doors, solid objects, and
-blocking characters; it never enters an unwalkable cell. During a cutscene or
-scripted sequence the cursor is the disabled cutscene cursor and world clicks
-do nothing. Dialogue speech and choice menus still consume the left mouse
+blocking characters; it never enters an unwalkable cell. During a cutscene,
+scripted sequence, dialogue speech/choice, or `PlayerControl off` state the
+player cannot walk themselves with the keyboard or mouse, and world clicks do
+nothing; scripted `MoveC`/AI movement still moves actors. The cursor is the
+disabled cutscene cursor, and control returns when the scene/dialogue ends or
+after `.` skip. Dialogue speech and choice menus still consume the left mouse
 button first. Right-button drag still orbits the camera, and movement steps
 use the active camera yaw. A hovered hostile target uses the attack action; a
 non-hostile character posts its interaction topic. The selected target still
@@ -425,7 +428,9 @@ polling without script errors.
   approximations for Fast/Slow/Click. Blood and Effects fields persist in
   `[options]` but no combat gore or effect density renderer consumes them yet.
   Always Run persists in `[options]` and is exposed for the run-state movement
-  hook; the exact original movement speed remains approximate.
+  hook; walk/run steps are calibrated to 48/72 units per 100 ms tick for the
+  player and 48/60 for NPCs, while exact original movement speed curves remain
+  approximate.
 - The journal and credits screens are read-only summaries.
 - The character panel stores the five manual statistics in the verified raw
   stat offsets and applies Strength to melee damage and Speed to the defense
