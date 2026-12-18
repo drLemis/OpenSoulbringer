@@ -353,7 +353,8 @@ fn eriv_full_frames_with_objects_character_snow_and_hud() {
     let character = profile_dir.exists().then(|| CharacterPose {
         profile_dir,
         pages_code: "ER1".to_owned(),
-        rotation: 0.0,
+        // Face the camera (capture camera looks east from the player's front).
+        rotation: std::f32::consts::PI,
         elevation: 1.9635,
         position,
     });
@@ -696,7 +697,9 @@ fn eriv_profiles_render_at_reference_scale_and_bounds() {
     let pc = CharacterProfile::load(&root.join("data").join("PCStage1").join("PCStage1"))
         .expect("load PCStage1");
     assert!(pc.motion.is_some());
-    let pose = CharacterAnimationPose::idle(0.0, 1.9635);
+    // Reference capture player faces the camera (west); `.ty7` rotation 0 is
+    // the front view.
+    let pose = CharacterAnimationPose::idle(std::f32::consts::PI, 1.9635);
     let quads = compose_character_sprites_animated(&pc, &pose, position, camera, (640, 480));
     assert_eq!(quads.len(), 12);
     let mut min_x = f32::INFINITY;

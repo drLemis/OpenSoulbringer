@@ -579,7 +579,9 @@ fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
         if pc_profile.is_dir() {
             return Some(CharacterSetup {
                 profile_dir: pc_profile,
-                rotation: 0.0,
+                // The reference capture camera looks east from the player's
+                // front; the visible player faces the camera (west).
+                rotation: std::f32::consts::PI,
                 elevation: 1.9635,
                 anchor: [267.0, 293.0],
             });
@@ -600,7 +602,8 @@ fn default_character_setup(world: &WorldMap) -> Option<CharacterSetup> {
             }
             return Some(CharacterSetup {
                 profile_dir,
-                rotation: 0.0,
+                // Static reference camera sees the character's front.
+                rotation: std::f32::consts::PI,
                 elevation: 1.9635,
                 anchor: [267.0, 293.0],
             });
