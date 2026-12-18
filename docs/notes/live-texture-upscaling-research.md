@@ -33,6 +33,20 @@ Explicitly **out of scope** and not part of this feature:
 
 The source notes record those frame-level options for completeness only. They are rejected here and must not be added under the texture upscaling feature.
 
+### Quality target
+
+The goal is **reconstruction of the original artwork at higher fidelity**: smooth painted surfaces, clean edges, de-quantized 5-bit gradients, and plausible fine detail that looks like a higher-resolution re-creation of the source texture.
+
+Rule-based pixel-art magnifiers (Scale2x/EPX, MMPX, HQx, xBR/xBRZ) are **not** the target output. They preserve or exaggerate the source block structure (a 256 blocky page becomes a 512/1024 blocky page with rounded steps) and add no detail. They are rejected as the primary result and can only serve as a cheap no-model fallback or preview.
+
+The candidate paths for the actual target are:
+
+1. **Neural super-resolution** per page (detail synthesis models such as Real-ESRGAN, waifu2x, 4x-PixelNDS, or a small custom/retrained model), producing a 4x/8x re-creation.
+2. **Generative repaint** per page (img2img/tile-guided diffusion or a dedicated texture model) that reconstructs the art at high resolution while preserving layout and palette.
+3. **Authored/human-reviewed HD texture pack** as the delivery channel for either model output, keyed per page by content hash.
+
+Classic spatial shaders and mips remain useful only as supporting infrastructure: mips/anisotropic sampling on the resulting high-resolution pages, and alpha-safe filtering.
+
 ## 2. Verdict on the proposal
 
 **Feasible and recommended as the core architecture, with three corrections.** Sources: `texture-upscale-pipeline.md` section 1.1.1, `texture-upscale-classic-shaders.md` "Assessment of per-texture 8x cached upscale proposal", `texture-upscale-neural-modern.md` "Assessment of per-texture 8x cached upscale proposal".
@@ -94,15 +108,15 @@ Sources: `texture-upscale-pipeline.md` section 3.1, `texture-upscale-classic-sha
 |---|---|---|---|---|---|
 | Whole-frame present filter (sharp-bilinear, CAS, FSR 1, NIS) | Every frame | No new source detail. Affects text and HUD. Useful presentation style only. Present sharp-bilinear and integer scale already exist | One fullscreen pass. About 0.2 to 0.8 ms at 1080p (Estimate) | Low. Present shader exists | **Rejected — frame upscaling is out of scope** |
 | Mips plus trilinear and anisotropic filtering | Once per uploaded page, then per draw | Removes distance shimmer and blur at grazing angles. Base level stays 256 and still looks blocky magnified | Small mip overhead. 4/3 of base size | Low. Sampler, bind group, and mip generation changes. Default path must keep one mip and nearest | Required foundation, can stay default-off in parity mode |
-| Lazy per-texture 2x/4x shader cache (compute pass) | Once per page on first use | **Recommended default upscale.** Adds texel resolution and keeps alpha binary. Deterministic per algorithm version | 512 with mips: 80 MiB per 60-page set. 1024 with mips: 320 MiB per 60-page set. LRU budget and source fallback required | Medium. Compute pipeline, cache key by resolved source hash, eviction, invalidation on overwrite. Fragment pass is fallback if storage textures fail | Yes, QoL module, default off |
-| Lazy per-texture neural cache | Once per page, async or offline, with versioned disk cache | Best perceptual result on painted art, but can hallucinate, drift palette, and misread tile seams. No model is trained for Soulbringer 5-bit pages at 8x | 70 ms to 1+ s first-use miss per page. One native 4x tenable with small model and offline pre-generation | High. ONNX DirectML via `ort`, staging copies, optional model pack, non-default Cargo feature, fixed tile geometry for determinism | Yes, later opt-in research tier |
-| Offline HD texture pack keyed by content hash (Dolphin and PCSX2 style) | Offline authoring, load at startup or on demand | Highest possible quality with review. Delivery channel for shader or model output. Tied to decoder and algorithm versions | Disk size, PNG decode, async load, memory cap | Medium-high. Pack format, hashing, async loader | Yes, later delivery channel |
+| Classic pixel-art shader tiers (Scale2x, MMPX, xBR, HQx) | Once per page on first use | Keeps or rounds block structure. **Rejected as target output** (not a fidelity reimplementation) | Cheap; VRAM 512: 80 MiB per 60-page set, 1024: 320 MiB | Low-medium. Compute pipeline, cache key, eviction | Only as optional preview/fallback |
+| Lazy per-texture neural cache (super-resolution/generative) | Once per page, async or offline, with versioned disk cache | **Primary candidate for artwork reconstruction.** Reconstructs edges/detail and smooths 5-bit noise, but can hallucinate, drift palette, and misread tile seams. No model is proven for Soulbringer's art at 4x/8x | 70 ms to 1+ s first-use miss per page depending on model. One native 4x tenable with offline pre-generation or async queue | High. ONNX DirectML via `ort` or external generation, tiled inference, alpha handling, optional model pack, non-default Cargo feature | Primary path, opt-in QoL, default off |
+| Offline HD texture pack keyed by content hash (Dolphin and PCSX2 style) | Offline authoring (model or artist), load at startup or on demand | **Primary practical delivery channel.** Highest possible quality with human review. Tied to decoder and model/algorithm versions | Disk size, PNG decode, async load, memory cap | Medium. Pack format, hashing, async loader, 1024/2048 pages with mips | Yes, opt-in QoL, default off |
 
 Memory reference for a 60-page working set (`texture-upscale-pipeline.md` section 1.1.3): 256 source 15 MiB, 512 with mips 80 MiB, 1024 with mips 320 MiB, 2048 with mips 1,280 MiB. BC7 needs `Features::TEXTURE_COMPRESSION_BC` and mips must be built before compression. The current device requests no features. Start with uncompressed RGBA8.
 
 ## 4. Recommendation and phased plan
 
-**Recommendation: build live texture upscaling as an optional modular QoL feature, default off, with a lazy cached 2x/4x deterministic shader tier as the first upscale path and a later opt-in neural tier.** Keep nearest sampling and the exact current renderer path as the default. Sources agree on this shape: `texture-upscale-classic-shaders.md` "Recommendation", `texture-upscale-neural-modern.md` sections 8.1 and 8.2, `texture-upscale-pipeline.md` sections 1 and 8.
+**Recommendation: build artwork-reconstruction texture upscaling as an optional modular QoL feature, default off. The output must be a higher-fidelity re-creation of the source art (neural super-resolution, generative repaint, or an authored HD pack), not block-preserving pixel-art scaling.** Keep nearest sampling and the exact current renderer path as the default. The practical path starts with an offline quality spike on representative real pages; if a model meets the visual bar, deliver it either as an offline pre-generated HD pack or as a lazy per-page cached neural tier behind a feature-gated runtime, with the source 256 page always as fallback.
 
 ### Architecture contract
 
@@ -116,25 +130,25 @@ Memory reference for a 60-page working set (`texture-upscale-pipeline.md` sectio
 
 ### Phased plan
 
-1. **Phase A: foundation (source tier, mips, samplers).**
+1. **Phase A: offline quality spike (no engine work).**
+   - Decode a benchmark set of representative pages to PNG: terrain/road, roof, object, character cutout sprites, and a few portraits/HUD items (HUD stays excluded from shipping upscale, used only to judge the model).
+   - Run candidate reconstruction models on the set: Real-ESRGAN x4plus, waifu2x, 4x-PixelNDS (export if needed), and a tile-guided diffusion img2img experiment if a model tier is not enough. Compare 4x outputs side by side with the source, nearest, and linear baselines.
+   - Gate: model output clearly reads as a higher-fidelity re-creation (smooth surfaces, clean edges, preserved palette/layout, no invented text or broken cutouts). If no model meets the bar, stop or move to an authored pack; do not ship block-preserving scalers as the result.
+
+2. **Phase B: runtime seam, cache, and fallback plumbing.**
    - Add the resolver, config keys defaulting off, cache stats, and diagnostics. Add a resolved-source log.
-   - Upload source pages with alpha-aware mip chains and add trilinear and anisotropic samplers for world terrain and objects. Keep HUD, fonts, and cursor nearest with one mip level.
-   - Gate: default profile frame hash and `captures/original/` parity checkpoints are byte-identical. The mip profile reduces shimmer on road and roof at 1080p.
+   - Define one cache/pack entry format (header with source hash, tier, kernel/model id and version, alpha, mip count, then payload) so an offline tool and a runtime write the same format.
+   - Key by resolved source (file path, level container page, or `b16s.b16` page), content hash, tier, model/kernel version, alpha mode, and mip count. Never key by material slot. Fallback: requested tier -> smaller tier -> source 256 nearest.
+   - Upload reconstructed pages with alpha-aware mip chains and trilinear/anisotropic samplers for world terrain, objects, and sprites. Keep HUD, fonts, and cursor on source tier and nearest.
+   - Gate: default profile frame hash and `captures/original/` parity checkpoints are byte-identical; off mode allocates nothing and changes nothing.
 
-2. **Phase B: lazy cached 2x shader tier (recommended default when enabled).**
-   - One compute upscaler for 256->512 with deterministic taps and a shape-preserving kernel for sprites and a low-cost crisp kernel for 5-bit shaded pages. Generate mips, preserve binary alpha, and add an LRU VRAM budget (for example 512 MiB default).
-   - Resolve `Tier::Source` for font, cursor, and HUD. Add a content-hash key and one-page-per-frame or budgeted enqueue. Draw the source tier until a page is ready.
-   - Gate: clean-cache byte determinism, two identical replay runs with upscale on, cache within budget, zero diff on HUD and font rectangles versus off. Side-by-side 1080p crops show clear improvement over nearest.
+3. **Phase C: delivery via HD pack or live on-demand neural tier.**
+   - **Pack path (lowest runtime risk):** pre-generate 4x pages offline (or with human cleanup), store in a versioned lossless pack/disk cache, load asynchronously at level load with an optional memory cap. Runtime work is mostly a hash-keyed pack loader + texture resolver.
+   - **Live path:** ONNX Runtime with DirectML through `ort` behind a non-default Cargo feature and optional model pack; tiled inference (64x64 tiles with overlap), RGB reconstructed from premultiplied/alpha-weighted input, binary alpha derived separately, async budgeted queue with source-tier fallback, versioned disk cache. Prefer pre-generation at level load so gameplay never stalls.
+   - Gate: clean-cache determinism for the fixed pack/model; two identical replay runs with upscale on; cache within budget; zero diff on HUD and font rectangles versus off; side-by-side 1080p crops pass visual review; measured first-use hitch and frame time within 60 fps budget.
 
-3. **Phase C: 4x tier and disk cache.**
-   - Add 1024x1024 for outputs at 1080p and above, with pre-generation at level load and a versioned lossless disk cache (one file per page, atomic rename, ignore corrupt entries).
-   - Gate: measured generation hitch and frame time at 640x480, 1024x768, and 1920x1080 within the 60 fps budget. Evict-and-regenerate returns the exact baseline.
-
-4. **Phase D: later opt-in neural tier and HD pack.**
-   - Define one cache entry file format first (header with source hash, tier, kernel id, version, alpha, mip count, then payload) so an offline tool and a runtime write the same format.
-   - Evaluate one small 4x model on a benchmark page set: waifu2x with ONNX weights (MIT confirmed) or 4x-PixelNDS exported to ONNX (best domain match, unproven). Use ONNX Runtime with DirectML through `ort` behind a non-default Cargo feature and an optional model pack. Pre-generate offline and load asynchronously.
-   - Mask or pad rect borders, handle 1-bit alpha separately, and keep the shader tier as fallback. 8x only for a small pinned set or 4K, with a strict cap and optional BC7.
-   - Gate: neural tier beats the shader tier on human crop review without palette drift, border artifacts, or non-binary alpha. No dropped frames. Cache version invalidates cleanly.
+4. **Phase D: optional 8x/4K tier and compression.**
+   - Only for close-up pages, 4K, or model output that genuinely adds detail. Strict cap, optional BC7 (requires `Features::TEXTURE_COMPRESSION_BC`), human review. No 8x cache for all pages.
 
 ### Verification gates against original captures
 
@@ -146,13 +160,14 @@ Memory reference for a 60-page working set (`texture-upscale-pipeline.md` sectio
 ## 5. Open questions and decisions needed
 
 1. **Target tier:** 2x (512), 4x (1024), or both. 8x only for pinned close-up pages and 4K, or drop 8x from the plan. Default VRAM budget: 256, 512, or another value in MiB.
-2. **Kernel policy for 5-bit shaded pages:** accept edge-directed shape rules on all pages, or use shape-preserving rules only on sprites and glyphs and a crisp non-shape texture kernel on terrain and objects. Which single kernel is the default shader tier.
-3. **HUD, font, and cursor handling:** confirm they always stay on source tier with nearest sampling, or allow a separate opt-in HUD upscale tier. This affects text readability and parity gates.
-4. **Neural tier wanted?** Decide whether to fund a research branch at 4x with ONNX DirectML and a model pack. If yes, pick waifu2x (clear license, ONNX, imperfect domain) or 4x-PixelNDS (best domain, unproven, needs export and alpha work). Decide whether an offline pre-generated pack is acceptable only.
-5. **Atlas seam policy:** full-page kernels with local 3x3 taps and accepted seam risk, or rect masks and padded atlas cells at extra VRAM and layout work.
-6. **Alpha policy under filtering and mips:** keep binary alpha with alpha-weighted color, or change blend policy. This choice interacts with `AlphaTest::GREATER_ZERO`.
-7. **Config naming and location:** for example `texture.upscale.enabled`, `tier`, `kernel`, `mipmaps`, `anisotropy`, `lod_bias`, `budget_mib`, `disk_cache`, or a single `texture_upscale = "off" | ...` field. Confirm the keys and whether they are listed in `parity_affecting`.
-8. **Open technical facts to measure:** actual texel-to-pixel ratios via UV derivatives at 1080p and 1440p, kernel time on D3D12 and Vulkan, and whether the windowed render loop reads back every frame.
+2. **Model family:** neural super-resolution (Real-ESRGAN, waifu2x, 4x-PixelNDS, a custom/retrained model), generative repaint (tile-guided diffusion), or an artist-assisted HD pack. Which path should the Phase A spike test first?
+3. **HUD, font, and cursor handling:** confirm they always stay on source tier with nearest sampling, or allow a separate opt-in HUD/texture reconstruction. This affects text readability and parity gates.
+4. **Delivery mode:** offline pre-generated HD pack (lower runtime risk, not live inference) versus live on-demand in-engine neural inference (feature-gated ONNX/DirectML runtime with disk cache). Is live in-engine inference required, or is a model-generated pack acceptable?
+5. **Model choice and licensing:** Real-ESRGAN (BSD-3-Clause), waifu2x (MIT), 4x-PixelNDS (WTFPL/CC0 base, unproven, needs ONNX export), or a diffusion model. Confirm weight license acceptability and model-pack size limits.
+6. **Atlas seam policy:** full-page kernels with local 3x3 taps and accepted seam risk, or rect masks and padded atlas cells at extra VRAM and layout work.
+7. **Alpha policy under filtering and mips:** keep binary alpha with alpha-weighted color, or change blend policy. This choice interacts with `AlphaTest::GREATER_ZERO`.
+8. **Config naming and location:** for example `texture.upscale.enabled`, `tier`, `kernel`, `mipmaps`, `anisotropy`, `lod_bias`, `budget_mib`, `disk_cache`, or a single `texture_upscale = "off" | ...` field. Confirm the keys and whether they are listed in `parity_affecting`.
+9. **Open technical facts to measure:** actual texel-to-pixel ratios via UV derivatives at 1080p and 1440p, inference time per page on this machine, and whether the windowed render loop reads back every frame.
 
 ## 6. Primary references
 
