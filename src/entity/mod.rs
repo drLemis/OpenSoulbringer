@@ -26,10 +26,10 @@ pub mod snapshot;
 pub mod store;
 
 pub use character::{
-    ActorModelState, AiBehaviorMode, Alignment, Character, CharacterAiState, CharacterDefinition,
-    CharacterSpawn, DEFAULT_CHARACTER_MAX_HP, DEFAULT_INVENTORY_CAPACITY,
-    EP_HIGH_LEVEL_THRESHOLD_STEP, EP_LEVEL_THRESHOLDS, EP_LEVEL_UP_POINTS,
-    MAX_CHARACTER_LEVEL, PendingCharacter, WalkMode, ep_level_threshold,
+    ActorModelState, AiBehaviorMode, Alignment, CHARACTER_PANEL_STAT_SLOTS, Character,
+    CharacterAiState, CharacterDefinition, CharacterSpawn, DEFAULT_CHARACTER_MAX_HP,
+    DEFAULT_INVENTORY_CAPACITY, EP_HIGH_LEVEL_THRESHOLD_STEP, EP_LEVEL_THRESHOLDS,
+    EP_LEVEL_UP_POINTS, MAX_CHARACTER_LEVEL, PendingCharacter, WalkMode, ep_level_threshold,
 };
 pub use context::{DeleteScope, EntityContext, EntityMessage, NamedPosition};
 pub use door::{

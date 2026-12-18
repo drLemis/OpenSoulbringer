@@ -230,9 +230,9 @@ impl InputAction {
                 ActionSupport::Handled("combat target selection")
             }
             Self::OpenOptions | Self::PanelBack => ActionSupport::Handled("screen stack routing"),
-            Self::ToggleCharacter => ActionSupport::Unsupported(
-                "character panel is not implemented in this branch (#75)",
-            ),
+            Self::ToggleCharacter => {
+                ActionSupport::Handled("character panel and advancement spending")
+            }
             Self::ToggleCombo => ActionSupport::Unsupported(
                 "combo panel is not implemented in this branch (#70/#75)",
             ),
@@ -1201,8 +1201,7 @@ mod tests {
                 assert!(
                     matches!(
                         action,
-                        InputAction::ToggleCharacter
-                            | InputAction::ToggleCombo
+                        InputAction::ToggleCombo
                             | InputAction::SelectPotionsScrolls
                             | InputAction::SelectMagicBooks
                             | InputAction::SelectRangedWeapons

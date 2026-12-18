@@ -120,6 +120,15 @@ impl DeterministicRng {
     }
 }
 
+/// Reason a visible game-over flow was requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameOverRequest {
+    /// The player character reached zero HP outside the respawn path.
+    PlayerDied,
+    /// A script executed the `GameOver` command.
+    ScriptGameOver,
+}
+
 /// Owned game session state.
 pub struct GameSession {
     config: SessionConfig,
@@ -171,6 +180,15 @@ pub struct GameSession {
     combat_rng: MsVcRand,
     /// Global level-up point counter analogous to `DAT_006b84b4`.
     skill_points: u32,
+    /// Original `DAT_0355632c` player zero-HP respawn-heal switch.
+    player_respawn_on_zero: bool,
+    /// Original `DAT_0357dbd0` generic-death-on-player switch.
+    generic_death_on_player_zero: bool,
+    /// True until the window/replay consumes a player zero-HP game-over flow.
+    player_death_pending: bool,
+    /// True after a death request was consumed, so a held zero HP does not
+    /// reopen the game-over screen every tick.
+    player_death_acknowledged: bool,
     /// Recent item-use outcomes (transient; not saved).
     item_use_log: Vec<ItemUseOutcome>,
     /// Timed effects, statuses, afflictions, bombs, and item hooks (transient;
@@ -302,6 +320,10 @@ impl GameSession {
             combat: CombatState::new(),
             combat_rng,
             skill_points: 0,
+            player_respawn_on_zero: false,
+            generic_death_on_player_zero: false,
+            player_death_pending: false,
+            player_death_acknowledged: false,
             item_use_log: Vec::new(),
             item_effects: ItemEffectRuntime::new(),
             ai_actor_for_character: BTreeMap::new(),
@@ -1187,6 +1209,188 @@ impl GameSession {
         self.skill_points
     }
 
+    /// Original `DAT_0355632c` switch: restore max HP on player zero HP.
+    pub fn player_respawn_on_zero(&self) -> bool {
+        self.player_respawn_on_zero
+    }
+
+    /// Set the player zero-HP respawn-heal switch.
+    pub fn set_player_respawn_on_zero(&mut self, enabled: bool) {
+        self.player_respawn_on_zero = enabled;
+    }
+
+    /// Original `DAT_0357dbd0` switch: let the player use generic death cleanup.
+    pub fn generic_death_on_player_zero(&self) -> bool {
+        self.generic_death_on_player_zero
+    }
+
+    /// Set the generic-death-on-player switch.
+    pub fn set_generic_death_on_player_zero(&mut self, enabled: bool) {
+        self.generic_death_on_player_zero = enabled;
+    }
+
+    /// Apply a character panel commit to the live player character.
+    ///
+    /// `stats` is the final five-stat array in `CharacterStat::ALL` order
+    /// (Combat, Strength, Speed, Magic, Health) and `remaining_points` is the
+    /// unspent point total that carries forward. Already committed stats can
+    /// only stay the same or increase, and the point arithmetic must match
+    /// `skill_points - spent`.
+    pub fn apply_character_advancement(
+        &mut self,
+        stats: [u16; 5],
+        remaining_points: u32,
+    ) -> Result<(), SessionError> {
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return Err(SessionError::MissingEntity {
+                name: "P".to_owned(),
+            });
+        };
+        let old = player.panel_stats();
+        let mut spent = 0u32;
+        for (index, (&new, &previous)) in stats.iter().zip(old.iter()).enumerate() {
+            if new < previous {
+                return Err(SessionError::InvalidState(format!(
+                    "character stat {index} cannot be reduced below its locked value"
+                )));
+            }
+            spent = spent.saturating_add(u32::from(new - previous));
+        }
+        if spent > self.skill_points {
+            return Err(SessionError::InvalidState(format!(
+                "character advancement spent {spent} points but only {} are available",
+                self.skill_points
+            )));
+        }
+        let expected_remaining = self.skill_points - spent;
+        if remaining_points != expected_remaining {
+            return Err(SessionError::InvalidState(format!(
+                "character advancement carry-forward {remaining_points} does not match {expected_remaining}"
+            )));
+        }
+        let player_id = player.id;
+        if let Ok(character) = self.entities.character_mut(player_id) {
+            character.set_panel_stats(stats);
+        }
+        self.skill_points = remaining_points;
+        self.sync_ai_from_entities();
+        Ok(())
+    }
+
+    /// True when the player `P` exists and has zero HP or the dead flag.
+    pub fn player_is_dead(&self) -> bool {
+        self.entities
+            .find_character_by_name("P")
+            .is_some_and(|player| player.is_dead())
+    }
+
+    /// True when the current player entity is alive.
+    pub fn player_is_alive(&self) -> bool {
+        self.entities
+            .find_character_by_name("P")
+            .is_some_and(|player| player.is_alive())
+    }
+
+    /// Consume a pending visible game-over request.
+    ///
+    /// A player zero-HP death is acknowledged once so the UI opens one
+    /// game-over prompt. A script `GameOver` command clears its epilogue flag
+    /// when consumed so it cannot re-trigger every tick.
+    pub fn take_game_over_request(&mut self) -> Option<GameOverRequest> {
+        if !self.player_death_pending && self.player_is_dead() && !self.player_death_acknowledged
+        {
+            self.player_death_pending = true;
+        }
+        if self.player_death_pending {
+            self.player_death_pending = false;
+            self.player_death_acknowledged = true;
+            self.combat_target_state.clear();
+            return Some(GameOverRequest::PlayerDied);
+        }
+        if self.presentation.epilogue.game_over_requested {
+            self.presentation.epilogue.game_over_requested = false;
+            self.combat_target_state.clear();
+            return Some(GameOverRequest::ScriptGameOver);
+        }
+        None
+    }
+
+    /// Clear game-over request flags and epilogue request state.
+    pub fn clear_game_over_state(&mut self) {
+        self.player_death_pending = false;
+        self.presentation.epilogue.game_over_requested = false;
+        self.presentation.epilogue.active = false;
+    }
+
+    /// Restore the player to a safe alive state after death or a game-over
+    /// prompt: max HP, cleared death/combat state, cleared game-over flags.
+    pub fn respawn_player(&mut self) -> bool {
+        let Some(player_id) = self
+            .entities
+            .find_character_by_name("P")
+            .map(|player| player.id)
+        else {
+            self.clear_game_over_state();
+            return false;
+        };
+        let max_hp = self
+            .entities
+            .find_character(player_id)
+            .map(|player| player.max_hp.max(1))
+            .unwrap_or(1);
+        if let Ok(character) = self.entities.character_mut(player_id) {
+            character.set_hp(max_hp);
+            character.ai.target = None;
+            character.ai.movement_target = None;
+        }
+        self.combat.clear_actor(player_id.0);
+        self.combat_target_state.clear();
+        if let Some(actor_id) = self.ai_actor_for_character.get(&player_id).copied() {
+            let _ = self.ai.clear_controllers(actor_id);
+            let _ = self.ai.set_target(actor_id, None);
+            if let Some(actor) = self.ai.actor_mut(actor_id) {
+                actor.velocity = WorldPoint::ZERO;
+                actor.target = None;
+                actor.alive = true;
+            }
+        }
+        self.animations.clear_death(player_id);
+        self.clear_game_over_state();
+        self.player_death_acknowledged = false;
+        self.sync_ai_from_entities();
+        true
+    }
+
+    /// Resolve the game-over prompt's Retry action. Dead players respawn;
+    /// script-triggered game-over flags clear back to safe gameplay state.
+    pub fn retry_after_game_over(&mut self) -> bool {
+        let was_dead = self.player_is_dead();
+        let resolved = if was_dead {
+            self.respawn_player()
+        } else {
+            self.clear_game_over_state();
+            self.player_death_acknowledged = false;
+            self.player_death_pending = false;
+            true
+        };
+        if self.cutscene_active() {
+            let _ = self.skip_cutscene();
+        }
+        resolved
+    }
+
+    /// Set the pending death flag when the player entity is at zero HP.
+    pub(crate) fn sync_player_death_state(&mut self) {
+        if self.player_is_dead() {
+            if !self.player_death_acknowledged {
+                self.player_death_pending = true;
+            }
+        } else {
+            self.player_death_pending = false;
+            self.player_death_acknowledged = false;
+        }
+    }
+
     /// Advance the session by one deterministic tick.
     ///
     /// Tick order: input/dialogue waits/choice state, AI update and attack
@@ -1254,6 +1458,7 @@ impl GameSession {
             self.poll_vigs();
         }
         self.consume_message_queue();
+        self.sync_player_death_state();
         self.sync_animations_from_world();
         // 7. Collect events into the bounded event log.
         self.process_pending_events();
@@ -1291,6 +1496,9 @@ impl GameSession {
     /// moved.
     pub fn move_player(&mut self, dx: i32, dy: i32) -> bool {
         if dx == 0 && dy == 0 {
+            return false;
+        }
+        if self.player_is_dead() {
             return false;
         }
         if self.riding_cart.is_some() {

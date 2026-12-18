@@ -592,6 +592,11 @@ impl CombatState {
         self.attacks.contains_key(&actor)
     }
 
+    /// Remove any active attack slot for `actor` (death/respawn cleanup).
+    pub fn clear_actor(&mut self, actor: CombatantId) -> bool {
+        self.attacks.remove(&actor).is_some()
+    }
+
     /// Return the phase for `actor` (`Idle` when no slot exists).
     pub fn attack_phase(&self, actor: CombatantId) -> AttackPhase {
         self.attacks

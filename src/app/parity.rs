@@ -828,6 +828,10 @@ pub struct CharacterPanelState {
     /// `None` models an untrained character or one without magic ability.
     pub seculorum: Option<[i16; 5]>,
     selected_stat: usize,
+    /// Hovered stat row index from pointer movement, when any.
+    pub hovered_stat: Option<usize>,
+    /// Optional display-only status line from the active screen.
+    pub status_line: Option<String>,
     open: bool,
 }
 
@@ -849,6 +853,8 @@ impl CharacterPanelState {
             next_level_experience: None,
             seculorum: None,
             selected_stat: 0,
+            hovered_stat: None,
+            status_line: None,
             open: true,
         }
     }
@@ -885,14 +891,47 @@ impl CharacterPanelState {
         CharacterStat::ALL[self.selected_stat.min(CharacterStat::ALL.len() - 1)]
     }
 
+    /// Selected stat row index in `CharacterStat::ALL` order.
+    pub fn selected_index(&self) -> usize {
+        self.selected_stat.min(CharacterStat::ALL.len() - 1)
+    }
+
     pub fn select_stat(&mut self, stat: CharacterStat) -> bool {
         self.selected_stat = stat.index();
         true
     }
 
+    pub fn select_index(&mut self, index: usize) -> bool {
+        if index < CharacterStat::ALL.len() {
+            self.selected_stat = index;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         let len = CharacterStat::ALL.len() as isize;
         self.selected_stat = (self.selected_stat as isize + delta).rem_euclid(len) as usize;
+    }
+
+    /// Spend one point on the selected stat.
+    pub fn increment_selected(&mut self) -> bool {
+        self.increment(self.selected_stat())
+    }
+
+    /// Refund one pending point on the selected stat.
+    pub fn decrement_selected(&mut self) -> bool {
+        self.decrement(self.selected_stat())
+    }
+
+    /// Set the hovered stat row from pointer input.
+    pub fn hover_stat(&mut self, index: Option<usize>) {
+        self.hovered_stat = index.filter(|index| *index < CharacterStat::ALL.len());
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status_line = status;
     }
 
     pub fn pending_spent(&self, stat: CharacterStat) -> u16 {
@@ -957,6 +996,7 @@ impl CharacterPanelState {
     /// current committed snapshot without changing anything.
     pub fn leave_panel(&mut self) -> CharacterPanelCommit {
         let locked_points = self.pending_spent.iter().map(|v| u32::from(*v)).sum();
+        self.hovered_stat = None;
         let commit = CharacterPanelCommit {
             stats: self.stats,
             locked_points,
@@ -982,6 +1022,7 @@ pub struct CharacterStatRowView {
     pub value: u16,
     pub pending_spent: u16,
     pub selected: bool,
+    pub hovered: bool,
     pub can_increment: bool,
     pub can_decrement: bool,
     pub effect: String,
@@ -1008,6 +1049,7 @@ pub struct CharacterPanelView {
     pub seculorum_text: Option<String>,
     pub advancement_points: u32,
     pub panel_open: bool,
+    pub status_line: Option<String>,
     pub footer: String,
 }
 
@@ -1021,6 +1063,7 @@ pub fn character_panel_view(state: &CharacterPanelState) -> CharacterPanelView {
             value: state.stats[stat.index()],
             pending_spent: state.pending_spent(*stat),
             selected: stat.index() == selected,
+            hovered: state.hovered_stat == Some(stat.index()),
             can_increment: state.can_increment(*stat),
             can_decrement: state.can_decrement(*stat),
             effect: stat.effect().to_owned(),
@@ -1058,6 +1101,7 @@ pub fn character_panel_view(state: &CharacterPanelState) -> CharacterPanelView {
         seculorum_text,
         advancement_points: state.advancement_points,
         panel_open: state.open,
+        status_line: state.status_line.clone(),
         footer: "Left/Right: spend/refund  Up/Down: select stat  Esc: leave (locks spending)"
             .to_owned(),
     }

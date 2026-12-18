@@ -84,6 +84,26 @@ pub const INVENTORY_ACTION_BUTTON_COUNT: usize = 6;
 pub const INVENTORY_ACTION_LABELS: [&str; INVENTORY_ACTION_BUTTON_COUNT] =
     ["Use", "Equip", "Unequip", "Drop", "Examine", "Filter"];
 
+/// Character panel overlay rectangle.
+pub const CHARACTER_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
+/// Number of character stat rows.
+pub const CHARACTER_STAT_ROW_COUNT: usize = 5;
+/// Character detail/effect panel.
+pub const CHARACTER_DETAIL_RECT: Rect = Rect::new(404.0, 96.0, 200.0, 250.0);
+/// Character vitals panel.
+pub const CHARACTER_VITALS_RECT: Rect = Rect::new(36.0, 350.0, 568.0, 68.0);
+/// Character status/feedback line.
+pub const CHARACTER_STATUS_RECT: Rect = Rect::new(36.0, 424.0, 568.0, 16.0);
+/// Character footer hint.
+pub const CHARACTER_FOOTER_RECT: Rect = Rect::new(36.0, 440.0, 568.0, 16.0);
+
+/// Game-over overlay panel.
+pub const GAME_OVER_PANEL_RECT: Rect = Rect::new(170.0, 104.0, 300.0, 272.0);
+/// Game-over footer hint.
+pub const GAME_OVER_FOOTER_RECT: Rect = Rect::new(180.0, 334.0, 280.0, 28.0);
+/// Number of game-over prompt choices.
+pub const GAME_OVER_ITEM_COUNT: usize = 3;
+
 /// Journal overlay panel.
 pub const JOURNAL_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
 /// Visible journal entry rows.
@@ -142,6 +162,28 @@ pub fn journal_entry_rect(index: usize) -> Rect {
 /// Row rectangle for a pause menu item.
 pub fn pause_menu_item_rect(index: usize) -> Rect {
     Rect::new(210.0, 140.0 + index as f32 * 36.0, 220.0, 30.0)
+}
+
+/// Row rectangle for one character stat entry.
+pub fn character_stat_row_rect(index: usize) -> Rect {
+    Rect::new(36.0, 112.0 + index as f32 * 42.0, 356.0, 36.0)
+}
+
+/// Clickable minus/refund button rectangle for a character stat row.
+pub fn character_stat_minus_rect(index: usize) -> Rect {
+    let row = character_stat_row_rect(index);
+    Rect::new(row.x + 220.0, row.y + 6.0, 28.0, 24.0)
+}
+
+/// Clickable plus/spend button rectangle for a character stat row.
+pub fn character_stat_plus_rect(index: usize) -> Rect {
+    let row = character_stat_row_rect(index);
+    Rect::new(row.x + 312.0, row.y + 6.0, 28.0, 24.0)
+}
+
+/// Clickable game-over prompt choice rectangle.
+pub fn game_over_item_rect(index: usize) -> Rect {
+    Rect::new(220.0, 222.0 + index as f32 * 36.0, 200.0, 30.0)
 }
 
 /// Status kind rendered next to a save slot row.
@@ -247,6 +289,54 @@ pub struct InventoryScreenView {
     pub footer: String,
     /// Display-ready status of the last inventory action.
     pub status_line: Option<String>,
+}
+
+/// One manual character statistic row in the character panel view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterStatRowView {
+    pub label: String,
+    pub value: u16,
+    pub pending_spent: u16,
+    pub selected: bool,
+    pub hovered: bool,
+    pub can_increment: bool,
+    pub can_decrement: bool,
+    pub effect: String,
+}
+
+/// View for the character panel overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterScreenView {
+    pub title: String,
+    pub subtitle: String,
+    pub stat_rows: Vec<CharacterStatRowView>,
+    pub level_text: String,
+    pub experience_text: String,
+    pub points_text: String,
+    pub hp_text: String,
+    pub mana_text: String,
+    pub defense: i32,
+    pub gold: u32,
+    pub seculorum_text: Option<String>,
+    pub status_line: Option<String>,
+    pub footer: String,
+}
+
+/// One game-over prompt choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOverItemView {
+    pub label: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// View for the visible game-over prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOverView {
+    pub title: String,
+    pub body: String,
+    pub items: Vec<GameOverItemView>,
+    pub footer: String,
 }
 
 /// One visible journal entry title in the left list.
@@ -944,6 +1034,240 @@ pub fn draw_inventory_screen(
         &view.footer,
         INVENTORY_FOOTER_RECT,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the character panel overlay with stat rows, spend/refund controls,
+/// character vitals, and the selected stat effect.
+pub fn draw_character_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &CharacterScreenView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        CHARACTER_PANEL_RECT,
+        Color::rgba(14, 12, 18, 244),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(36.0, 30.0, 460.0, 24.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.subtitle,
+        Rect::new(36.0, 54.0, 470.0, 18.0),
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )?;
+    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &format!(
+            "Level {}  XP {}  Points: {}",
+            view.level_text, view.experience_text, view.points_text
+        ),
+        Rect::new(36.0, 82.0, 540.0, 18.0),
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    for (index, row) in view
+        .stat_rows
+        .iter()
+        .take(CHARACTER_STAT_ROW_COUNT)
+        .enumerate()
+    {
+        let rect = character_stat_row_rect(index);
+        if row.selected || row.hovered {
+            draw_box(
+                renderer,
+                rect,
+                if row.selected {
+                    ROW_SELECTED_FILL
+                } else {
+                    ROW_HOVER_FILL
+                },
+                Some(if row.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        let value = if row.pending_spent > 0 {
+            format!("{} (+{})", row.value, row.pending_spent)
+        } else {
+            row.value.to_string()
+        };
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &format!("{}  {}", row.label, value),
+            Rect::new(rect.x + 8.0, rect.y, 206.0, rect.height),
+            &TextStyle::left().with_color(if row.selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+        draw_button(
+            renderer,
+            assets,
+            character_stat_minus_rect(index),
+            "-",
+            false,
+            row.selected && row.can_decrement,
+        )?;
+        draw_button(
+            renderer,
+            assets,
+            character_stat_plus_rect(index),
+            "+",
+            false,
+            row.selected && row.can_increment,
+        )?;
+    }
+    draw_box(
+        renderer,
+        CHARACTER_DETAIL_RECT,
+        Color::rgba(8, 8, 12, 235),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    if let Some(row) = view.stat_rows.iter().find(|row| row.selected) {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::InterfaceSelected,
+            &row.label,
+            Rect::new(
+                CHARACTER_DETAIL_RECT.x + 8.0,
+                CHARACTER_DETAIL_RECT.y + 6.0,
+                CHARACTER_DETAIL_RECT.width - 16.0,
+                20.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+        draw_text(
+            renderer,
+            assets,
+            FontRole::Tooltip,
+            &row.effect,
+            Rect::new(
+                CHARACTER_DETAIL_RECT.x + 8.0,
+                CHARACTER_DETAIL_RECT.y + 32.0,
+                CHARACTER_DETAIL_RECT.width - 16.0,
+                CHARACTER_DETAIL_RECT.height - 40.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    draw_box(
+        renderer,
+        CHARACTER_VITALS_RECT,
+        Color::rgba(8, 8, 12, 235),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    let mut vitals = vec![
+        format!("HP {}   Mana {}", view.hp_text, view.mana_text),
+        format!("Defense {}   Gold {}", view.defense, view.gold),
+    ];
+    if let Some(seculorum) = &view.seculorum_text {
+        vitals.push(format!("Seculorum: {seculorum}"));
+    }
+    for (index, line) in vitals.iter().enumerate() {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            line,
+            Rect::new(
+                CHARACTER_VITALS_RECT.x + 8.0,
+                CHARACTER_VITALS_RECT.y + 5.0 + index as f32 * 20.0,
+                CHARACTER_VITALS_RECT.width - 16.0,
+                18.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    if let Some(status) = &view.status_line {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            status,
+            CHARACTER_STATUS_RECT,
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+    }
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        CHARACTER_FOOTER_RECT,
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+/// Draw the visible game-over prompt over the current frame.
+pub fn draw_game_over_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &GameOverView,
+) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 180))
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        GAME_OVER_PANEL_RECT,
+        Color::rgba(14, 10, 12, 248),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &view.title,
+        Rect::new(180.0, 120.0, 280.0, 28.0),
+        &TextStyle::centered().with_color(SCREEN_TEXT_ERROR),
+    )?;
+    draw_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.body,
+        Rect::new(190.0, 154.0, 260.0, 54.0),
+        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
+    )?;
+    for (index, item) in view.items.iter().enumerate() {
+        draw_button(
+            renderer,
+            assets,
+            game_over_item_rect(index),
+            &item.label,
+            item.selected,
+            item.hovered,
+        )?;
+    }
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &view.footer,
+        GAME_OVER_FOOTER_RECT,
+        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
     )
 }
 
