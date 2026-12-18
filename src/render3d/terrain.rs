@@ -141,6 +141,8 @@ pub struct TerrainMesh {
 pub struct TerrainRenderStats {
     pub cells_considered: usize,
     pub normal_cells: usize,
+    /// Cells skipped because byte `0x2f` is nonzero or `cell_flags` bit
+    /// `0x08` hides the cell.
     pub cells_skipped_flag: usize,
     pub cells_skipped_border: usize,
     pub triangles_emitted: usize,
@@ -218,7 +220,10 @@ pub fn build_terrain(
             };
             stats.cells_considered += 1;
             // Byte 0x2f (high byte of unknown_u16) skips normal terrain.
-            if (cell.unknown_u16 >> 8) != 0 {
+            // `cell_flags` bit 0x08 (`invistile` hidden tile) skips both the
+            // normal quad and `.spt` geometry. Height and collision queries
+            // in `WorldMap` still use hidden cells.
+            if (cell.unknown_u16 >> 8) != 0 || cell.is_hidden() {
                 stats.cells_skipped_flag += 1;
                 continue;
             }

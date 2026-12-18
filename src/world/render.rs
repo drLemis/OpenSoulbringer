@@ -8,8 +8,9 @@
 //! cells use the map cell UVs and the level `b16s.b16` page selected by the
 //! cell `tpage`. Missing or out-of-range pages and missing resources fall back
 //! to deterministic color-coded cells derived from `tpage`, room byte, height,
-//! lighting, and `.spt` presence. NWOBJ placements, `.dat` object placements,
-//! area outlines, and the player start are drawn as simple markers.
+//! lighting, and `.spt` presence. Cells with `cell_flags` bit `0x08` are
+//! hidden and skipped. NWOBJ placements, `.dat` object placements, area
+//! outlines, and the player start are drawn as simple markers.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -233,6 +234,7 @@ pub fn draw_world_snapshot_view(
     let (min_height, max_height) = snapshot
         .cells
         .iter()
+        .filter(|cell| !cell.is_hidden())
         .fold((i32::MAX, i32::MIN), |(lo, hi), cell| {
             (lo.min(cell.height), hi.max(cell.height))
         });
@@ -246,6 +248,9 @@ pub fn draw_world_snapshot_view(
     let mut solid_cells: Vec<Vertex> = Vec::new();
 
     for cell in &snapshot.cells {
+        if cell.is_hidden() {
+            continue;
+        }
         let x0 = view.origin_x + cell.x as f32 * view.scale;
         let y0 = view.origin_y + cell.y as f32 * view.scale;
         let x1 = x0 + view.scale;

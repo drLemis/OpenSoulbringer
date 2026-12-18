@@ -180,6 +180,57 @@ fn eriv_cameras_match_research_projection() {
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn eriv_hidden_cells_are_skipped_and_other_levels_have_none() {
+    let (root, world) = load_eriv();
+    let hidden: Vec<(u32, u32)> = world
+        .cells()
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell.is_hidden())
+        .map(|(index, _)| {
+            (
+                (index % world.width() as usize) as u32,
+                (index / world.width() as usize) as u32,
+            )
+        })
+        .collect();
+    assert_eq!(hidden, vec![(77, 16), (78, 16), (77, 17), (78, 17)]);
+    for &(x, y) in &hidden {
+        let cell = world.cell(x, y).expect("hidden eriv cell");
+        assert_ne!(cell.has_spt, 0);
+        let record = world.spt_record(cell.spt_id as usize).expect("spt record");
+        assert_eq!(record.shape_type, 9);
+        assert!(
+            world
+                .height_at(x as i32 * 256 + 128, y as i32 * 256 + 128)
+                .is_some(),
+            "hidden cell ({x}, {y}) must keep height data"
+        );
+    }
+    for level in ["tpalace", "thard"] {
+        let other = WorldMap::load_identifier(&root, level, None).expect("load other level");
+        assert_eq!(
+            other.cells().iter().filter(|cell| cell.is_hidden()).count(),
+            0,
+            "{level} has no hidden cells"
+        );
+    }
+
+    // The save-1 camera covers all four hidden cells; their normal quads and
+    // type-9 `.spt` top quads must not emit terrain triangles.
+    let save_camera = Camera::new([20102.0, 6512.0, 1340.0], [20102.0, 4464.0, 340.0]);
+    let options = TerrainRenderOptions::default();
+    let (_, stats) = render_terrain(&root, &world, save_camera, &options).expect("render eriv");
+    assert_eq!(stats.cells_skipped_flag, 4);
+    assert_eq!(stats.special_types_skipped, 0);
+    assert_eq!(stats.normal_cells, 834);
+    assert_eq!(stats.special_top_quads, 18);
+    assert_eq!(stats.special_walls, 9);
+    assert_eq!(stats.triangles_emitted, 1720);
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
     let (root, world) = load_eriv();
     let out_dir = repo_root().join("captures").join("parity_render3d");
@@ -194,11 +245,12 @@ fn eriv_renders_terrain_with_save_default_and_capture_cameras() {
         .save_png(out_dir.join("eriv_save1_camera.png"))
         .expect("save eriv_save1_camera.png");
     assert_eq!(save_stats.cells_considered, 33 * 33);
-    assert_eq!(save_stats.normal_cells, 838);
-    assert_eq!(save_stats.special_top_quads, 22);
+    assert_eq!(save_stats.normal_cells, 834);
+    assert_eq!(save_stats.special_top_quads, 18);
     assert_eq!(save_stats.special_walls, 9);
     assert_eq!(save_stats.special_types_skipped, 0);
-    assert_eq!(save_stats.triangles_emitted, 1736);
+    assert_eq!(save_stats.cells_skipped_flag, 4);
+    assert_eq!(save_stats.triangles_emitted, 1720);
     assert!(save_stats.pages.contains(&0));
     assert!(save_stats.pages.contains(&10));
     assert_eq!(

@@ -11,6 +11,9 @@ use super::error::WorldError;
 pub const CELL_RECORD_BYTES: usize = 56;
 /// Fixed-point scale where `0x400000` is 1.0.
 pub const FIXED_POINT_ONE: f32 = 4_194_304.0;
+/// `cell_flags` bit (`0x08`) that hides the cell's rendered terrain and
+/// `.spt` geometry. Height, walkability, and collision still use the cell.
+pub const HIDDEN_CELL_FLAG: i32 = 0x08;
 
 /// One 56-byte map cell record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +97,12 @@ impl MapCell {
     /// True when the alternate quad diagonal is selected.
     pub fn alternate_diagonal(&self) -> bool {
         self.flags & 0x02 != 0
+    }
+
+    /// True when `cell_flags` bit `0x08` hides this cell from terrain
+    /// rendering while keeping its height and collision data.
+    pub fn is_hidden(&self) -> bool {
+        self.cell_flags & HIDDEN_CELL_FLAG != 0
     }
 }
 
