@@ -12,7 +12,7 @@
 //! the window is focused, the game is unpaused, and the right mouse button is
 //! dragging the camera.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use winit::keyboard::KeyCode;
 
@@ -670,6 +670,35 @@ impl BindingMap {
             }
         }
         (map, warnings)
+    }
+
+    /// Resolve held movement keys into raw input `(right, down)`.
+    ///
+    /// `MoveLeft`/`MoveRight` produce `-1`/`+1` on the first component.
+    /// `MoveUp`/`MoveDown` produce `-1`/`+1` on the second component.
+    /// Opposite keys cancel to zero.
+    pub fn movement_input(&self, held_keys: &HashSet<KeyCode>) -> (f32, f32) {
+        let mut left = false;
+        let mut right = false;
+        let mut up = false;
+        let mut down = false;
+        for &key in held_keys {
+            if self.is_bound(InputAction::MoveLeft, key) {
+                left = true;
+            }
+            if self.is_bound(InputAction::MoveRight, key) {
+                right = true;
+            }
+            if self.is_bound(InputAction::MoveUp, key) {
+                up = true;
+            }
+            if self.is_bound(InputAction::MoveDown, key) {
+                down = true;
+            }
+        }
+        let dx = (if right { 1.0f32 } else { 0.0 }) - (if left { 1.0f32 } else { 0.0 });
+        let dy = (if down { 1.0f32 } else { 0.0 }) - (if up { 1.0f32 } else { 0.0 });
+        (dx, dy)
     }
 }
 

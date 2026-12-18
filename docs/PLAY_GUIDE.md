@@ -51,7 +51,7 @@ start directly on another map.
 
 | Action | Control |
 |---|---|
-| Walk | `W`, `A`, `S`, `D`, or the arrow keys |
+| Walk (camera-relative) | `W`, `A`, `S`, `D`, or the arrow keys |
 | Target nearest enemy | `Down arrow` (page-12 default policy) |
 | Cancel target | `Up arrow` |
 | Cycle target left or right | `Left arrow` or `Right arrow` |
@@ -73,7 +73,11 @@ start directly on another map.
 | Dialogue history | `L`, when `qol.dialogue_log` is enabled |
 
 The player follows the screen center. The terrain and objects scroll when
-the player moves. Pier ramps and platforms (special shape 9) are walkable, so
+the player moves. In follow and script camera modes, movement is relative to
+the active camera yaw: `W`/`Up` moves away from the camera, `S`/`Down` moves
+toward the camera, and `A`/`D` strafes left and right. Diagonal input keeps
+the fixed step speed. Static camera modes and replay keep the fixed world
+axes. Pier ramps and platforms (special shape 9) are walkable, so
 the player can walk between the boat, pier, and shore. Movement slides along
 blocked walls when only one axis is open. Living characters, map objects,
 closed doors, and carts also block movement. Living characters near the
@@ -237,6 +241,9 @@ Camera controls work in follow and script camera modes:
 | Numpad `2` | Place the camera behind the character |
 | `Z` | Zoom in on the player while held; movement returns to normal distance |
 | `F2` / `F3` | Decrease or increase windowed display gamma |
+
+Movement uses the active camera yaw in these modes. A camera spin, RMB drag,
+or script camera yaw changes the `W`/`A`/`S`/`D` and arrow movement axes.
 
 `F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
 and captured frames do not apply gamma.

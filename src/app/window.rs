@@ -15,7 +15,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::config::{CliOverrides, DisplayMode};
 use crate::entity::CharacterId;
 use crate::inventory::ItemCategory;
-use crate::render3d::{CURSOR_DEST, quantize_rgb565_buffer};
+use crate::render3d::{CURSOR_DEST, Camera, quantize_rgb565_buffer};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
@@ -38,7 +38,10 @@ use crate::world::{
     draw_world_snapshot_view,
 };
 
-use super::camera::{CameraArbiter, GammaControl, cam_presets_from_world};
+use super::camera::{
+    CameraArbiter, GammaControl, WORLD_MOVEMENT_BASIS, cam_presets_from_world,
+    camera_movement_basis, movement_in_basis,
+};
 use super::cli::PlayArgs;
 use super::common::{
     AppContext, AppError, AppResult, AudioRuntime, IntroDecision, IntroSkipReason,
@@ -84,6 +87,21 @@ const WINDOWED_START_MAP: &str = "eriv";
 /// priority over arrow movement. This matches the interaction/awareness range
 /// approximation until the original target-key context rule is captured.
 const TARGET_CONTEXT_RANGE: f32 = 1200.0;
+
+/// Convert held movement input into a rounded fixed-step world delta.
+///
+/// `camera` selects the camera-relative basis. `None` keeps the fixed world
+/// axes for static camera modes and for fallback rendering.
+fn movement_step(input: (f32, f32), camera: Option<Camera>) -> (i32, i32) {
+    let basis = camera
+        .map(camera_movement_basis)
+        .unwrap_or(WORLD_MOVEMENT_BASIS);
+    let (world_x, world_y) = movement_in_basis(input, basis);
+    (
+        (world_x * MOVE_STEP_FIXED).round() as i32,
+        (world_y * MOVE_STEP_FIXED).round() as i32,
+    )
+}
 
 /// How the windowed session entered play. Only a fresh New Game uses the
 /// preview start point; saved games keep their saved or original position.
@@ -912,6 +930,21 @@ impl GameWindowApp {
             .find_character_by_name("P")
             .map(|character| character.facing)
             .filter(|facing| facing.is_finite())
+    }
+
+    /// Resolve the active camera pose for camera-relative movement.
+    ///
+    /// Returns `None` for static camera preferences, when no camera arbiter
+    /// exists, or when no map is loaded. Dynamic follow and script camera
+    /// poses resolve here before movement so a yaw control applies on the same
+    /// tick.
+    fn active_movement_camera(&mut self) -> Option<Camera> {
+        let arbiter = self.camera_arbiter.as_mut()?;
+        if !arbiter.is_dynamic() {
+            return None;
+        }
+        let world = self.session.map()?;
+        Some(arbiter.resolve(world, &self.session).camera)
     }
 
     fn sync_camera_pose(&mut self) {
@@ -1811,57 +1844,11 @@ impl GameWindowApp {
         if !self.in_game || !self.screens.is_empty() {
             return;
         }
-        let mut dx = 0.0f32;
-        let mut dy = 0.0f32;
-        if self.held_keys.iter().any(|&key| {
-            self.bindings.is_bound(InputAction::MoveLeft, key)
-                || self.bindings.is_bound(InputAction::MoveRight, key)
-        }) {
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveLeft, key))
-            {
-                dx -= 1.0;
-            }
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveRight, key))
-            {
-                dx += 1.0;
-            }
-        }
-        if self.held_keys.iter().any(|&key| {
-            self.bindings.is_bound(InputAction::MoveUp, key)
-                || self.bindings.is_bound(InputAction::MoveDown, key)
-        }) {
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveUp, key))
-            {
-                dy -= 1.0;
-            }
-            if self
-                .held_keys
-                .iter()
-                .any(|&key| self.bindings.is_bound(InputAction::MoveDown, key))
-            {
-                dy += 1.0;
-            }
-        }
-        if dx != 0.0 || dy != 0.0 {
-            let (step_x, step_y) = if dx != 0.0 && dy != 0.0 {
-                let diagonal = MOVE_STEP_FIXED * std::f32::consts::FRAC_1_SQRT_2;
-                (dx * diagonal, dy * diagonal)
-            } else {
-                (dx * MOVE_STEP_FIXED, dy * MOVE_STEP_FIXED)
-            };
-            if self
-                .session
-                .move_player(step_x.round() as i32, step_y.round() as i32)
-            {
+        let input = self.bindings.movement_input(&self.held_keys);
+        if input.0 != 0.0 || input.1 != 0.0 {
+            let camera = self.active_movement_camera();
+            let (step_x, step_y) = movement_step(input, camera);
+            if (step_x != 0 || step_y != 0) && self.session.move_player(step_x, step_y) {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.clear_zoom();
                 }
@@ -2960,12 +2947,46 @@ pub(crate) fn render_menu_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{GameEntryOrigin, WINDOWED_START_MAP};
+    use std::collections::HashSet;
+    use std::f32::consts::FRAC_PI_2;
+
+    use winit::keyboard::KeyCode;
+
+    use super::{GameEntryOrigin, WINDOWED_START_MAP, movement_step};
+    use crate::app::input::BindingMap;
+    use crate::render3d::Camera;
 
     #[test]
     fn only_fresh_new_game_uses_windowed_preview_start() {
         assert!(GameEntryOrigin::NewGame.places_windowed_preview_start());
         assert!(!GameEntryOrigin::Load.places_windowed_preview_start());
         assert_eq!(WINDOWED_START_MAP, "eriv");
+    }
+
+    #[test]
+    fn held_keys_map_to_camera_relative_movement_steps() {
+        let bindings = BindingMap::original();
+        let held = |keys: &[KeyCode]| keys.iter().copied().collect::<HashSet<_>>();
+
+        let forward = bindings.movement_input(&held(&[KeyCode::KeyW]));
+        assert_eq!(forward, (0.0, -1.0));
+        let arrow_up = bindings.movement_input(&held(&[KeyCode::ArrowUp]));
+        assert_eq!(arrow_up, forward);
+        let diagonal = bindings.movement_input(&held(&[KeyCode::KeyW, KeyCode::KeyD]));
+        assert_eq!(diagonal, (1.0, -1.0));
+        let opposite = bindings.movement_input(&held(&[KeyCode::KeyA, KeyCode::KeyD]));
+        assert_eq!(opposite, (0.0, 0.0));
+
+        // Static/fallback movement keeps the original fixed world axes.
+        assert_eq!(movement_step(forward, None), (0, -96));
+        assert_eq!(movement_step(diagonal, None), (68, -68));
+
+        let base = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0]);
+        // Yaw 90 degrees moves W/Up toward +X.
+        let yaw_90 = base.with_yaw(FRAC_PI_2);
+        assert_eq!(movement_step(forward, Some(yaw_90)), (96, 0));
+        // The same fixed diagonal length stays normalized after rotation.
+        let (diagonal_x, diagonal_y) = movement_step(diagonal, Some(yaw_90));
+        assert_eq!((diagonal_x, diagonal_y), (68, 68));
     }
 }
