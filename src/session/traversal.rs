@@ -919,7 +919,26 @@ pub fn check_teleport_transitions(session: &mut GameSession) -> Option<Traversal
         TeleportLink::Travel {
             map_level,
             entry_name,
-        } => session.travel_to_map(&map_level, Some(&entry_name)).ok(),
+        } => {
+            // Original `FUN_006804d0` fires `t_` map travel only while the
+            // frame pump pause mode (`DAT_035767e4`) is zero. Blocking script
+            // commands (`Say`, `Wait`, `UUComplete`, ...) pump with EAX=2, so
+            // scripted movement (`MoveC`/`MoveCDir` controllers) across a
+            // travel rectangle such as `ErivFerryVig` moving P across
+            // `ER_JETTY` to `pP_TALK` must not leave the map. Direct player
+            // movement while a timer-only VIG waits still triggers travel.
+            let scripted_player_movement = session.pending_job.is_some()
+                && session
+                    .entities()
+                    .find_character_by_name("P")
+                    .and_then(|player| session.ai_actor_for_character.get(&player.id))
+                    .and_then(|actor_id| session.ai.actor(*actor_id))
+                    .is_some_and(|actor| !actor.is_idle());
+            if scripted_player_movement {
+                return None;
+            }
+            session.travel_to_map(&map_level, Some(&entry_name)).ok()
+        }
     }
 }
 

@@ -20,10 +20,16 @@ parallel tasks: P8.1.3 (#61) owns door/cart/weather presentation and P8.2.2
 - `start_transition_fade()` sets `presentation.fade` to `100` and starts a
   fade to `0` over `MAP_ARRIVAL_FADE_TICKS` (4). The session ticks the fade
   state. The renderer does not draw the overlay in this task.
-- `travel_to_map` now suppresses an immediate bounce by recording the
-  destination teleport rectangle in `last_tele_rect` and setting
+- `travel_to_map` suppresses an immediate bounce by recording the destination
+  teleport rectangle in `last_tele_rect` and setting
   `tele_tracker_initialized = true`. Save loads reset both fields so the first
   tick records the loaded position.
+- `check_teleport_transitions` suppresses cross-map `t_` travel while a script
+  job is pending and the player has an active scripted movement controller.
+  Original blocking script pumps (`Say`, `Wait`, `UUComplete`) run with pause
+  mode 2, which disables `t_` travel (`0x6804d0` checks `DAT_035767e4 == 0`).
+  This keeps cutscene movement such as `ErivFerryVig` across `ER_JETTY` on the
+  current map without blocking player movement during timer-only waits.
 - `travel_to_map` preserves player/party inventories, gold, and shops across
   map changes. It merges previous inventory entries over the freshly created
   map defaults and syncs gold to entities.

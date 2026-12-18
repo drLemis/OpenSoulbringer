@@ -1838,11 +1838,13 @@ fn live_controller_to_ai(controller: &LiveController) -> Result<Controller, Save
             destination,
             mode,
             force_run,
+            face_angle,
             movement,
         } => ControllerKind::MoveTo(MoveToController {
             destination: live_point_to_ai(*destination),
             mode: mode.clone(),
             force_run: *force_run,
+            face_angle: *face_angle,
             movement: live_movement_to_ai(movement),
         }),
         LiveControllerKind::LookAt {
@@ -1919,6 +1921,7 @@ fn controller_kind_to_live(kind: &ControllerKind) -> LiveControllerKind {
             destination: live_point(move_to.destination),
             mode: move_to.mode.clone(),
             force_run: move_to.force_run,
+            face_angle: move_to.face_angle,
             movement: live_movement(&move_to.movement),
         },
         ControllerKind::LookAt(look_at) => LiveControllerKind::LookAt {

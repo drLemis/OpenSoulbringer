@@ -221,8 +221,8 @@ fn world_position_distance_sq(a: WorldPosition, b: WorldPosition) -> f64 {
 ///
 /// Surface categories and parameters come from [`WorldMap::surface_at`], which
 /// already folds `invis.dat`, `hcoll.dat`, and `.spt` plane data. Passability
-/// uses [`WorldMap::walkable`] (`hcoll == 0`), matching the hard-collision rule
-/// documented by the AI module.
+/// uses [`WorldMap::walkable_for_actor`], which keeps hard-collision cells
+/// blocked while allowing shape-9 `.spt` floor/pier cells (`eriv` pier ramp).
 impl AiMapSource for WorldMap {
     fn width(&self) -> u32 {
         WorldMap::width(self)
@@ -238,11 +238,12 @@ impl AiMapSource for WorldMap {
     }
 
     fn passable_at(&self, x: u32, y: u32) -> bool {
-        WorldMap::walkable(self, x, y)
+        WorldMap::walkable_for_actor(self, x, y)
     }
 }
 
-/// Named-position resolver for AI script commands (`MoveC`, `EngagePoint`, ...).
+/// Named-position resolver for AI script commands (`MoveC`, `MoveCDir`,
+/// `EngagePoint`, ...).
 struct SessionAiScriptWorld<'a> {
     world: Option<&'a WorldMap>,
 }
@@ -253,6 +254,12 @@ impl ScriptWorld for SessionAiScriptWorld<'_> {
         let position = world_named_position(world, name)?;
         let (x, y) = position.center();
         Some(WorldPoint::new(f32::from(x), f32::from(y)))
+    }
+
+    fn resolve_angle(&self, name: &str) -> Option<f32> {
+        let world = self.world?;
+        let position = world_named_position(world, name)?;
+        position.angle.is_finite().then_some(position.angle)
     }
 }
 

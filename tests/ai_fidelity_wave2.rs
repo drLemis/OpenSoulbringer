@@ -715,3 +715,25 @@ fn nav_surface_cell_struct_preserves_api() {
     .unwrap();
     assert_eq!(grid.surface_at(0, 0), Some(AiSurface::new(5, 16, 32)));
 }
+
+#[test]
+fn move_to_path_failure_completes_instead_of_stuck() {
+    // Solid wall at x=2 makes (0,1) -> (4,1) unreachable. MoveC/MoveCDir use
+    // the original Engage approach controller, whose path-failure flag
+    // completes the controller instead of leaving UUComplete waiting forever.
+    let mut engine = AiEngine::new(AiConfig::default());
+    engine.set_nav_grid(NavGrid::from_walkable_fn(5, 5, |x, _| x != 2).unwrap());
+    let a = spawn(&mut engine, "A", 1, center(0, 1));
+    let world = opensoulbringer::ai::NamedPositions::new().with("pWALL", center(4, 1));
+    assert_eq!(
+        engine
+            .handle_script_command("MoveC", &["A", "pWALL"], &world)
+            .unwrap(),
+        opensoulbringer::ai::CommandOutcome::Applied
+    );
+    engine.tick(0.05);
+    let actor = engine.actor(a).unwrap();
+    assert!(actor.is_idle(), "blocked MoveC must complete");
+    assert_eq!(actor.position, center(0, 1));
+    assert_eq!(actor.velocity, WorldPoint::ZERO);
+}

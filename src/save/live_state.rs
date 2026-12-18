@@ -522,6 +522,9 @@ pub enum LiveControllerKind {
         destination: LivePoint,
         mode: Option<String>,
         force_run: Option<bool>,
+        /// `MoveCDir` record arrival facing angle (`None` for `MoveC`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face_angle: Option<f32>,
         movement: LiveMovementState,
     },
     LookAt {
@@ -591,12 +594,16 @@ impl LiveControllerKind {
             Self::MoveTo {
                 destination,
                 mode,
+                face_angle,
                 movement,
                 ..
             } => {
                 destination.validate(&format!("{what}.destination"))?;
                 if let Some(mode) = mode {
                     validate_text(&format!("{what}.mode"), mode, true)?;
+                }
+                if let Some(face_angle) = face_angle {
+                    validate_finite(&format!("{what}.face_angle"), *face_angle)?;
                 }
                 movement.validate(&format!("{what}.movement"))
             }

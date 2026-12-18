@@ -59,6 +59,12 @@ pub trait ScriptWorld {
     fn resolve_position(&self, _name: &str) -> Option<WorldPoint> {
         None
     }
+
+    /// Resolve a named map position's facing angle in radians
+    /// (`MoveCDir` stores the `spos.dat` record angle as its arrival facing).
+    fn resolve_angle(&self, _name: &str) -> Option<f32> {
+        None
+    }
 }
 
 impl ScriptWorld for () {}
@@ -67,6 +73,7 @@ impl ScriptWorld for () {}
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NamedPositions {
     entries: BTreeMap<String, WorldPoint>,
+    angles: BTreeMap<String, f32>,
 }
 
 impl NamedPositions {
@@ -79,14 +86,31 @@ impl NamedPositions {
         self.entries.insert(name.into().to_ascii_lowercase(), point);
     }
 
+    /// Insert a position with an explicit arrival/facing angle.
+    pub fn insert_angle(&mut self, name: impl Into<String>, angle: f32) {
+        self.angles.insert(name.into().to_ascii_lowercase(), angle);
+    }
+
     /// Builder-style insert.
     pub fn with(mut self, name: impl Into<String>, point: WorldPoint) -> Self {
         self.insert(name, point);
         self
     }
 
+    /// Builder-style insert with an arrival/facing angle.
+    pub fn with_angle(mut self, name: impl Into<String>, point: WorldPoint, angle: f32) -> Self {
+        let key = name.into().to_ascii_lowercase();
+        self.entries.insert(key.clone(), point);
+        self.angles.insert(key, angle);
+        self
+    }
+
     pub fn get(&self, name: &str) -> Option<WorldPoint> {
         self.entries.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    pub fn get_angle(&self, name: &str) -> Option<f32> {
+        self.angles.get(&name.to_ascii_lowercase()).copied()
     }
 
     pub fn len(&self) -> usize {
@@ -101,6 +125,10 @@ impl NamedPositions {
 impl ScriptWorld for NamedPositions {
     fn resolve_position(&self, name: &str) -> Option<WorldPoint> {
         self.get(name)
+    }
+
+    fn resolve_angle(&self, name: &str) -> Option<f32> {
+        self.get_angle(name)
     }
 }
 
@@ -540,6 +568,13 @@ fn execute_for_actor<W: ScriptWorld + ?Sized>(
                     }
                 })
                 .flatten();
+            let face_angle = if command == "movecdir" {
+                world
+                    .resolve_angle(position_name)
+                    .filter(|angle| angle.is_finite())
+            } else {
+                None
+            };
             if let Some(actor) = engine.actor_mut(actor_id) {
                 actor.target = None;
             }
@@ -547,6 +582,7 @@ fn execute_for_actor<W: ScriptWorld + ?Sized>(
                 destination,
                 mode,
                 force_run,
+                face_angle,
                 movement: MovementState::new(),
             }));
             install(engine, actor_id, controller, placement)?;

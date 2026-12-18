@@ -247,9 +247,9 @@ current sequence. Empty stack is idle.
 | Attack controller | Per-variant animation frame lists and attack state bodies are open. Model emits `AttackRequest` after windup, chooses static vs approaching by style, loops non-single styles after cooldown, and emits at facing when no target exists. Single variants finish to idle and clear actor target. |
 | Target/sight wrappers | Sight cone/range and "provoked" field are open. `WanderButAttackOnSight`/`...IfProvoked`/`Restricted...`/`BrigandControl6` transition to `AttackDemo2` when `actor.target` is alive within `sight_range` (and `provoked` for IfProvoked); session/combat sets targets and provocation. `SwitchOnSightOfPlayer` / `GiveSightOfPlayerTo` remain session/script G7 triggers and return `UnsupportedCommand` here. |
 | `AddControl` / filters / sequences | Original wrapper/filter bodies are open. `AddControl` parses actor + subcommand and appends a supported controller behind the active stack; `Filter`, `AddFilter`, `PushControl`, `PopControl`, `SequenceLoops`, `SequenceRandomlySelects`, `DelayControl`, `Capture`, etc. return explicit `UnsupportedCommand` reasons. |
-| Move/LookAt/Face | `MoveCDir` vs `MoveC` path details open; both model point movement with optional run/march/back mode (run forces run speed, walk/march/back forces walk, unknown falls back to actor walk mode). Look-at sets actor facing (no separate head-look state); non-follow completes after one update, follow tracks. `Face` turns immediately. |
+| Move/LookAt/Face | Both `MoveC` (`AI+0xf4`) and `MoveCDir` (`AI+0xf8`) install the Engage-style approach path controller with optional run/march/back mode. `MoveCDir` also carries the named point record angle as arrival facing (`+0x68/+0x6c`). Look-at sets actor facing (no separate head-look state); non-follow completes after one update, follow tracks. `Face` turns immediately. |
 | Fallback pathfinding | Original `FUN_1002c630`/`FUN_10062030` algorithm and surface category meaning are open. Model uses deterministic 4-connected A* (Manhattan) and BFS over the 256-unit cell grid; `hcoll == 0` is passability; surface categories are carried for future rules. Surface categories currently do not block movement beyond `passable_at`; `.spt` special-cell collision is represented through the supplied `AiMapSource` values. |
-| Pathfinding failure | A failed path query leaves the controller active in a blocked state (no teleport, no silent completion) and stores `path_failed` in the controller snapshot. |
+| Pathfinding failure | A failed Engage/Wander/MoveTo path query completes/clears the controller like the original failure flags instead of looping in a blocked state; movement error state remains visible in the controller snapshot while active. |
 | Damage notification | Original controller `vtable+0x34` body is open; model clears all controllers and target and sets `damaged`. Death kind-4 exception is verified and kept. |
 | `INCOMBAT-` | Original helper field is open; approximation is `provoked || active Attack/Engage controller`. |
 | `Wander`/`Follow` exact stop | Model stops when within radius/distance; a movement step may finish slightly inside the requested radius (deterministic float step). |
@@ -268,7 +268,7 @@ current sequence. Empty stack is idle.
 | `WanderButAttackOnSight`, `WanderButAttackIfProvoked`, `RestrictedWanderButAttackOnSight`, `RestrictedWanderButAttackIfProvoked`, `BrigandControl6` | `<actor>` | Wander with attack-on-sight flags; transitions to `AttackDemo2` when target alive/in sight, respecting `IfProvoked`; `Restricted`/Brigand sets restricted. |
 | `Follow` | `<actor> <targetChar> [distance]` | Replace with Follow targeting actor; default distance 500; sets actor target. |
 | `AttackDemo`, `AttackDemo2`, `AttackDemoIfProvoked`, `StaticAttack`, `MeleeAttack`, `StaticMeleeAttack`, `MeleeAttackBLands`, `StaticMeleeAttackBLands` | `<actor> [targetChar]` | Replace with Attack controller style; optional target resolves and sets actor target; `AttackDemoIfProvoked` sets `if_provoked_only`. Emits `AttackRequest` on windup completion. |
-| `MoveC`, `MoveCDir` | `<actor> <posName> [mode]` | Replace with MoveTo; mode `run` forces run, `walk`/`march`/`back` forces walk, other tokens preserved; clears target. `MoveC_1tel` unsupported (session teleport). |
+| `MoveC`, `MoveCDir` | `<actor> <posName> [mode]` | Replace with MoveTo; mode `run` forces run, `walk`/`march`/`back` forces walk, other tokens preserved; clears target. `MoveCDir` applies the named point angle on arrival; `MoveC_1tel` unsupported (session teleport). |
 | `Face` | `<actor> <targetCharOrPos>` | Turn actor facing immediately; target can be actor name or named position. |
 | `LookAt`, `LookAtFollow`, `LookAtTurn`, `LookAtTurnFollow` | `<actor> <targetCharOrPos>` | Replace with LookAt controller; `Follow` variants track target each tick; non-follow completes after one update. |
 | `FreezeC` / `UnFreezeC` | `<actor>` | Set/clear `frozen`; freezing zeroes velocity. |
@@ -326,8 +326,9 @@ to session/entity/combat layers or are unmodeled control wrappers.
      - `width/height` -> `WorldMap::width/height`.
      - `surface_at(x,y)` -> `WorldMap::surface_at(x,y)` mapped to
        `AiSurface::new(info.category, info.param_a, info.param_b)`.
-     - `passable_at(x,y)` -> `WorldMap::walkable(x,y)` (hcoll hard-collision
-       rule; `invis.dat` already participates in `surface_at`).
+     - `passable_at(x,y)` -> `WorldMap::walkable_for_actor(x,y)` (allows
+       `hcoll == 0` and shape-9 `.spt` floor/pier cells; `invis.dat` already
+       participates in `surface_at`).
    - Call `AiEngine::from_map_source` or `engine.set_nav_grid(grid)`.
    - Alternatively, after loading `pathfind.tyy`/`pathfind.tyz` with
      `PathfindTyy::read` / `PathfindTyz::read`, keep the parsed grid/middle

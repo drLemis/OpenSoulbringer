@@ -1358,9 +1358,7 @@ fn update_move_to(
 ) -> ControllerAction {
     let stop = ctx.config.arrival_radius.max(0.0);
     if actor.position.distance(controller.destination) <= stop + ARRIVAL_EPSILON {
-        actor.velocity = WorldPoint::ZERO;
-        controller.movement.reset();
-        return ControllerAction::Complete;
+        return complete_move_to(controller, actor);
     }
     let outcome = steer_toward(
         actor,
@@ -1373,17 +1371,27 @@ fn update_move_to(
         dt,
     );
     match outcome {
-        MoveOutcome::Arrived => {
+        MoveOutcome::Arrived => complete_move_to(controller, actor),
+        MoveOutcome::Blocked => {
+            // Original `MoveC`/`MoveCDir` install the Engage controller
+            // (`FUN_10020890`); its path-failure flag makes the next update
+            // complete (`FUN_10020cf0`), so a blocked scripted move can never
+            // leave `UUComplete` waiting forever.
             actor.velocity = WorldPoint::ZERO;
             controller.movement.reset();
             ControllerAction::Complete
         }
-        MoveOutcome::Blocked => {
-            actor.velocity = WorldPoint::ZERO;
-            ControllerAction::Continue
-        }
         MoveOutcome::Moving => ControllerAction::Continue,
     }
+}
+
+fn complete_move_to(controller: &mut MoveToController, actor: &mut AiActor) -> ControllerAction {
+    actor.velocity = WorldPoint::ZERO;
+    if let Some(angle) = controller.face_angle.filter(|angle| angle.is_finite()) {
+        actor.facing = normalize_angle(angle);
+    }
+    controller.movement.reset();
+    ControllerAction::Complete
 }
 
 fn update_look_at(
