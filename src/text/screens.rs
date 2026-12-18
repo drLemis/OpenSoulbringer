@@ -71,9 +71,11 @@ pub const INVENTORY_VISIBLE_ROWS: usize = 14;
 /// Inventory detail/tooltip panel.
 pub const INVENTORY_DETAIL_RECT: Rect = Rect::new(342.0, 76.0, 262.0, 268.0);
 /// Inventory equipped-items panel.
-pub const INVENTORY_EQUIPPED_RECT: Rect = Rect::new(36.0, 350.0, 568.0, 76.0);
+pub const INVENTORY_EQUIPPED_RECT: Rect = Rect::new(36.0, 348.0, 568.0, 62.0);
+/// Inventory action status line (use/equip feedback).
+pub const INVENTORY_STATUS_RECT: Rect = Rect::new(36.0, 412.0, 568.0, 18.0);
 /// Inventory footer hint rectangle.
-pub const INVENTORY_FOOTER_RECT: Rect = Rect::new(36.0, 430.0, 568.0, 22.0);
+pub const INVENTORY_FOOTER_RECT: Rect = Rect::new(36.0, 432.0, 568.0, 20.0);
 
 /// Journal overlay panel.
 pub const JOURNAL_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
@@ -203,7 +205,7 @@ pub struct InventoryRowView {
     pub hovered: bool,
 }
 
-/// View for the view-only inventory overlay.
+/// View for the inventory overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryScreenView {
     pub title: String,
@@ -214,6 +216,8 @@ pub struct InventoryScreenView {
     pub description: String,
     pub equipped_lines: Vec<String>,
     pub footer: String,
+    /// Display-ready status of the last use/equip action.
+    pub status_line: Option<String>,
 }
 
 /// One visible journal entry title in the left list.
@@ -780,12 +784,12 @@ pub fn draw_inventory_screen(
         ),
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
-    for (index, line) in view.equipped_lines.iter().take(4).enumerate() {
+    for (index, line) in view.equipped_lines.iter().take(3).enumerate() {
         let rect = Rect::new(
             INVENTORY_EQUIPPED_RECT.x + 6.0,
-            INVENTORY_EQUIPPED_RECT.y + 20.0 + index as f32 * 14.0,
+            INVENTORY_EQUIPPED_RECT.y + 18.0 + index as f32 * 13.0,
             INVENTORY_EQUIPPED_RECT.width - 12.0,
-            14.0,
+            13.0,
         );
         draw_text_vcenter(
             renderer,
@@ -794,6 +798,16 @@ pub fn draw_inventory_screen(
             line,
             rect,
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    if let Some(status) = &view.status_line {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            status,
+            INVENTORY_STATUS_RECT,
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
         )?;
     }
     draw_text_vcenter(

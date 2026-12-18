@@ -1059,10 +1059,14 @@ impl GameSession {
     // ------------------------------------------------------------------
 
     /// Move the player character `P` by a world-space delta in 24.8 fixed
-    /// units. The target must stay inside the active map and pass the hard
-    /// collision/walkability query (`WorldMap::walkable_at`). The height is
-    /// refreshed from `WorldMap::height_at` and the AI actor bridge is synced.
-    /// Returns `true` when the player moved.
+    /// units. The target must stay inside the active map and pass the actor
+    /// walkability query (`WorldMap::walkable_for_actor_at`, which allows
+    /// `hcoll == 0` and shape-9 special surfaces). The height is refreshed
+    /// from `WorldMap::height_at` and the AI actor bridge is synced.
+    ///
+    /// When a diagonal destination is blocked, X-only then Y-only movement is
+    /// tried so the player slides along walls. Returns `true` when the player
+    /// moved.
     pub fn move_player(&mut self, dx: i32, dy: i32) -> bool {
         if dx == 0 && dy == 0 {
             return false;
@@ -1077,23 +1081,80 @@ impl GameSession {
             Ok(character) => character.position,
             Err(_) => return false,
         };
-        let tx = i32::from(current.x) + dx;
-        let ty = i32::from(current.y) + dy;
-        if !(0..=i32::from(u16::MAX)).contains(&tx) || !(0..=i32::from(u16::MAX)).contains(&ty) {
+        let cx = i32::from(current.x);
+        let cy = i32::from(current.y);
+        let try_target = |target_x: i32, target_y: i32| -> Option<(i32, i32)> {
+            if !(0..=i32::from(u16::MAX)).contains(&target_x)
+                || !(0..=i32::from(u16::MAX)).contains(&target_y)
+            {
+                return None;
+            }
+            world
+                .walkable_for_actor_at(target_x, target_y)
+                .then_some((target_x, target_y))
+        };
+        let destination = if dx != 0 && dy != 0 {
+            try_target(cx + dx, cy + dy)
+                .or_else(|| try_target(cx + dx, cy))
+                .or_else(|| try_target(cx, cy + dy))
+        } else {
+            try_target(cx + dx, cy + dy)
+        };
+        let Some((tx, ty)) = destination else {
             return false;
-        }
-        if !world.walkable_at(tx, ty) {
-            return false;
-        }
+        };
+        let moved_x = tx - cx;
+        let moved_y = ty - cy;
         let z = world.height_at(tx, ty).unwrap_or(current.z);
         if let Ok(character) = self.entities.character_mut(id) {
             character.position = WorldPosition::new(tx as u16, ty as u16, z);
-            if dx != 0 || dy != 0 {
-                character.facing = (dy as f32).atan2(dx as f32);
-            }
+            character.facing = (moved_y as f32).atan2(moved_x as f32);
         }
         self.sync_ai_from_entities();
         true
+    }
+
+    /// Place the player `P` at a named point from `spos.dat` or `tele.dat`
+    /// without running script side effects.
+    ///
+    /// The point center (`x + size_a / 2`, `y + size_b / 2`) must pass actor
+    /// walkability. Height comes from `WorldMap::height_at`, facing from the
+    /// point angle, and the AI actor bridge is synced. Returns `Ok(false)` when
+    /// the point does not exist, the player is absent, or the point is not
+    /// walkable.
+    pub fn place_player_at_named_point(&mut self, id: &str) -> Result<bool, SessionError> {
+        let Some(world) = self.world.as_ref() else {
+            return Err(SessionError::NoMapLoaded);
+        };
+        let Some(point) = world
+            .text()
+            .spos
+            .iter()
+            .chain(world.text().tele.iter())
+            .find(|point| point.id.eq_ignore_ascii_case(id))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let x = point
+            .x
+            .saturating_add(i32::from(point.size_a) / 2)
+            .clamp(0, i32::from(u16::MAX)) as u16;
+        let y = point
+            .y
+            .saturating_add(i32::from(point.size_b) / 2)
+            .clamp(0, i32::from(u16::MAX)) as u16;
+        if !world.walkable_for_actor_at(i32::from(x), i32::from(y)) {
+            return Ok(false);
+        }
+        let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+        let Ok(player) = self.entities.character_by_name_mut("P") else {
+            return Ok(false);
+        };
+        player.position = WorldPosition::new(x, y, z);
+        player.facing = point.angle;
+        self.sync_ai_from_entities();
+        Ok(true)
     }
 
     /// Load and activate a map by identifier. The active world is replaced only

@@ -201,6 +201,56 @@ impl Shop {
         Ok(position.map(|index| self.stock.remove(index)))
     }
 
+    /// Remove up to `units` units of `object_id` from stock in first-match
+    /// array order, mirroring the buy-side stock consumption rule used by the
+    /// deterministic trade core.
+    ///
+    /// Matching entries lose units from their stack count. An entry that
+    /// reaches zero is removed from the stock list and its pool instance is
+    /// marked deleted, so the shop and the pool stay consistent. Returns the
+    /// number of units actually removed (`0` when nothing matched).
+    pub fn take_stock_units(
+        &mut self,
+        pool: &mut ItemPool,
+        db: &ItemDatabase,
+        object_id: &str,
+        units: u32,
+    ) -> Result<u32, InventoryError> {
+        let def_ref = db.resolve_ref(object_id)?;
+        let mut remaining = units;
+        let mut removed = 0u32;
+        let mut index = 0usize;
+        while index < self.stock.len() && remaining > 0 {
+            let id = self.stock[index];
+            let matches = pool
+                .get_active(id)
+                .map(|instance| instance.def_ref == def_ref)
+                .unwrap_or(false);
+            if !matches {
+                index += 1;
+                continue;
+            }
+            let available = u32::from(pool.get_active(id)?.stack_count);
+            if available == 0 {
+                self.stock.remove(index);
+                pool.mark_deleted(id)?;
+                continue;
+            }
+            let take = available.min(remaining);
+            if take >= available {
+                self.stock.remove(index);
+                pool.mark_deleted(id)?;
+            } else {
+                let instance = pool.get_mut(id)?;
+                instance.stack_count = (available - take) as u16;
+                index += 1;
+            }
+            remaining -= take;
+            removed += take;
+        }
+        Ok(removed)
+    }
+
     /// `ISINSHOP-<shop>-<objectId>`: true when any stock entry matches the
     /// definition pair.
     pub fn is_in_shop(

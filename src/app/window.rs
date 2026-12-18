@@ -45,11 +45,11 @@ use super::common::{
 use super::input::{BindingMap, InputAction, MouseSettings, PointerCaptureState};
 use super::inventory_view::InventoryViewOptions;
 use super::screens::{
-    CreditsState, InventoryState, JournalState, OptionsState, PauseState, Screen, ScreenOpen,
-    ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, credits_screen_view,
-    inventory_entry_count, inventory_view_from_session, journal_view_from_session, list_save_slots,
-    load_save_slot, message_popup_view, options_screen_view, pause_screen_view, save_menu_slot,
-    screen_input_for_actions, slot_list_screen_view,
+    CreditsState, InventoryScreenAction, InventoryState, JournalState, OptionsState, PauseState,
+    Screen, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose, SlotListState, credits_screen_view,
+    equip_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
+    journal_view_from_session, list_save_slots, load_save_slot, refresh_inventory_state, message_popup_view, options_screen_view, pause_screen_view, save_menu_slot,
+    screen_input_for_actions, slot_list_screen_view, use_selected_inventory_item,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window_state::{
@@ -59,6 +59,12 @@ use super::window_state::{
 
 const TICK_MS: u64 = 100;
 const MOVE_STEP_FIXED: f32 = 96.0;
+/// Ignore game input briefly after the intro ends and after entering play so
+/// the skip key press (Escape/Space/Enter/click) cannot also open Pause or
+/// trigger another action.
+const INTRO_INPUT_GRACE: Duration = Duration::from_millis(250);
+const WINDOWED_START_POINT: &str = "pP_TALK";
+const WINDOWED_START_MAP: &str = "eriv";
 
 /// Run `opensoulbringer [play] ...` with a winit window.
 pub fn run(args: &PlayArgs) -> AppResult<()> {
@@ -195,6 +201,8 @@ struct GameWindowApp {
     hovered_dialogue_row: Option<usize>,
     number_choices: bool,
     held_keys: HashSet<KeyCode>,
+    suppressed_skip_keys: HashSet<KeyCode>,
+    input_grace_until: Instant,
     cursor_canvas: (f32, f32),
     bindings: BindingMap,
     mouse: MouseSettings,
@@ -279,6 +287,8 @@ impl GameWindowApp {
             hovered_dialogue_row: None,
             number_choices,
             held_keys: HashSet::new(),
+            suppressed_skip_keys: HashSet::new(),
+            input_grace_until: Instant::now(),
             cursor_canvas: (0.0, 0.0),
             bindings,
             mouse,
@@ -420,6 +430,8 @@ impl GameWindowApp {
     fn finish_intro(&mut self, event_loop: &ActiveEventLoop) {
         self.intro_active = false;
         self.intro_played = true;
+        self.input_grace_until = Instant::now() + INTRO_INPUT_GRACE;
+        self.held_keys.clear();
         self.audio.clear_cutscene();
         if let Some(texture) = self.intro_texture.take() {
             if let Some(renderer) = self.renderer.as_mut() {
@@ -678,6 +690,7 @@ impl GameWindowApp {
         self.screens.clear();
         self.hovered_dialogue_row = None;
         self.held_keys.clear();
+        self.input_grace_until = Instant::now() + INTRO_INPUT_GRACE;
         self.dialogue_log_open = false;
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
@@ -695,6 +708,45 @@ impl GameWindowApp {
             self.status = None;
         } else {
             self.status = None;
+        }
+        self.place_windowed_preview_start();
+    }
+
+    /// Windowed play only: start `eriv` on the pier at `pP_TALK` instead of the
+    /// save/original new-game boat position `pP_START`.
+    ///
+    /// The original ferry sequence (`eriv.s` "Get off boat" -> `MoveC P
+    /// pP_TALK`) is not executed by the preview, and generated-save reload
+    /// still lacks live character positions (P7-BUG-001/003/004). Replay and
+    /// headless paths never call this. The terrain follow view was prepared
+    /// before this placement, so re-center it when the player moved.
+    fn place_windowed_preview_start(&mut self) {
+        let on_start_map = self
+            .session
+            .map()
+            .is_some_and(|world| world.entry().level.eq_ignore_ascii_case(WINDOWED_START_MAP));
+        if !on_start_map {
+            return;
+        }
+        match self
+            .session
+            .place_player_at_named_point(WINDOWED_START_POINT)
+        {
+            Ok(true) => {
+                if let (Some(terrain), Some(renderer)) =
+                    (self.terrain.as_mut(), self.renderer.as_mut())
+                {
+                    if let Some(world) = self.session.map() {
+                        let _ = terrain.update_follow_camera(renderer, world, &self.session);
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!(
+                    "warning: cannot place player at {WINDOWED_START_POINT}: {error}"
+                );
+            }
         }
     }
 
@@ -799,6 +851,32 @@ impl GameWindowApp {
         }
     }
 
+    fn perform_inventory_action(&mut self, action: InventoryScreenAction) {
+        let Some(Screen::Inventory(state)) = self.screens.top_mut() else {
+            return;
+        };
+        match action {
+            InventoryScreenAction::UseSelected => {
+                let _ = use_selected_inventory_item(
+                    &mut self.session,
+                    state,
+                    &self.inventory_options,
+                );
+            }
+            InventoryScreenAction::EquipSelected => {
+                let _ = equip_selected_inventory_item(
+                    &mut self.session,
+                    state,
+                    &self.inventory_options,
+                );
+            }
+            InventoryScreenAction::CycleFilter => {
+                state.cycle_filter();
+                refresh_inventory_state(&self.session, state, &self.inventory_options);
+            }
+        }
+        self.inventory_filter_category = state.filter_category;
+    }
     fn load_slot_from_screen(&mut self, slot: i32) {
         match load_save_slot(&self.ctx, &mut self.session, slot) {
             Ok(description) => {
@@ -984,6 +1062,9 @@ impl GameWindowApp {
     fn handle_key(&mut self, event: &KeyEvent, event_loop: &ActiveEventLoop) {
         if self.intro_active {
             if event.state == ElementState::Pressed && !event.repeat {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.suppressed_skip_keys.insert(code);
+                }
                 self.skip_intro(event_loop);
             }
             return;
@@ -993,6 +1074,10 @@ impl GameWindowApp {
         };
         if event.state == ElementState::Released {
             self.held_keys.remove(&code);
+            self.suppressed_skip_keys.remove(&code);
+            return;
+        }
+        if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
             return;
         }
         let actions = self.bindings.actions_for_key(code);
@@ -1072,6 +1157,10 @@ impl GameWindowApp {
                 }
             }
             if let Some(input) = screen_input_for_actions(&actions) {
+                if let Some(action) = self.screens.inventory_action(input) {
+                    self.perform_inventory_action(action);
+                    return;
+                }
                 let outcome = self.screens.handle_input(input);
                 self.handle_screen_outcome(outcome, event_loop);
             }
@@ -1135,6 +1224,9 @@ impl GameWindowApp {
     }
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
+        if Instant::now() < self.input_grace_until {
+            return;
+        }
         let (cx, cy) = self.cursor_canvas;
         if !self.screens.is_empty() {
             let outcome = self.screens.pointer_click(cx, cy);
@@ -1281,6 +1373,7 @@ impl GameWindowApp {
                 &self.audio,
                 &mut self.intro_texture,
                 &mut self.intro_texture_size,
+                self.ui.as_ref(),
             )
         } else if !self.in_game {
             draw_menu_frame(
@@ -1428,6 +1521,7 @@ impl ApplicationHandler for GameWindowApp {
                 if !focused {
                     self.right_button_down = false;
                     self.held_keys.clear();
+                    self.suppressed_skip_keys.clear();
                 }
                 self.audio.set_window_focus(focused);
                 if self.audio.focus_mute_enabled() {
@@ -1610,9 +1704,35 @@ fn draw_intro_frame(
     audio: &AudioRuntime,
     texture: &mut Option<TextureId>,
     texture_size: &mut Option<(u32, u32)>,
+    ui: Option<&TextUiAssets>,
 ) -> Result<(), String> {
     if let Some((width, height, rgba)) = audio.cutscene_frame_rgba() {
         present_rgba_frame(renderer, texture, texture_size, width, height, rgba)?;
+    }
+    if let Some(assets) = ui {
+        let rect = Rect::new(150.0, 432.0, 340.0, 32.0);
+        draw_box(
+            renderer,
+            rect,
+            Color::rgba(12, 10, 16, 200),
+            Color::rgb(168, 138, 72),
+        )?;
+        let inner = Rect::new(
+            rect.x + 8.0,
+            rect.y + 4.0,
+            rect.width - 16.0,
+            rect.height - 8.0,
+        );
+        let _ = draw_role_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            640,
+            "Press any key or click to skip",
+            inner,
+            &TextStyle::centered().with_color(Color::WHITE),
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -2201,3 +2321,5 @@ pub(crate) fn render_menu_frame(
         .end_frame()
         .map_err(|error| AppError::runtime(format!("renderer end_frame failed: {error}")))
 }
+
+

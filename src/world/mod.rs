@@ -33,7 +33,8 @@ pub use height::{
 };
 pub use map::{
     PlayerStart, ReferenceIssue, RoomSummary, SnapshotCell, StartSource, SurfaceInfo, World,
-    WorldMap, WorldSnapshot, area_contains, cell_coords, fixed_uv, within_distance_tiles,
+    WorldMap, WorldSnapshot, area_contains, cell_coords, fixed_uv, is_walkable_surface,
+    within_distance_tiles,
 };
 pub use maps::{MapEntry, MapsTable};
 pub use objects::{

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::EffectiveSettings;
-use crate::inventory::ItemCategory;
+use crate::inventory::{InventoryError, ItemCategory, ItemId};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
     SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
@@ -34,8 +34,8 @@ use crate::text::{
 use super::common::AppContext;
 use super::input::InputAction;
 use super::inventory_view::{
-    INVENTORY_VIEW_ROWS, InventoryViewOptions, build_inventory_view, equipped_item_lines,
-    inventory_filter_label, inventory_row_label, item_tooltip_for_character,
+    INVENTORY_VIEW_ROWS, InventoryViewEntry, InventoryViewOptions, build_inventory_view,
+    equipped_item_lines, inventory_filter_label, inventory_row_label, item_tooltip_for_character,
 };
 
 /// Which save-slot list is being shown.
@@ -1006,9 +1006,10 @@ pub fn next_inventory_filter_category(current: Option<ItemCategory>) -> Option<I
     }
 }
 
-/// View-only inventory screen state: selection, scroll, filter category, and
-/// the current filtered row count. No authoritative inventory data is stored
-/// or mutated here.
+/// View-only inventory screen state: selection, scroll, filter category, the
+/// current filtered row count, and the last action status. No authoritative
+/// inventory data is stored or mutated here; item use/equip actions go through
+/// [`use_selected_inventory_item`] / [`equip_selected_inventory_item`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryState {
     pub selected: usize,
@@ -1016,6 +1017,8 @@ pub struct InventoryState {
     pub scroll_top: usize,
     pub row_count: usize,
     pub filter_category: Option<ItemCategory>,
+    /// Display-ready status of the last use/equip action.
+    pub status_line: Option<String>,
 }
 
 impl InventoryState {
@@ -1026,7 +1029,18 @@ impl InventoryState {
             scroll_top: 0,
             row_count,
             filter_category,
+            status_line: None,
         }
+    }
+
+    /// Set or clear the display-ready action status line.
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status_line = status;
+    }
+
+    /// Current action status line, when one is set.
+    pub fn status(&self) -> Option<&str> {
+        self.status_line.as_deref()
     }
 
     pub fn set_row_count(&mut self, row_count: usize) {
@@ -1162,7 +1176,8 @@ pub fn inventory_view_from_session(
             detail_lines: vec!["(no item selected)".to_owned()],
             description: String::new(),
             equipped_lines: vec!["(nothing equipped)".to_owned()],
-            footer: "I/Esc: close  (view only)".to_owned(),
+            footer: "I/Esc: close".to_owned(),
+            status_line: None,
         };
     };
     let view_options = inventory_view_options(options, state);
@@ -1233,11 +1248,7 @@ pub fn inventory_view_from_session(
         options.sort.as_str(),
         filter_label
     );
-    let footer = if show_tooltips {
-        "Up/Down: select  F: filter  I/Esc: close  (view only, item tooltips on)"
-    } else {
-        "Up/Down: select  F: filter  I/Esc: close  (view only, no item changes)"
-    };
+    let footer = "Enter: use  E: equip  F: filter  Up/Down: select  Esc: close";
     InventoryScreenView {
         title: format!("Inventory - {}", character.name),
         subtitle,
@@ -1246,6 +1257,268 @@ pub fn inventory_view_from_session(
         description,
         equipped_lines,
         footer: footer.to_owned(),
+        status_line: state.status_line.clone(),
+    }
+}
+
+// -------------------------------------------------------------------------
+// Inventory actions (use / equip)
+// -------------------------------------------------------------------------
+
+/// Logical inventory action requested by input. The window performs it with
+/// session access; [`ScreenStack::handle_input`] only owns screen-local state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryScreenAction {
+    /// Use the selected backpack item (`GameSession::use_item`).
+    UseSelected,
+    /// Equip the selected backpack item (`GameSession::equip_item`).
+    EquipSelected,
+    /// Advance the view-only filter category.
+    CycleFilter,
+}
+
+/// Typed result of an inventory use/equip action with a display-ready status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryActionOutcome {
+    Used { item: String, status: String },
+    Equipped { item: String, status: String },
+    Rejected { status: String },
+}
+
+impl InventoryActionOutcome {
+    /// Display-ready status line for the inventory footer.
+    pub fn status(&self) -> &str {
+        match self {
+            Self::Used { status, .. }
+            | Self::Equipped { status, .. }
+            | Self::Rejected { status } => status,
+        }
+    }
+
+    /// True when the session inventory changed.
+    pub fn changed(&self) -> bool {
+        matches!(self, Self::Used { .. } | Self::Equipped { .. })
+    }
+
+    /// Object ID of the used/equipped item, when one was resolved.
+    pub fn item(&self) -> Option<&str> {
+        match self {
+            Self::Used { item, .. } | Self::Equipped { item, .. } => Some(item),
+            Self::Rejected { .. } => None,
+        }
+    }
+}
+
+/// Character name used by the inventory screen: `P` when present, otherwise
+/// the first character in the snapshot (matching the view lookup).
+pub fn inventory_player_name(session: &GameSession) -> Option<String> {
+    let snapshot = session.game_snapshot();
+    player_inventory_snapshot(&snapshot).map(|character| character.name.clone())
+}
+
+/// Selected filtered row mapped back to the authoritative backpack entry.
+///
+/// The returned [`InventoryViewEntry`] keeps the real unfiltered `slot_index`
+/// and the item snapshot, so callers can resolve the object ID and pool ID even
+/// when sorting or filtering changed the visible row order.
+pub fn selected_inventory_entry(
+    session: &GameSession,
+    state: &InventoryState,
+    options: &InventoryViewOptions,
+) -> Option<InventoryViewEntry> {
+    let snapshot = session.game_snapshot();
+    let character = player_inventory_snapshot(&snapshot)?;
+    let view_options = inventory_view_options(options, state);
+    let view = build_inventory_view(&character.backpack, session.item_db(), &view_options);
+    view.entries.get(state.selected).cloned()
+}
+
+/// Authoritative pool ID of the selected filtered row, when it resolves.
+pub fn selected_inventory_item_id(
+    session: &GameSession,
+    state: &InventoryState,
+    options: &InventoryViewOptions,
+) -> Option<ItemId> {
+    let entry = selected_inventory_entry(session, state, options)?;
+    let name = inventory_player_name(session)?;
+    let character = session.character_inventory(&name)?;
+    character
+        .backpack
+        .slots()
+        .get(entry.slot_index)
+        .copied()
+        .flatten()
+}
+
+/// Recompute the filtered row count and clamp selection, scroll, and hover.
+/// Returns the new row count. Safe for empty backpacks and stale indices.
+pub fn refresh_inventory_state(
+    session: &GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> usize {
+    let row_count = inventory_entry_count(session, state, options);
+    state.set_row_count(row_count);
+    row_count
+}
+
+fn inventory_reject(state: &mut InventoryState, status: String) -> InventoryActionOutcome {
+    state.set_status(Some(status.clone()));
+    InventoryActionOutcome::Rejected { status }
+}
+
+fn inventory_selection_status(
+    session: &GameSession,
+    state: &InventoryState,
+    options: &InventoryViewOptions,
+) -> String {
+    if inventory_entry_count(session, state, options) == 0 {
+        "Backpack is empty".to_owned()
+    } else {
+        "No item selected".to_owned()
+    }
+}
+
+fn character_hp(session: &GameSession, name: &str) -> Option<i16> {
+    session
+        .entities()
+        .find_character_by_name(name)
+        .map(|character| character.hp)
+}
+
+fn character_mana(session: &GameSession, name: &str) -> Option<i16> {
+    session
+        .entities()
+        .find_character_by_name(name)
+        .map(|character| character.secondary[0])
+}
+
+fn use_status(
+    object_id: &str,
+    outcome: &crate::inventory::ItemUseOutcome,
+    hp_before: Option<i16>,
+    hp_after: Option<i16>,
+    mana_before: Option<i16>,
+    mana_after: Option<i16>,
+) -> String {
+    if !outcome.applied {
+        return format!("Cannot use {object_id}: no effect");
+    }
+    if let (Some(before), Some(after)) = (hp_before, hp_after) {
+        if before != after {
+            return format!("Used {object_id}: HP {before} -> {after}");
+        }
+    }
+    if let (Some(before), Some(after)) = (mana_before, mana_after) {
+        if before != after {
+            return format!("Used {object_id}: mana {before} -> {after}");
+        }
+    }
+    if outcome.charge_consumed {
+        return format!("Used {object_id}: wand charge spent");
+    }
+    if outcome.consumed_units > 0 {
+        return format!("Used {object_id}: consumed {}", outcome.consumed_units);
+    }
+    format!("Used {object_id}")
+}
+
+/// Use the selected backpack item through `GameSession::use_item`.
+///
+/// Handles an empty backpack, an empty selection, missing characters, and
+/// item-use errors without panicking. On success the state row count is
+/// refreshed so selection/scroll stay inside the shrunken list.
+pub fn use_selected_inventory_item(
+    session: &mut GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> InventoryActionOutcome {
+    let Some(entry) = selected_inventory_entry(session, state, options) else {
+        let status = inventory_selection_status(session, state, options);
+        return inventory_reject(state, status);
+    };
+    let object_id = entry.item.object_id.clone();
+    let Some(name) = inventory_player_name(session) else {
+        return inventory_reject(state, "No character inventory".to_owned());
+    };
+    let hp_before = character_hp(session, &name);
+    let mana_before = character_mana(session, &name);
+    match session.use_item(&name, &object_id) {
+        Err(error) => inventory_reject(state, format!("Cannot use {object_id}: {error}")),
+        Ok(None) => inventory_reject(
+            state,
+            format!("Cannot use {object_id}: no item-use action"),
+        ),
+        Ok(Some(outcome)) => {
+            refresh_inventory_state(session, state, options);
+            let status = use_status(
+                &object_id,
+                &outcome,
+                hp_before,
+                character_hp(session, &name),
+                mana_before,
+                character_mana(session, &name),
+            );
+            state.set_status(Some(status.clone()));
+            if outcome.applied {
+                InventoryActionOutcome::Used {
+                    item: object_id,
+                    status,
+                }
+            } else {
+                InventoryActionOutcome::Rejected { status }
+            }
+        }
+    }
+}
+
+/// Equip the selected backpack item through `GameSession::equip_item`.
+///
+/// Items that are not equipment, an empty backpack, and missing characters all
+/// return a clear rejected status. The equipment slot is written by the
+/// session; the backpack entry is unchanged, matching the existing model where
+/// equipment slots reference pool items.
+pub fn equip_selected_inventory_item(
+    session: &mut GameSession,
+    state: &mut InventoryState,
+    options: &InventoryViewOptions,
+) -> InventoryActionOutcome {
+    let Some(entry) = selected_inventory_entry(session, state, options) else {
+        let status = inventory_selection_status(session, state, options);
+        return inventory_reject(state, status);
+    };
+    let object_id = entry.item.object_id.clone();
+    let Some(item_id) = selected_inventory_item_id(session, state, options) else {
+        return inventory_reject(
+            state,
+            format!("Cannot equip {object_id}: item is not in the backpack"),
+        );
+    };
+    let Some(name) = inventory_player_name(session) else {
+        return inventory_reject(state, "No character inventory".to_owned());
+    };
+    match session.equip_item(&name, item_id) {
+        Ok(outcome) => {
+            refresh_inventory_state(session, state, options);
+            let displaced = outcome.displaced.and_then(|id| {
+                let instance = session.items().get_active(id).ok()?;
+                let def = session.item_db().get(instance.def_ref)?;
+                Some(def.id.clone())
+            });
+            let status = match displaced {
+                Some(displaced) => format!("Equipped {object_id} (replaced {displaced})"),
+                None => format!("Equipped {object_id}"),
+            };
+            state.set_status(Some(status.clone()));
+            InventoryActionOutcome::Equipped {
+                item: object_id,
+                status,
+            }
+        }
+        Err(crate::session::SessionError::Inventory(InventoryError::NotEquippable {
+            ..
+        })) => inventory_reject(state, format!("Cannot equip {object_id}: not equipment")),
+        Err(error) => inventory_reject(state, format!("Cannot equip {object_id}: {error}")),
     }
 }
 
@@ -1514,6 +1787,12 @@ pub enum ScreenInput {
     Yes,
     No,
     Toggle,
+    /// Use the selected inventory item (session action).
+    Use,
+    /// Equip the selected inventory item (session action).
+    Equip,
+    /// Advance the inventory filter category.
+    Filter,
 }
 
 /// Map physical-action semantics to one logical screen input.
@@ -1873,6 +2152,26 @@ impl ScreenStack {
         }
     }
 
+    /// Map a logical input to an inventory action when the inventory screen is
+    /// on top.
+    ///
+    /// The window performs the returned action with `&mut GameSession` (see
+    /// [`use_selected_inventory_item`] / [`equip_selected_inventory_item`]) and
+    /// then refreshes the state with [`refresh_inventory_state`]. Confirm is
+    /// treated as "use", matching the footer hint. Returns `None` for every
+    /// other screen or input.
+    pub fn inventory_action(&self, input: ScreenInput) -> Option<InventoryScreenAction> {
+        if !matches!(self.top(), Some(Screen::Inventory(_))) {
+            return None;
+        }
+        match input {
+            ScreenInput::Use | ScreenInput::Confirm => Some(InventoryScreenAction::UseSelected),
+            ScreenInput::Equip => Some(InventoryScreenAction::EquipSelected),
+            ScreenInput::Filter => Some(InventoryScreenAction::CycleFilter),
+            _ => None,
+        }
+    }
+
     fn handle_inventory_input(&mut self, input: ScreenInput) -> ScreenOutcome {
         match input {
             ScreenInput::Back => {
@@ -1891,6 +2190,15 @@ impl ScreenStack {
                 }
                 ScreenOutcome::None
             }
+            ScreenInput::Filter => {
+                if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
+                    state.cycle_filter();
+                }
+                ScreenOutcome::None
+            }
+            // Use/equip need `&mut GameSession`, which this stack does not own.
+            // The window calls `inventory_action` and then the helpers above.
+            ScreenInput::Use | ScreenInput::Equip => ScreenOutcome::None,
             _ => ScreenOutcome::None,
         }
     }

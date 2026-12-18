@@ -27,6 +27,7 @@ pub mod item_effects;
 pub mod item_use;
 pub mod obj;
 pub mod shop;
+pub mod trade;
 
 pub use actions::{
     ACTION_FLAG_TOKEN6, ACTION_FLAG_TOKEN7, ACTION_FLAG_TOKEN8, ACTION_FLAG_TOKEN9,
@@ -73,4 +74,8 @@ pub use obj::{
 };
 pub use shop::{
     CRUC_SHOP_ID, SHOP_IDENTIFY_PRICE_FACTOR, SHOP_REPAIR_PRICE_FACTOR, SHOP_STOCK_CAPACITY, Shop,
+};
+pub use trade::{
+    BuyOutcome, SellEntryView, SellOutcome, ShopEntryView, ShopView, TradeError, available_stock,
+    build_shop_view, buy, list_sellable, list_stock, sell,
 };

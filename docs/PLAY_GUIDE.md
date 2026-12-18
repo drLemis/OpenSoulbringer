@@ -33,15 +33,19 @@ to the configured save folder.
 ## 2. Start play and skip the intro
 
 The engine plays `data\intro.bik` before the main menu when the file exists
-and the flags allow it. Press any key or click the left mouse button to skip
-the intro cutscene. You can also pass `--skip-intro`.
+and the flags allow it. A "Press any key or click to skip" hint appears over
+the cutscene. Press any key or click the left mouse button to skip it. The
+skip key press is consumed, so it cannot also open the Pause menu. You can
+also pass `--skip-intro`.
 
 The main menu contains New Game, Load Game, Options, Credits, and Quit. Use
 the arrow keys, `W`, `A`, `S`, `D`, `Enter`, `Esc`, or the mouse to move and
 select.
 
-New Game starts on the map `eriv`. Use `--load save-1` or the Load Game menu
-to load the shipped save. Use `--map <ID>` to start directly on another map.
+New Game starts on the map `eriv`. In the windowed game, `eriv` play starts
+on the pier at `pP_TALK` (cell 74,17), not on the ferry boat. Use `--load
+save-1` or the Load Game menu to load the shipped save. Use `--map <ID>` to
+start directly on another map.
 
 ## 3. Controls while you play
 
@@ -61,7 +65,10 @@ to load the shipped save. Use `--map <ID>` to start directly on another map.
 | Dialogue history | `L`, when `qol.dialogue_log` is enabled |
 
 The player follows the screen center. The terrain and objects scroll when
-the player moves. Living characters near the player appear in the world.
+the player moves. Pier ramps and platforms (special shape 9) are walkable, so
+the player can walk between the boat, pier, and shore. Movement slides along
+blocked walls when only one axis is open. Living characters near the player
+appear in the world.
 The player uses the existing character sprite path when the level supplies
 the profile. Other characters use colored markers when no profile is wired.
 
@@ -142,3 +149,4 @@ else the default camera.
   engine continues with a silent backend.
 - If the window cannot open on a locked desktop, use `--headless` for smoke
   checks or try again on an interactive desktop.
+

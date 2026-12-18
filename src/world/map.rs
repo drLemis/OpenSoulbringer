@@ -421,6 +421,10 @@ impl WorldMap {
     }
 
     /// Walkable cell check: in bounds and `hcoll == 0`.
+    ///
+    /// This snapshot/parity rule is unchanged. Player movement uses
+    /// [`WorldMap::walkable_for_actor`], which also allows shape-9 special
+    /// platform/ramp surfaces.
     pub fn walkable(&self, x: u32, y: u32) -> bool {
         self.hcoll_at(x, y) == Some(0)
     }
@@ -432,6 +436,38 @@ impl WorldMap {
             return false;
         }
         self.walkable(x as u32, y as u32)
+    }
+
+    /// Player/actor walkability for cell `(x, y)`: in bounds and either
+    /// `hcoll == 0`, or a `.spt` special cell whose shape type is `9`.
+    ///
+    /// `ghidra/notes/world-load.md` section 3.1 gives special cells with
+    /// `hcoll != 0` AI surface category 9 (floor). On `eriv` the pier ramp
+    /// cells are `has_spt != 0`, `shape_type == 9`, and `hcoll == 1`; the old
+    /// `hcoll == 0` rule blocked them and trapped the player on the boat.
+    pub fn walkable_for_actor(&self, x: u32, y: u32) -> bool {
+        let Some(cell) = self.cell(x, y) else {
+            return false;
+        };
+        let Some(hcoll) = self.hcoll_at(x, y) else {
+            return false;
+        };
+        let shape_type = if cell.has_spt != 0 {
+            self.spt_record(cell.spt_id as usize)
+                .map(|record| record.shape_type)
+        } else {
+            None
+        };
+        is_walkable_surface(hcoll, cell.has_spt, shape_type)
+    }
+
+    /// Player/actor walkability in world coordinates.
+    pub fn walkable_for_actor_at(&self, world_x: i32, world_y: i32) -> bool {
+        let (x, y) = cell_coords(world_x, world_y);
+        if x < 0 || y < 0 {
+            return false;
+        }
+        self.walkable_for_actor(x as u32, y as u32)
     }
 
     /// Active invisible override for cell `(x, y)`, if any.
@@ -754,6 +790,16 @@ impl WorldSnapshot {
 /// Convert world units to cell coordinates (`X >> 8`, `Y >> 8`).
 pub fn cell_coords(world_x: i32, world_y: i32) -> (i32, i32) {
     (world_x >> 8, world_y >> 8)
+}
+
+/// Pure actor-walkability predicate for one map cell.
+///
+/// A cell is walkable when `hcoll == 0`, or when it carries a `.spt` special
+/// record (`has_spt != 0`) with `shape_type == 9`. Special cells with
+/// `hcoll != 0` get AI surface category 9 (floor) in the original load pass
+/// (`ghidra/notes/world-load.md` section 3.1).
+pub fn is_walkable_surface(hcoll: u8, has_spt: u8, shape_type: Option<u8>) -> bool {
+    hcoll == 0 || (has_spt != 0 && shape_type == Some(9))
 }
 
 /// True when any rectangle of `area` contains `(x, y)`.
