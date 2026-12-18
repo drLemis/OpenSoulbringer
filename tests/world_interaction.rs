@@ -11,7 +11,7 @@ use std::fs;
 
 use common::Fixture;
 use opensoulbringer::app::input::{BindingMap, InputAction};
-use opensoulbringer::app::screens::screen_input_for_actions;
+use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
 use opensoulbringer::entity::{DoorState, WorldPosition};
 use opensoulbringer::session::{
     ContainerRef, GameSession, SessionConfig, WORLD_INTERACT_RANGE, WorldInteractionOutcome,
@@ -512,19 +512,24 @@ fn window_input_bindings_cover_world_interaction_actions() {
         assert!(InputAction::all().contains(&action));
         assert_eq!(InputAction::parse_name(&action.name()), Some(action));
     }
-    for key in [
-        KeyCode::KeyE,
-        KeyCode::KeyX,
-        KeyCode::KeyG,
-        KeyCode::KeyQ,
-        KeyCode::KeyB,
+    for action in [
+        InputAction::Interact,
+        InputAction::Examine,
+        InputAction::TakeAll,
+        InputAction::UseKey,
+        InputAction::Drop,
     ] {
         assert_eq!(
-            screen_input_for_actions(&map.actions_for_key(key)),
+            screen_input_for_actions(&[action]),
             None,
-            "world interaction key {key:?} must not be consumed by menu screens"
+            "world interaction action {action:?} must not be consumed by menu screens"
         );
     }
+    assert_eq!(
+        screen_input_for_actions(&map.actions_for_key(KeyCode::KeyE)),
+        Some(ScreenInput::Equip),
+        "E equips only while the inventory screen is open"
+    );
     assert!(
         WorldInteractionOutcome::NoTarget {
             range: WORLD_INTERACT_RANGE
