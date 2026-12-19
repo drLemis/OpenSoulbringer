@@ -645,6 +645,19 @@ input and play. There is no config key or `--parity` gate for the console.
   if a modal screen or combo editor opens.
 - Console map changes and other non-empty submits refresh world resources, the
   map model, and camera state while the console stays paused.
+- `walk <pos> [walk|run]` starts AI movement for `P` to a named `spos.dat` or
+  `tele.dat` point. It does not teleport. `attack start <who> <target>` starts
+  a looping `AttackDemo2` controller. `attack stop <who> [target]` stops
+  `who` and clears its targets and controllers. If a target is given, it must
+  match `who`'s current attack target or the command returns an error without
+  changing state.
+- `interact [<target>] [with <item>]` runs the normal world interaction on
+  the nearest target or a named target. `interact <character>` talks like
+  `talk <character>`. `interact <container>` searches a container, and
+  `interact <object>` picks up a loose NWOBJ object. `interact dallis with
+  allis_key` uses a key from `P` inventory (backpack or equipment) on a locked
+  door. Examples: `interact erfish`, `interact dallis`,
+  `interact <character>`, and `interact dallis with allis_key`.
 - Input is append-only. There is no cursor movement, clipboard, or tab
   completion. The input line holds 512 characters, the transcript holds 500
   lines, and command history holds 100 entries.
@@ -664,11 +677,28 @@ script Gold+ P 5
 set P hp 0
 status apply haste 5 0.5 P
 magic cast 290 TARGET P
+walk pP_POINT
+attack start P TARGET
+attack stop P TARGET
+interact erfish
+interact dallis
+interact ALLIS
+interact dallis with allis_key
+step 10
 ```
 
 `tp 120 90` uses tile coordinates. `tp --raw 30720 23040` uses raw world
 units. `talk ALLIS` posts `iALLIS`. Dialogue starts on the next tick or
-`step`.
+`step`. `walk`, `attack start`, and `interact <character>` change state
+immediately, but movement, attacks, and dialogue advance only on ticks. The
+console starts paused on each open. Use `resume`, `step`, or close the
+console to advance the simulation. `interact <target> with <item>` supports
+locked doors only. Other target types return an error, and the key is not
+consumed. `interact` on an object picks up a loose NWOBJ object or searches a
+container. It does not operate levers, switches, or generic world-object
+state. Scripted puzzle levers, switches, and message-driven VIGs require their
+script, VIG, area, or command path (for example `vig run`, `script`, `postmsg`,
+or walking into a trigger area).
 
 **Warning:** This is a developer tool. Accepted commands mutate live session
 and save state immediately, with no confirmation or undo. Use a scratch save

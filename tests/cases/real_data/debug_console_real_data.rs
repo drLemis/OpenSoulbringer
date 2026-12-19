@@ -1,4 +1,4 @@
-//! Ignored real-data tests for the debug console backend (#129).
+//! Ignored real-data tests for the debug console backend (#129 and #130).
 //!
 //! Run with:
 //!   $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use opensoulbringer::app::console::DebugConsoleState;
 use opensoulbringer::combat::CombatEvent;
-use opensoulbringer::entity::WorldPosition;
-use opensoulbringer::inventory::{AfflictionKind, SpellSchool};
+use opensoulbringer::entity::{DoorState, WorldPosition};
+use opensoulbringer::inventory::{AfflictionKind, ItemEffectEvent, SpellSchool};
 use opensoulbringer::session::{
-    DebugCommandOutput, DebugConsoleEffect, GameSession, SessionConfig,
+    DebugCommandOutput, DebugConsoleEffect, GameSession, SessionConfig, SessionEvent,
 };
 use winit::keyboard::KeyCode;
 
@@ -1252,4 +1252,506 @@ fn real_debug_characters_status_magic_and_afflictions() {
             "seculorum output missing {token}: {seculorum_text}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn real_debug_walk_attack_and_targeted_interact() {
+    use opensoulbringer::ai::ControllerLabel;
+
+    let root = game_root();
+    let mut session = real_session(&root, 12_904);
+    // Finish the opening ferry cutscene so real NPCs and P are stable.
+    session.tick();
+    drive_pending_job_with_session(&mut session, 900);
+    assert!(session.flag("gd_PLAYED_INTRO").is_some());
+    assert_eq!(session.script_errors(), &[]);
+
+    // Help entries for the #130 commands.
+    for (query, expected) in [
+        ("walk", "usage: walk <pos> [walk|run]"),
+        ("attack", "attack start <who> <target>"),
+        ("interact", "usage: interact [<target>] [with <item>]"),
+    ] {
+        let help = assert_ok(&mut session, &format!("help {query}"));
+        assert!(
+            joined(&help).contains(expected),
+            "help {query} missing {expected}: {}",
+            joined(&help)
+        );
+    }
+
+    // Walk to the nearest walkable named point distinct from the player.
+    let start = player_position(&session);
+    let (point_id, point_x, point_y, _point_z) = {
+        let world = session.map().expect("world");
+        let text = world.text();
+        let mut candidates: Vec<(f64, String, u16, u16, i32)> = text
+            .spos
+            .iter()
+            .chain(text.tele.iter())
+            .filter_map(|point| {
+                if point.id.trim().is_empty() {
+                    return None;
+                }
+                let x = point
+                    .x
+                    .saturating_add(i32::from(point.size_a) / 2)
+                    .clamp(0, i32::from(u16::MAX)) as u16;
+                let y = point
+                    .y
+                    .saturating_add(i32::from(point.size_b) / 2)
+                    .clamp(0, i32::from(u16::MAX)) as u16;
+                if !world.walkable_for_actor_at(i32::from(x), i32::from(y)) {
+                    return None;
+                }
+                let dx = f64::from(x) - f64::from(start.x);
+                let dy = f64::from(y) - f64::from(start.y);
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq < 64.0 * 64.0 {
+                    return None;
+                }
+                let z = world.height_at(i32::from(x), i32::from(y)).unwrap_or(0);
+                Some((dist_sq, point.id.clone(), x, y, z))
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let (_, id, x, y, z) = candidates
+            .into_iter()
+            .next()
+            .expect("eriv has another walkable named point");
+        (id, x, y, z)
+    };
+    let walk = assert_ok(
+        &mut session,
+        &format!("walk {} run", point_id.to_ascii_uppercase()),
+    );
+    let walk_text = joined(&walk);
+    assert!(
+        walk_text.contains(&format!("P running to {point_id}")),
+        "{walk_text}"
+    );
+    assert!(walk_text.contains("simulation paused"), "{walk_text}");
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert_eq!(p_actor.active_controller, ControllerLabel::MoveTo);
+        match &p_actor.controllers[0].kind {
+            opensoulbringer::ai::ControllerKind::MoveTo(move_to) => {
+                let expected_x = f32::from(point_x) + 0.0;
+                let expected_y = f32::from(point_y) + 0.0;
+                assert!(
+                    (move_to.destination.x - expected_x).abs() < 1.0,
+                    "destination x {} vs {expected_x}",
+                    move_to.destination.x
+                );
+                assert!(
+                    (move_to.destination.y - expected_y).abs() < 1.0,
+                    "destination y {} vs {expected_y}",
+                    move_to.destination.y
+                );
+                assert_eq!(move_to.mode.as_deref(), Some("run"));
+                assert_eq!(move_to.force_run, Some(true));
+            }
+            other => panic!("expected MoveTo controller, got {other:?}"),
+        }
+    }
+    let mut moved = false;
+    for _ in 0..300 {
+        session.tick();
+        if player_position(&session) != start {
+            moved = true;
+            break;
+        }
+    }
+    assert!(
+        moved,
+        "real eriv MoveC must move player P toward named point"
+    );
+    assert_ok(&mut session, "attack stop P");
+
+    // Attack start/stop with a spawned real cinfo target.
+    let p_pos = player_position(&session);
+    let spawn_tile_x = f64::from(p_pos.x) / 256.0;
+    let spawn_tile_y = f64::from(p_pos.y) / 256.0;
+    assert_ok(
+        &mut session,
+        &format!("character spawn TARGET Mcitizen_AllisHam {spawn_tile_x:.6} {spawn_tile_y:.6}"),
+    );
+    let (target_character_id, target_actor_id) = {
+        let target = session
+            .entities()
+            .find_character_by_name("TARGET")
+            .expect("spawned TARGET");
+        (
+            target.id,
+            session
+                .ai()
+                .find_actor_by_name("TARGET")
+                .expect("TARGET actor"),
+        )
+    };
+    let attack = assert_ok(&mut session, "attack start P TARGET");
+    let attack_text = joined(&attack);
+    assert!(attack_text.contains("P attacking TARGET"), "{attack_text}");
+    assert!(attack_text.contains("controller=Attack"), "{attack_text}");
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert_eq!(p_actor.active_controller, ControllerLabel::Attack);
+        assert_eq!(p_actor.target, Some(target_actor_id));
+        match &p_actor.controllers[0].kind {
+            opensoulbringer::ai::ControllerKind::Attack(attack) => {
+                assert_eq!(attack.target, Some(target_actor_id));
+            }
+            other => panic!("expected Attack controller, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("P")
+            .expect("P")
+            .ai
+            .target,
+        Some(target_character_id)
+    );
+    let requests_before = session
+        .game_snapshot()
+        .ai_combat
+        .recent_attack_requests
+        .len();
+    let hp_before = character_hp(&session, "TARGET");
+    let mut attacked = false;
+    for _ in 0..120 {
+        session.tick();
+        if session
+            .game_snapshot()
+            .ai_combat
+            .recent_attack_requests
+            .len()
+            > requests_before
+            || character_hp(&session, "TARGET") < hp_before
+        {
+            attacked = true;
+            break;
+        }
+    }
+    assert!(
+        attacked,
+        "real AttackDemo2 controller must emit an attack request or damage"
+    );
+    let stop = assert_ok(&mut session, "attack stop P TARGET");
+    assert!(
+        joined(&stop).contains("stopped P attack (target TARGET)"),
+        "{}",
+        joined(&stop)
+    );
+    {
+        let p_actor = session
+            .ai()
+            .actor(session.ai().find_actor_by_name("P").expect("P actor"))
+            .expect("P actor");
+        assert!(p_actor.is_idle());
+        assert_eq!(p_actor.target, None);
+    }
+    let requests_stopped = session
+        .game_snapshot()
+        .ai_combat
+        .recent_attack_requests
+        .len();
+    let hp_stopped = character_hp(&session, "TARGET");
+    session.advance_ticks(20);
+    assert_eq!(
+        session
+            .game_snapshot()
+            .ai_combat
+            .recent_attack_requests
+            .len(),
+        requests_stopped,
+        "stopped attack must not emit more requests"
+    );
+    assert_eq!(
+        character_hp(&session, "TARGET"),
+        hp_stopped,
+        "stopped attack must not deal more damage"
+    );
+    assert!(joined(&assert_err(&mut session, "attack start P P")).contains("cannot attack self"));
+    assert!(joined(&assert_err(&mut session, "attack stop NOBODY")).contains("not found"));
+
+    // Targeted interact on a unique real NWOBJ object on the active map.
+    let level = session.map().expect("map").entry().level.clone();
+    let object_choice = {
+        let entities = session.entities();
+        let mut objects: Vec<_> = entities
+            .objects()
+            .filter(|object| object.map.eq_ignore_ascii_case(&level))
+            .collect();
+        objects.sort_by_key(|object| object.id.0);
+        objects
+            .into_iter()
+            .find_map(|object| {
+                let same_name = entities
+                    .objects()
+                    .filter(|other| {
+                        other.map.eq_ignore_ascii_case(&level)
+                            && other.name.eq_ignore_ascii_case(&object.name)
+                    })
+                    .count();
+                let collides = entities.doors().any(|door| {
+                    door.map.eq_ignore_ascii_case(&level)
+                        && door.name.eq_ignore_ascii_case(&object.name)
+                }) || entities
+                    .characters()
+                    .any(|character| character.script_id.eq_ignore_ascii_case(&object.name));
+                (same_name == 1 && !collides).then(|| {
+                    (
+                        object.id,
+                        object.name.clone(),
+                        object.x,
+                        object.y,
+                        object.item_type.clone(),
+                    )
+                })
+            })
+            .expect("eriv has a unique NWOBJ object")
+    };
+    let (object_id, object_name, object_x, object_y, object_item_type) = object_choice;
+    {
+        let world = session.map().expect("world");
+        let z = world
+            .height_at(i32::from(object_x), i32::from(object_y))
+            .unwrap_or(0);
+        session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player P")
+            .position = WorldPosition::new(object_x, object_y, z);
+    }
+    let object_interact = assert_ok(
+        &mut session,
+        &format!("interact {}", object_name.to_ascii_uppercase()),
+    );
+    let object_text = joined(&object_interact);
+    assert!(object_text.starts_with("interact: "), "{object_text}");
+    let object_removed = session.entities().object(object_id).is_err();
+    let container_open = session.open_container().is_some();
+    assert!(
+        object_removed || container_open,
+        "interact on real object {object_name} ({object_item_type}) must pick up or open it: {object_text}"
+    );
+
+    // Targeted interact on real ALLIS uses the normal talk path.
+    let allis_position = session
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS present after ferry")
+        .position;
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("player P")
+        .position = allis_position;
+    let talk = assert_ok(&mut session, "interact allis");
+    let talk_text = joined(&talk);
+    assert!(
+        talk_text.contains("interact: Talking to ALLIS"),
+        "{talk_text}"
+    );
+    assert!(
+        talk_text.contains("dialogue starts on the next tick or step"),
+        "{talk_text}"
+    );
+    assert!(
+        session
+            .dialogue()
+            .message_queue()
+            .iter()
+            .any(|message| message == "iALLIS"),
+        "interact ALLIS must queue iALLIS"
+    );
+    assert_ok(&mut session, "item add apple 1");
+    let unsupported = assert_err(&mut session, "interact ALLIS with apple");
+    assert!(
+        joined(&unsupported).contains("unsupported target type"),
+        "{}",
+        joined(&unsupported)
+    );
+    assert_eq!(
+        backpack_count(&session, "apple"),
+        1,
+        "failed item-on-target interact must not consume the item"
+    );
+
+    // Named door interaction and real locked-door key unlock on `dallis`.
+    let stale_keys = backpack_count(&session, "allis_key");
+    if stale_keys > 0 {
+        assert_ok(&mut session, &format!("item remove allis_key {stale_keys}"));
+    }
+    let (door_x, door_y) = {
+        let door = session
+            .entities_mut()
+            .door_by_map_name_mut("eriv", "dallis")
+            .expect("dallis door");
+        if !door
+            .keys
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case("allis_key"))
+        {
+            door.keys.push("allis_key".to_owned());
+        }
+        door.state = DoorState::Locked;
+        door.closed_ratio = 1.0;
+        let component = door
+            .components
+            .iter()
+            .find(|component| component.closed_position != [0, 0, 0])
+            .expect("dallis component");
+        (
+            component.closed_position[0].min(u32::from(u16::MAX)) as u16,
+            component.closed_position[2].min(u32::from(u16::MAX)) as u16,
+        )
+    };
+    {
+        let world = session.map().expect("world");
+        let z = world
+            .height_at(i32::from(door_x), i32::from(door_y))
+            .unwrap_or(0);
+        session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("player P")
+            .position = WorldPosition::new(door_x, door_y, z);
+    }
+    let locked_no_key = assert_err(&mut session, "interact dallis");
+    assert!(
+        joined(&locked_no_key).contains("locked"),
+        "{}",
+        joined(&locked_no_key)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Locked
+    );
+    let missing_key = assert_err(&mut session, "interact dallis with allis_key");
+    assert!(
+        joined(&missing_key).contains("not in player P inventory"),
+        "{}",
+        joined(&missing_key)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Locked
+    );
+    let wrong_key = assert_err(&mut session, "interact dallis with apple");
+    assert!(
+        joined(&wrong_key).contains("does not unlock door"),
+        "{}",
+        joined(&wrong_key)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Locked
+    );
+    assert_ok(&mut session, "item add allis_key 1");
+    let pending_before = session.pending_events().len();
+    let item_log_before = session.item_use_log().len();
+    let unlock = assert_ok(&mut session, "interact dallis with allis_key");
+    assert!(
+        joined(&unlock).contains("interact: Unlocked dallis with allis_key"),
+        "{}",
+        joined(&unlock)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Open
+    );
+    assert_eq!(backpack_count(&session, "allis_key"), 1);
+    {
+        let new_events = &session.pending_events()[pending_before..];
+        assert_eq!(
+            new_events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::ItemEffect(ItemEffectEvent::KeyDoorHook {
+                        owner,
+                        marker,
+                        ..
+                    }) if owner == "P" && marker == "nf_tdoor"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            new_events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::DoorTransition { name, .. } if name == "dallis"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(session.item_use_log().len(), item_log_before + 1);
+        let logged = session.item_use_log().last().expect("item-use log entry");
+        assert!(logged.applied);
+        assert_eq!(logged.spec.object_id, "allis_key");
+        assert_eq!(logged.consumed_units, 0);
+    }
+    let closed = assert_ok(&mut session, "interact dallis");
+    assert!(
+        joined(&closed).contains("interact: Closed dallis"),
+        "{}",
+        joined(&closed)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Closed
+    );
+    let opened = assert_ok(&mut session, "interact dallis");
+    assert!(
+        joined(&opened).contains("interact: Opened dallis"),
+        "{}",
+        joined(&opened)
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("eriv", "dallis")
+            .expect("dallis")
+            .state,
+        DoorState::Open
+    );
+    assert!(joined(&assert_err(&mut session, "interact zz_no_such_target")).contains("not found"));
 }

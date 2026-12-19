@@ -1,8 +1,9 @@
-# Debug Console (Issue #129)
+# Debug Console (Issues #129 and #130)
 
-Status: implemented 2026-12-19. The windowed app has an in-game developer
-debug console. It parses and runs session commands, shows output in a bottom
-overlay, and can pause, resume, and step the simulation.
+Status: #129 implemented 2026-12-19. #130 command additions implemented
+2026-12-19. The windowed app has an in-game developer debug console. It parses
+and runs session commands, shows output in a bottom overlay, and can pause,
+resume, and step the simulation.
 
 The console is a windowed-only developer tool. Its code is always compiled
 into the engine. It works only in game in the windowed app, with no build
@@ -29,9 +30,9 @@ changes captured frames, and commands change captured state. See
 | `src/text/console.rs` | `ConsoleScreenView`, `CONSOLE_VISIBLE_LINES`, overlay geometry, shared panel fill/border constants, colors, and `draw_console_overlay`. |
 | `src/app/window.rs` | Window key routing, input cleanup, pause gate, pointer/cursor blocking, `step` request drain through `advance_game_tick`, map world/camera refresh while paused, overlay draw after the fade overlay, and fallback panel using the shared panel constants when UI assets are absent. |
 | `src/app/mod.rs`, `src/text/mod.rs` | Module declarations and public re-exports. |
-| `tests/cases/core_session/debug_console.rs` | 10 focused backend tests, registered by `tests/core_session.rs`. |
+| `tests/cases/core_session/debug_console.rs` | 15 focused backend tests, registered by `tests/core_session.rs`. |
 | `tests/cases/ui_text_cli/debug_console.rs` | 8 focused console state and overlay tests, registered by `tests/ui_text_cli.rs`. |
-| `tests/cases/real_data/debug_console_real_data.rs` | 3 ignored real-data tests, registered by `tests/real_data.rs`. |
+| `tests/cases/real_data/debug_console_real_data.rs` | 4 ignored real-data tests, registered by `tests/real_data.rs`. |
 | `docs/PLAY_GUIDE.md`, `docs/notes/game-loop-implementation.md`, `docs/notes/ui-screens.md`, `docs/notes/replay-events.md` | User summary and integration notes. |
 
 ## Controls and state
@@ -243,7 +244,7 @@ actions, are visible immediately without resuming simulation.
 
 | Command | Usage and behavior |
 |---|---|
-| `talk` | `talk <character>`. Uses the normal interaction path (`interact_with`) and posts topic `i<NAME>`. Dialogue starts on the next tick or `step`. Reports missing, dead, or out-of-range targets clearly. |
+| `talk` | `talk <character>`. Uses the normal interaction path (`interact_with`) and posts topic `i<NAME>`. Dialogue starts on the next tick or `step`. Reports missing, dead, or out-of-range targets clearly. `interact <character>` uses the same path. |
 | `postmsg` | `postmsg <topic>`. Queues a dialogue message topic through `post_message`. |
 | `choose` | `choose <row>`. Selects the 0-based visible choice row. |
 | `choose-declared` | `choose-declared <index>`. Selects a choice by declared index byte (`0..=255`). |
@@ -273,6 +274,10 @@ actions, are visible immediately without resuming simulation.
 | `status remove` | `status remove <name> [character]`. Removes matching status for the character (name case-insensitive) and pushes `ItemEffectEvent::StatusExpired`. Errors when no matching status is active. |
 | `status clear` | `status clear [character]`. Clears all statuses and afflictions for the character. Pushes status expired and affliction removed events. Prints cleared status and affliction counts. |
 | `affliction add` | `affliction add <poison|sickness|mad|drunk> [seconds] [strength] [character]`. Defaults to 100 seconds, strength 1.0, and `P`. Adds an affliction up to the 64-entry capacity. Accepted afflictions emit `ItemEffectEvent::AfflictionApplied` into pending session events. Capacity or validation failure returns `error: ` and records no event. |
+| `walk` | `walk <pos> [walk|run]`. Resolves a named `spos.dat` or `tele.dat` point (case-insensitive). Requires a loaded map, a living and unlocked/unfrozen `P`, and a valid mode. Modes are `walk` (default) and `run`. Calls `MoveC` so `P` uses the AI movement path to the point and does not teleport. Prints `P walking to <pos>` or `P running to <pos>`. The console starts paused, so use `resume`, `step`, or close the console to advance movement. |
+| `attack start` | `attack start <who> <target>`. Validates that both characters and actors exist and are alive, and rejects self-target, locked/frozen/busy actors, and an existing Attack controller on `who`. Calls `AttackDemo2` to install an `Attack` controller on `who` with `target`. Prints `<who> attacking <target> (controller=Attack, target=<target>)`. The attack advances only on simulation ticks. |
+| `attack stop` | `attack stop <who> [target]`. Requires `who` to exist. Without a target, stops `who` whether it is attacking or idle and prints `none` when no target is known. With a target, resolves it and requires it to match `who`'s current attack target case-insensitively. A missing target, mismatch, or target that `who` is not attacking returns an error without changing state. Calls `StopC`, then clears AI and entity targets, movement target, behavior, controllers, velocity, the combat attack slot, and pending hits. Prints `stopped <who> attack (target <target>)`. |
+| `interact` | `interact [<target>] [with <item>]`. With no target, runs the normal nearest-world interaction. With a target, resolves a living character by name, an active-map door by script name, an active-map object by name/placement or item type, a world item by name or object ID, or a cart by `cart<id>` or numeric ID. Exact names take priority over item-type aliases. Missing, ambiguous, and out-of-range targets return clear errors. Runs the normal interaction path: talk, door open/close/unlock, container search, non-container object pickup, world-item pickup or container search, or cart board/leave. A non-container entity object is picked up; `interact` does not operate levers, switches, or generic world-object state. With `with <item>`, uses a door key from `P` inventory (backpack or equipment) on a locked door. It checks the door key list and key inventory, records the normal key-door hook event and item-use log when the item has that item-use action, calls `unlock_door_with_key` once, and prints `Unlocked <door> with <key>`. Other target types return an unsupported-target error. A failed item use changes no state and consumes no item. |
 
 Accepted status and affliction events enter `pending_events` and move into the
 session event log on a tick. Use `step` or `events` to observe them.
@@ -326,6 +331,14 @@ script Gold+ P 5
 set P hp 0
 status apply haste 5 0.5 P
 magic cast 290 TARGET P
+walk pP_POINT
+attack start P TARGET
+attack stop P TARGET
+interact erfish
+interact dallis
+interact ALLIS
+interact dallis with allis_key
+step 10
 ```
 
 Notes for these examples:
@@ -344,6 +357,21 @@ Notes for these examples:
 - `status apply haste 5 0.5 P` applies 5 seconds of `haste` at strength 0.5 to
   `P`.
 - `magic cast 290 TARGET P` casts spell ID 290 as `P` on `TARGET`.
+- `walk pP_POINT` starts `MoveC` for `P` to the named point. Movement advances
+  only after `resume`, `step`, or closing the console.
+- `attack start P TARGET` installs an `Attack` controller.
+  `attack stop P TARGET` stops `P` and clears its target and controllers.
+  Attacks advance only on ticks.
+- `interact erfish` picks up a loose NWOBJ entity object. `interact` on a
+  container searches it; it does not operate levers, switches, or generic
+  world-object state. Scripted puzzle levers, switches, and message-driven
+  VIGs require their script, VIG, area, or command path (for example
+  `vig run`, `script`, `postmsg`, or walking into a trigger area).
+- `interact dallis` toggles or unlocks a named door. `interact <character>`
+  talks to a character, and `interact dallis with allis_key` uses a key from
+  `P` inventory (backpack or equipment) on a locked door. Dialogue starts on
+  the next tick or `step`.
+- `step 10` advances 10 ticks while the console stays paused.
 
 Useful inspection commands: `help`, `help item`, `status`, `pos`, `events 20`,
 `errors 20`, `item find apple`, `item list`, `quest list`, `map list`,
@@ -399,6 +427,42 @@ Useful inspection commands: `help`, `help item`, `status`, `pos`, `events 20`,
   warning. Registration order decides the winner.
 - `script`/`exec` changes entity or inventory state without ticking. The
   command refreshes AI, sidebar, WSFX, and world target immediately.
+- `walk` resolves the named point with `world_named_position`, then calls
+  `execute_action("MoveC", &["P", canonical, mode])`. The lowercase canonical
+  mode sets `force_run`: `walk` sets `Some(false)` and `run` sets `Some(true)`.
+  The command validates the map, `P` state, and point before dispatch.
+- `attack start` calls `sync_ai_from_entities` before actor and guard checks.
+  It rejects live guards (locked, frozen, busy, existing Attack controller)
+  before it calls `execute_action("AttackDemo2", ...)`. It verifies that an
+  `Attack` controller was installed.
+- `attack stop` validates that `who` exists before `execute_action("StopC",
+  &[who])`. When a target token is given, it requires an active `Attack`
+  controller on `who`, resolves the target, and requires it to match the
+  current attack target case-insensitively before any mutation. It then
+  clears character AI target, movement target, and behavior;
+  AI actor controllers, target, and velocity; the combat actor slot; and
+  pending action hits. It refreshes AI, sidebar, WSFX, and world target.
+- Targeted `interact` resolves candidates from characters, active-map doors,
+  active-map objects, active world items, and carts. It checks exact names
+  before item-type aliases. It sets the resolved `WorldTarget` and calls
+  `interact_with_world_target`, so normal range checks and interaction rules
+  apply. `WorldTarget::Object` uses the normal object path: container search
+  for containers and pickup for loose entity objects. Static level models and
+  `rtr.dat` `c_i_*` clickable entries are not entity targets. The engine has
+  no lever, switch, or generic object-use action, so `interact` does not
+  operate them. Scripted puzzle levers, switches, and message-driven VIGs
+  require their script, VIG, area, or command path.
+- Item-on-target checks item lookup, `P` inventory via `player_has_key`
+  (backpack or equipment), range, locked state, and door key list. When the
+  item's item-use spec has a `key_door` marker, it calls
+  `ItemEffectRuntime::apply_item_use`, pushes the resulting
+  `ItemEffectEvent::KeyDoorHook` into pending session events, and appends one
+  `ItemUseOutcome` to the item-use log. It then calls
+  `unlock_door_with_key` once, which emits one `DoorTransition`. The key is
+  not consumed, and no second transition or event is emitted. Keys whose
+  item-use callback is empty still unlock if `door.keys` lists them, matching
+  the E/Q door interaction path. Pending events move to the event log on a
+  tick, so `events` shows them after `step`.
 - Console map changes refresh world resources, the map model, and camera state
   immediately while the console keeps simulation paused. Any non-empty console
   submit sets a one-shot submitted-command flag. The window drains it after
@@ -409,7 +473,7 @@ Useful inspection commands: `help`, `help item`, `status`, `pos`, `events 20`,
 
 Focused synthetic tests:
 
-- `tests/cases/core_session/debug_console.rs` has 10 tests.
+- `tests/cases/core_session/debug_console.rs` has 15 tests.
   - `debug_core_parser_help_status_pos_step_events_and_errors`: parser,
     quotes/escapes, help, clear/pause/resume, step effects/errors, status, pos,
     events/errors, and clear-errors.
@@ -438,6 +502,25 @@ Focused synthetic tests:
   - `debug_vig_active_map_registration_and_duplicate_resolution`: active map
     table only, readable conditions, duplicate warning/winner, and map-load
     table swap.
+  - `debug_walk_command_controllers_movement_modes_and_errors`: MoveTo
+    controller, destination, default walk and run mode, movement ticks and
+    arrival within the AI arrival radius, case-insensitive input, missing
+    point or mode errors, rejected locked/frozen/busy walks that preserve the
+    active controller, dead `P` error, and missing map error.
+  - `debug_attack_start_stop_controllers_errors_and_combat`: Attack controller
+    and target, tick attack requests and damage, stop cleanup of controller,
+    target, velocity, and combat slot, no more damage or requests after stop,
+    matching optional target stop, mismatch and not-attacking target errors
+    without mutation, case-insensitive start and stop,
+    self/missing/dead/frozen/locked/busy/duplicate guard errors, usage errors,
+    and unknown subcommand error.
+  - `debug_interact_targets_doors_keys_objects_and_errors`: character talk,
+    door toggle, locked door error, missing/wrong/backpack/equipped-key item
+    use, key not consumed, one `KeyDoorHook` event and one `DoorTransition`
+    plus item-use log entry, unsupported item target, named object pickup and
+    out-of-range error, container search, world-item pickup, placement-name
+    resolution, cart name and numeric-ID board/leave, ambiguous and missing
+    target errors, bare nearest interaction, empty-map error, and usage error.
 - `tests/cases/ui_text_cli/debug_console.rs` has 8 tests.
   - `closed_console_ignores_keys_and_backquote_opens_paused`
   - `typing_filters_controls_caps_input_and_submits_commands`
@@ -454,11 +537,17 @@ Focused synthetic tests:
   pixels.
 
 Ignored real-data tests in `tests/cases/real_data/debug_console_real_data.rs`
-(3 tests) cover core/item/quest/flag/map commands, dialogue/VIG/script
-commands and real key input, and character/status/magic commands against the
-original data root when `SOULBRINGER_GAME_DIR` is set.
+(4 tests) cover core/item/quest/flag/map commands, dialogue/VIG/script
+commands and real key input, character/status/magic commands, and
+walk/attack/targeted-interact commands against the original data root when
+`SOULBRINGER_GAME_DIR` is set. The fourth test,
+`real_debug_walk_attack_and_targeted_interact`, covers a real named-point
+`MoveC` run, a real `Attack` controller on a spawned cinfo target, stop
+cleanup, a real NWOBJ object interaction, targeted `ALLIS` talk, an
+unsupported item-on-target error, and real `dallis` door interaction with
+locked-door missing/wrong-key errors, key unlock events, and toggle.
 
-Focused counts at this implementation: `core_session` debug module 10 tests
+Focused counts at this implementation: `core_session` debug module 15 tests
 and `ui_text_cli` debug module 8 tests. Run the default and ignored suites
 through the normal project verification flow after documentation changes.
 
@@ -471,8 +560,27 @@ through the normal project verification flow after documentation changes.
   mutate live state and an open console changes windowed frames.
 - Commands mutate live session/save state without confirmation or undo. Keep
   backups and use a scratch save directory.
-- `talk` posts the interaction topic, but dialogue starts only on a tick or
-  `step`. Closing the console or using `step` advances the wait.
+- `talk` and `interact <character>` post the interaction topic, but dialogue
+  starts only on a tick or `step`. Closing the console or using `step`
+  advances the wait.
+- `walk` and `attack start` change controller state immediately, but movement
+  and attacks advance only on ticks. The console starts paused on each open.
+  Use `resume`, `step`, or close the console to advance movement, attacks, and
+  dialogue.
+- `interact <target> with <item>` supports locked doors only. Other target
+  types return an error. The key must be in `P` inventory (backpack or
+  equipment), and unlocking does not consume it. When the item has the normal
+  key-door item-use action, the command records one `KeyDoorHook` event and
+  one item-use log entry and emits one `DoorTransition`.
+- `attack stop <who> <target>` requires the target to resolve and match the
+  current attack target. Omit the target to stop whatever `who` is attacking.
+- `WorldTarget::Object` covers top-level NWOBJ entity objects only. A
+  non-container object is picked up and a container opens. `interact` does not
+  operate levers, switches, or generic world-object state. Static level models
+  and `rtr.dat` `c_i_*` clickable entries are not entity targets. Scripted
+  puzzle levers, switches, and message-driven VIGs currently require their
+  script, VIG, area, or command path (for example `vig run`, `script`,
+  `postmsg`, or walking into a trigger area).
 - `heal` is a direct HP update clamped to max HP with no
   `CombatEvent::DamageApplied` event. AI/animation state and the sidebar sync
   directly. `P` gets a HUD message when healed.

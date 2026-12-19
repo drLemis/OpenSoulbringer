@@ -1,9 +1,12 @@
-//! Focused tests for the session-side debug console backend (#129).
+//! Focused tests for the session-side debug console backend (#129 and #130).
 
 use crate::common::Fixture;
+use opensoulbringer::ai::{ControllerKind, ControllerLabel};
 use opensoulbringer::animation::AnimationClipKind;
 use opensoulbringer::dialogue::{Profile, TextDictionary};
-use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
+use opensoulbringer::entity::{
+    CharacterSpawn, DoorState, ObjectSpawn, PlacementDef, WorldPosition,
+};
 use opensoulbringer::inventory::{EQUIP_SLOT_HEAD, EQUIP_SLOT_HELD, ItemEffectEvent};
 use opensoulbringer::session::{
     DebugCommandOutput, DebugConsoleEffect, GameSession, SessionConfig, SessionEvent, SpellSchool,
@@ -87,6 +90,9 @@ fn debug_fixture() -> Fixture {
         obj_line(1, "ptn_haste", 4, 0, 20, 25, 70),
         obj_line(1, "mscroll_haste", 4, 0, 0, 4, 80),
         obj_line(1, "ptn_poison", 4, 0, 20, 25, 5),
+        obj_line(1, "fish", 2, 0, 100, 50, 3),
+        obj_line(1, "stone", 0, 0, 0, 10, 1),
+        obj_line(1, "allis_key", 1, 0, 0, 1, 100),
         container_obj_line("sack"),
     ]
     .join("\r\n");
@@ -143,6 +149,61 @@ fn debug_session(fixture: &Fixture, seed: u64) -> GameSession {
         player.stats[8] = 20;
     }
     session
+}
+
+fn place_debug_player(session: &mut GameSession, x: u16, y: u16) {
+    let z = session
+        .map()
+        .and_then(|world| world.height_at(i32::from(x), i32::from(y)))
+        .unwrap_or(0);
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("player P")
+        .position = WorldPosition::new(x, y, z);
+}
+
+fn item_count(session: &GameSession, object_id: &str) -> u32 {
+    session
+        .character_inventory("P")
+        .expect("P inventory")
+        .backpack
+        .count_item_recursive(session.items(), session.item_db(), object_id)
+        .expect("count item")
+}
+
+fn p_move_to_controller(session: &GameSession) -> Option<(f32, f32, Option<String>, Option<bool>)> {
+    let snapshot = session.game_snapshot();
+    let p_actor = snapshot
+        .ai
+        .actors
+        .iter()
+        .find(|actor| actor.script_name == "P")?;
+    match &p_actor.controllers.first()?.kind {
+        ControllerKind::MoveTo(move_to) => Some((
+            move_to.destination.x,
+            move_to.destination.y,
+            move_to.mode.clone(),
+            move_to.force_run,
+        )),
+        _ => None,
+    }
+}
+
+fn interaction_fixture() -> Fixture {
+    let fixture = debug_fixture();
+    fixture.write_text("levels/demo/rtr.dat", "100,100,ewcart\r\ncart1\r\n;\r\n");
+    fixture.write_text(
+        "data/nwobj.dat",
+        concat!(
+            "2\r\n",
+            "fish f1 demo 1 300 400 0 1 0 100\r\n",
+            "sack s1 demo 1 500 600 0 1 2 100\r\n",
+            "\tfish f2 1 100\r\n",
+            "\tstone st1 2 100\r\n",
+        ),
+    );
+    fixture
 }
 
 fn run(session: &mut GameSession, command: &str) -> DebugCommandOutput {
@@ -230,6 +291,10 @@ fn debug_core_parser_help_status_pos_step_events_and_errors() {
         "affliction add",
         "magic cast",
         "flag set",
+        "walk <pos> [walk|run]",
+        "attack start <who> <target>",
+        "attack stop <who> [target]",
+        "interact [<target>] [with <item>]",
     ] {
         assert!(
             help_text.contains(expected),
@@ -1991,5 +2056,851 @@ fn debug_set_hp_guards_respawn_and_player_death_ai_notification() {
             .ai
             .target,
         None
+    );
+}
+
+#[test]
+fn debug_walk_command_controllers_movement_modes_and_errors() {
+    let fixture = debug_fixture();
+    fixture.write_text(
+        "levels/demo/spos.dat",
+        concat!(
+            "100,200,0.5,64,64\r\n",
+            "DM_start\r\n",
+            "NULL\r\n",
+            "150,250,0.25,64,64\r\n",
+            "pP_START\r\n",
+            "NULL\r\n",
+            "300,420,0.0,64,64\r\n",
+            "blk\r\n",
+            "NULL\r\n",
+            "820,60,0.0,64,64\r\n",
+            "far\r\n",
+            "NULL\r\n",
+        ),
+    );
+    let mut session = debug_session(&fixture, 170);
+    let walk_help = assert_ok(&mut session, "help walk");
+    assert!(joined(&walk_help).contains("usage: walk <pos> [walk|run]"));
+
+    let start = session
+        .entities()
+        .find_character_by_name("P")
+        .unwrap()
+        .position;
+    let out = assert_ok(&mut session, "walk far");
+    let text = joined(&out);
+    assert!(text.contains("P walking to far"), "{text}");
+    assert!(text.contains("simulation paused"), "{text}");
+    let snapshot = session.game_snapshot();
+    let p_actor = snapshot
+        .ai
+        .actors
+        .iter()
+        .find(|actor| actor.script_name == "P")
+        .expect("P actor");
+    assert_eq!(p_actor.active_controller, ControllerLabel::MoveTo);
+    assert_eq!(p_actor.target, None);
+    match &p_actor.controllers[0].kind {
+        ControllerKind::MoveTo(move_to) => {
+            let expected_x = 820.0 + 32.0;
+            let expected_y = 60.0 + 32.0;
+            assert!((move_to.destination.x - expected_x).abs() < 1e-3);
+            assert!((move_to.destination.y - expected_y).abs() < 1e-3);
+            assert_eq!(move_to.mode.as_deref(), Some("walk"));
+            assert_eq!(move_to.force_run, Some(false));
+        }
+        other => panic!("expected MoveTo controller, got {other:?}"),
+    }
+
+    let expected_walk = Some((852.0, 92.0, Some("walk".to_owned()), Some(false)));
+    assert_eq!(p_move_to_controller(&session), expected_walk);
+
+    // Failed walk attempts preserve the active controller.
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .locked = true;
+    let locked_active = assert_err(&mut session, "walk blk");
+    assert!(joined(&locked_active).contains("locked"));
+    assert_eq!(p_move_to_controller(&session), expected_walk);
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .locked = false;
+
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .frozen = true;
+    let frozen_active = assert_err(&mut session, "walk blk");
+    assert!(joined(&frozen_active).contains("frozen"));
+    assert_eq!(p_move_to_controller(&session), expected_walk);
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .frozen = false;
+
+    let p_actor_id = session.ai().find_actor_by_name("P").expect("P actor");
+    session
+        .ai_mut()
+        .set_busy_guard(p_actor_id, true)
+        .expect("set busy guard");
+    let busy_active = assert_err(&mut session, "walk blk");
+    assert!(
+        joined(&busy_active).contains("busy"),
+        "{:?}",
+        busy_active.lines
+    );
+    session
+        .ai_mut()
+        .set_busy_guard(p_actor_id, false)
+        .expect("clear busy guard");
+    assert_eq!(p_move_to_controller(&session), expected_walk);
+
+    let destination = WorldPosition::new(852, 92, 0);
+    let start_dist = (((f64::from(start.x) - f64::from(destination.x)).powi(2))
+        + ((f64::from(start.y) - f64::from(destination.y)).powi(2)))
+    .sqrt();
+    let mut moved = false;
+    let mut arrived = false;
+    for _ in 0..600 {
+        session.tick();
+        let position = session
+            .entities()
+            .find_character_by_name("P")
+            .unwrap()
+            .position;
+        if position != start {
+            moved = true;
+        }
+        let idle = session
+            .game_snapshot()
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor")
+            .idle;
+        if idle {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(moved, "MoveTo controller must move the player");
+    let end = session
+        .entities()
+        .find_character_by_name("P")
+        .unwrap()
+        .position;
+    let end_dist = (((f64::from(end.x) - f64::from(destination.x)).powi(2))
+        + ((f64::from(end.y) - f64::from(destination.y)).powi(2)))
+    .sqrt();
+    assert!(end_dist < start_dist, "player must move toward destination");
+    assert!(arrived, "MoveTo controller must finish on arrival");
+    assert!(
+        end_dist <= 70.0 + 1e-3,
+        "MoveTo controller must finish within the arrival radius of the named point: {end:?} vs {destination:?}"
+    );
+
+    // Case-insensitive command and run mode.
+    let run_out = assert_ok(&mut session, "WALK FAR RUN");
+    assert!(
+        joined(&run_out).contains("P running to far"),
+        "{:?}",
+        run_out.lines
+    );
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert_eq!(p_actor.active_controller, ControllerLabel::MoveTo);
+        match &p_actor.controllers[0].kind {
+            ControllerKind::MoveTo(move_to) => {
+                assert_eq!(move_to.mode.as_deref(), Some("run"));
+                assert_eq!(move_to.force_run, Some(true));
+            }
+            other => panic!("expected MoveTo controller, got {other:?}"),
+        }
+    }
+
+    let missing = assert_err(&mut session, "walk missing_point");
+    assert!(joined(&missing).contains("not found"));
+    let bad_mode = assert_err(&mut session, "walk far sprint");
+    assert!(joined(&bad_mode).starts_with("error: usage: walk <pos> [walk|run]"));
+    assert_err(&mut session, "walk");
+    assert_err(&mut session, "walk far extra");
+
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .frozen = true;
+    let frozen = assert_err(&mut session, "walk far");
+    assert!(joined(&frozen).contains("frozen"));
+    {
+        let player = session.entities_mut().character_by_name_mut("P").unwrap();
+        player.ai.frozen = false;
+        player.ai.locked = true;
+    }
+    let locked = assert_err(&mut session, "walk far");
+    assert!(joined(&locked).contains("locked"));
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .locked = false;
+
+    assert_ok(&mut session, "set P hp 0");
+    let dead = assert_err(&mut session, "walk far");
+    assert!(joined(&dead).contains("dead"));
+
+    let empty_fixture = Fixture::new();
+    let mut empty = GameSession::new(
+        SessionConfig::new(&empty_fixture.root)
+            .with_seed(1)
+            .without_scripts(),
+    )
+    .expect("empty session");
+    let no_map_walk = assert_err(&mut empty, "walk far");
+    assert!(joined(&no_map_walk).contains("no map"));
+}
+
+#[test]
+fn debug_attack_start_stop_controllers_errors_and_combat() {
+    let fixture = debug_fixture();
+    let mut session = debug_session(&fixture, 171);
+    assert_ok(
+        &mut session,
+        "character spawn TARGET target_profile 0.85 1.1",
+    );
+    let attack_help = assert_ok(&mut session, "help attack");
+    assert!(joined(&attack_help).contains("attack start <who> <target>"));
+    assert!(joined(&attack_help).contains("attack stop <who> [target]"));
+
+    let start = assert_ok(&mut session, "attack start P TARGET");
+    let start_text = joined(&start);
+    assert!(start_text.contains("P attacking TARGET"), "{start_text}");
+    assert!(start_text.contains("controller=Attack"), "{start_text}");
+    let target_id = session
+        .entities()
+        .find_character_by_name("TARGET")
+        .unwrap()
+        .id;
+    let p_id = session.entities().find_character_by_name("P").unwrap().id;
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert_eq!(p_actor.active_controller, ControllerLabel::Attack);
+        assert_eq!(p_actor.target, session.ai().find_actor_by_name("TARGET"));
+        match &p_actor.controllers[0].kind {
+            ControllerKind::Attack(attack) => {
+                assert_eq!(attack.style, opensoulbringer::ai::AttackStyle::AttackDemo2);
+                assert_eq!(attack.target, session.ai().find_actor_by_name("TARGET"));
+            }
+            other => panic!("expected Attack controller, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("P")
+            .unwrap()
+            .ai
+            .target,
+        Some(target_id)
+    );
+    let duplicate = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&duplicate).contains("already attacking"));
+
+    // Advance ticks: controller emits attacks and damages the target.
+    let hp_before = session
+        .entities()
+        .find_character_by_name("TARGET")
+        .unwrap()
+        .hp;
+    let requests_before = session
+        .game_snapshot()
+        .ai_combat
+        .recent_attack_requests
+        .len();
+    session.advance_ticks(30);
+    let hp_after = session
+        .entities()
+        .find_character_by_name("TARGET")
+        .unwrap()
+        .hp;
+    assert!(
+        hp_after < hp_before
+            || session.recent_combat_events().iter().any(|event| matches!(
+                event,
+                opensoulbringer::combat::CombatEvent::DamageApplied { .. }
+            )),
+        "attack controller must produce combat activity"
+    );
+    assert!(
+        session
+            .game_snapshot()
+            .ai_combat
+            .recent_attack_requests
+            .len()
+            > requests_before
+    );
+
+    let stop = assert_ok(&mut session, "attack stop P TARGET");
+    let stop_text = joined(&stop);
+    assert!(
+        stop_text.contains("stopped P attack (target TARGET)"),
+        "{stop_text}"
+    );
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert!(p_actor.idle, "stopped actor must be idle");
+        assert!(p_actor.controllers.is_empty());
+        assert_eq!(p_actor.target, None);
+        assert_eq!(p_actor.velocity.x, 0.0);
+        assert_eq!(p_actor.velocity.y, 0.0);
+    }
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("P")
+            .unwrap()
+            .ai
+            .target,
+        None
+    );
+    assert!(session.combat().attack_snapshot(p_id.0).is_none());
+    let hp_stopped = session
+        .entities()
+        .find_character_by_name("TARGET")
+        .unwrap()
+        .hp;
+    let requests_stopped = session
+        .game_snapshot()
+        .ai_combat
+        .recent_attack_requests
+        .len();
+    session.advance_ticks(25);
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("TARGET")
+            .unwrap()
+            .hp,
+        hp_stopped,
+        "stopped attack must not deal more damage"
+    );
+    assert_eq!(
+        session
+            .game_snapshot()
+            .ai_combat
+            .recent_attack_requests
+            .len(),
+        requests_stopped,
+        "stopped attack must not emit more requests"
+    );
+
+    let idle_stop = assert_err(&mut session, "attack stop P TARGET");
+    assert!(
+        joined(&idle_stop).contains("is not attacking 'TARGET'"),
+        "{:?}",
+        idle_stop.lines
+    );
+
+    // Case-insensitive start/stop with canonical target matching.
+    let lower_start = assert_ok(&mut session, "ATTACK START p target");
+    assert!(joined(&lower_start).contains("P attacking TARGET"));
+    let mismatch = assert_err(&mut session, "attack stop p p");
+    assert!(
+        joined(&mismatch).contains("is attacking 'TARGET', not 'P'"),
+        "{:?}",
+        mismatch.lines
+    );
+    {
+        let snapshot = session.game_snapshot();
+        let p_actor = snapshot
+            .ai
+            .actors
+            .iter()
+            .find(|actor| actor.script_name == "P")
+            .expect("P actor");
+        assert_eq!(p_actor.active_controller, ControllerLabel::Attack);
+        assert_eq!(p_actor.target, session.ai().find_actor_by_name("TARGET"));
+    }
+    let lower_stop = assert_ok(&mut session, "attack STOP p target");
+    assert!(joined(&lower_stop).contains("stopped P attack (target TARGET)"));
+    assert!(joined(&assert_err(&mut session, "attack stop P MISSING")).contains("not found"));
+
+    assert!(joined(&assert_err(&mut session, "attack start P P")).contains("cannot attack self"));
+    assert!(joined(&assert_err(&mut session, "attack start P MISSING")).contains("not found"));
+    assert!(joined(&assert_err(&mut session, "attack start MISSING P")).contains("not found"));
+    assert!(
+        joined(&assert_err(&mut session, "attack start P"))
+            .starts_with("error: usage: attack start <who> <target>")
+    );
+    assert!(
+        joined(&assert_err(&mut session, "attack stop"))
+            .starts_with("error: usage: attack stop <who> [target]")
+    );
+    let unknown_sub = assert_err(&mut session, "attack dance P");
+    assert!(joined(&unknown_sub).contains("unknown command 'attack dance'"));
+    assert!(joined(&unknown_sub).contains("type 'help'"));
+    assert!(joined(&assert_err(&mut session, "attack stop NOBODY")).contains("not found"));
+
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .frozen = true;
+    let frozen = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&frozen).contains("frozen"));
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .frozen = false;
+
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .locked = true;
+    let locked = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&locked).contains("locked"));
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .unwrap()
+        .ai
+        .locked = false;
+
+    let p_actor_id = session.ai().find_actor_by_name("P").expect("P actor");
+    session
+        .ai_mut()
+        .set_busy_guard(p_actor_id, true)
+        .expect("set busy guard");
+    let busy = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&busy).contains("busy"));
+    session
+        .ai_mut()
+        .set_busy_guard(p_actor_id, false)
+        .expect("clear busy guard");
+
+    assert_ok(&mut session, "damage TARGET 9999");
+    let dead_target = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&dead_target).contains("dead"));
+    assert_ok(&mut session, "set TARGET hp 50");
+    assert_ok(&mut session, "set P hp 0");
+    let dead_who = assert_err(&mut session, "attack start P TARGET");
+    assert!(joined(&dead_who).contains("dead"));
+    assert_ok(&mut session, "set P hp 100");
+
+    let npc_start = assert_ok(&mut session, "attack start TARGET P");
+    assert!(joined(&npc_start).contains("TARGET attacking P"));
+    let p_actor_id = session.ai().find_actor_by_name("P").expect("P actor");
+    let target_actor_id = session
+        .ai()
+        .find_actor_by_name("TARGET")
+        .expect("TARGET actor");
+    assert_eq!(
+        session.ai().actor(target_actor_id).unwrap().target,
+        Some(p_actor_id)
+    );
+    let npc_stop = assert_ok(&mut session, "attack stop TARGET");
+    assert!(joined(&npc_stop).contains("stopped TARGET attack (target P)"));
+    assert!(session.ai().actor(target_actor_id).unwrap().is_idle());
+    assert_eq!(session.ai().actor(target_actor_id).unwrap().target, None);
+}
+
+#[test]
+fn debug_interact_targets_doors_keys_objects_and_errors() {
+    let fixture = interaction_fixture();
+    let mut session = debug_session(&fixture, 172);
+    let interact_help = assert_ok(&mut session, "help interact");
+    let interact_help_text = joined(&interact_help);
+    assert!(interact_help_text.contains("usage: interact [<target>] [with <item>]"));
+    assert!(interact_help_text.contains("interact dallis with allis_key"));
+    assert!(interact_help_text.contains("interact <object>"));
+    assert!(!interact_help_text.contains("lever"));
+
+    // Named character interaction uses the normal talk path.
+    assert_ok(&mut session, "character spawn NPC npc_profile 0.75 1.1");
+    let talk = assert_ok(&mut session, "interact npc");
+    let talk_text = joined(&talk);
+    assert!(
+        talk_text.contains("interact: Talking to NPC"),
+        "{talk_text}"
+    );
+    assert!(talk_text.contains("dialogue starts"), "{talk_text}");
+    assert!(
+        session
+            .dialogue()
+            .message_queue()
+            .iter()
+            .any(|message| message == "iNPC")
+    );
+    assert!(joined(&assert_err(&mut session, "interact P")).contains("cannot interact"));
+    assert!(joined(&assert_err(&mut session, "interact MISSING")).contains("not found"));
+
+    // Named door toggles case-insensitively.
+    session
+        .entities_mut()
+        .door_by_map_name_mut("demo", "d1")
+        .unwrap()
+        .close_direct();
+    place_debug_player(&mut session, 120, 300);
+    let open = assert_ok(&mut session, "interact D1");
+    assert!(
+        joined(&open).contains("interact: Opened d1"),
+        "{:?}",
+        open.lines
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Open
+    );
+    let close = assert_ok(&mut session, "interact d1");
+    assert!(joined(&close).contains("interact: Closed d1"));
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Closed
+    );
+
+    // Locked door + item-on-target key flow.
+    {
+        let door = session
+            .entities_mut()
+            .door_by_map_name_mut("demo", "d1")
+            .unwrap();
+        door.lock_direct();
+        if !door.keys.iter().any(|key| key == "allis_key") {
+            door.keys.push("allis_key".to_owned());
+        }
+    }
+    let locked = assert_err(&mut session, "interact d1");
+    assert!(joined(&locked).contains("locked"));
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Locked
+    );
+    assert!(
+        joined(&assert_err(&mut session, "interact d1 with no_such_item")).contains("not found")
+    );
+    assert!(
+        joined(&assert_err(&mut session, "interact d1 with allis_key"))
+            .contains("not in player P inventory")
+    );
+    assert_ok(&mut session, "item add apple 1");
+    let wrong_key = assert_err(&mut session, "interact d1 with apple");
+    assert!(joined(&wrong_key).contains("does not unlock door"));
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Locked
+    );
+    assert_ok(&mut session, "item add allis_key 1");
+    let pending_before = session.pending_events().len();
+    let item_log_before = session.item_use_log().len();
+    let unlock = assert_ok(&mut session, "interact D1 WITH ALLIS_KEY");
+    assert!(
+        joined(&unlock).contains("interact: Unlocked d1 with allis_key"),
+        "{:?}",
+        unlock.lines
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Open
+    );
+    assert_eq!(item_count(&session, "allis_key"), 1);
+    {
+        let new_events = &session.pending_events()[pending_before..];
+        let key_hooks = new_events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::ItemEffect(ItemEffectEvent::KeyDoorHook {
+                        owner,
+                        marker,
+                        ..
+                    }) if owner == "P" && marker == "nf_tdoor"
+                )
+            })
+            .count();
+        let transitions = new_events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::DoorTransition { name, .. } if name == "d1"
+                )
+            })
+            .count();
+        assert_eq!(key_hooks, 1, "key use must emit one KeyDoorHook event");
+        assert_eq!(
+            transitions, 1,
+            "targeted key unlock must emit one DoorTransition"
+        );
+        assert_eq!(session.item_use_log().len(), item_log_before + 1);
+        let logged = session.item_use_log().last().expect("item-use log entry");
+        assert!(logged.applied);
+        assert_eq!(logged.spec.object_id, "allis_key");
+        assert_eq!(logged.consumed_units, 0);
+        assert!(
+            session
+                .item_effect_snapshot()
+                .recent_events
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    ItemEffectEvent::KeyDoorHook { owner, marker, .. }
+                        if owner == "P" && marker == "nf_tdoor"
+                ))
+        );
+    }
+    let not_locked = assert_err(&mut session, "interact d1 with allis_key");
+    assert!(joined(&not_locked).contains("not locked"));
+    let unsupported = assert_err(&mut session, "interact NPC with allis_key");
+    assert!(joined(&unsupported).contains("unsupported target type"));
+
+    // A key held in equipment (not the backpack) also works and is not consumed.
+    session
+        .entities_mut()
+        .door_by_map_name_mut("demo", "d1")
+        .unwrap()
+        .lock_direct();
+    let key_id = session
+        .character_inventory("P")
+        .expect("P inventory")
+        .backpack
+        .find_by_id_recursive(session.items(), session.item_db(), "allis_key")
+        .expect("find key")
+        .expect("key in backpack");
+    let mut inventory = session
+        .character_inventory("P")
+        .expect("P inventory")
+        .clone();
+    inventory
+        .backpack
+        .remove_item_recursive(session.items_mut(), key_id)
+        .expect("move key out of backpack");
+    inventory.equipment.make_held(Some(key_id));
+    *session.character_inventory_mut("P").expect("P inventory") = inventory;
+    assert_eq!(item_count(&session, "allis_key"), 0);
+    assert_eq!(
+        session
+            .character_inventory("P")
+            .expect("P inventory")
+            .equipment
+            .held,
+        Some(key_id)
+    );
+    let pending_before = session.pending_events().len();
+    let item_log_before = session.item_use_log().len();
+    let held_unlock = assert_ok(&mut session, "interact d1 with allis_key");
+    assert!(
+        joined(&held_unlock).contains("interact: Unlocked d1 with allis_key"),
+        "{:?}",
+        held_unlock.lines
+    );
+    assert_eq!(
+        session
+            .entities()
+            .door_by_map_name("demo", "d1")
+            .unwrap()
+            .state,
+        DoorState::Open
+    );
+    assert_eq!(item_count(&session, "allis_key"), 0);
+    assert_eq!(
+        session
+            .character_inventory("P")
+            .expect("P inventory")
+            .equipment
+            .held,
+        Some(key_id),
+        "unlocking must not consume an equipped key"
+    );
+    assert_eq!(session.item_use_log().len(), item_log_before + 1);
+    {
+        let new_events = &session.pending_events()[pending_before..];
+        assert_eq!(
+            new_events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::ItemEffect(ItemEffectEvent::KeyDoorHook { .. })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            new_events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::DoorTransition { name, .. } if name == "d1"
+                ))
+                .count(),
+            1
+        );
+    }
+
+    // Named world object pickup (normal object interaction).
+    place_debug_player(&mut session, 1250, 1250);
+    let out_of_range = assert_err(&mut session, "interact f1");
+    assert!(joined(&out_of_range).contains("out of interaction range"));
+    place_debug_player(&mut session, 300, 380);
+    let pickup = assert_ok(&mut session, "interact F1");
+    assert!(joined(&pickup).contains("interact: Picked up fish"));
+    assert_eq!(item_count(&session, "fish"), 1);
+    assert!(session.entities().objects_named("f1").is_empty());
+
+    // Named container search via item type alias.
+    place_debug_player(&mut session, 500, 580);
+    let container = assert_ok(&mut session, "interact sack");
+    assert!(
+        joined(&container).contains("Searched sack"),
+        "{:?}",
+        container.lines
+    );
+    assert!(session.open_container().is_some());
+
+    // World-item targets resolve by name/object ID and pick up.
+    assert_eq!(item_count(&session, "apple"), 1);
+    assert_ok(&mut session, "item drop apple");
+    assert_eq!(item_count(&session, "apple"), 0);
+    let world_item = assert_ok(&mut session, "interact apple");
+    assert!(
+        joined(&world_item).contains("interact: Picked up apple"),
+        "{:?}",
+        world_item.lines
+    );
+    assert_eq!(item_count(&session, "apple"), 1);
+
+    // Ambiguous named targets are rejected.
+    session
+        .entities_mut()
+        .spawn_object(
+            ObjectSpawn::new("crate", "apple")
+                .with_map("demo")
+                .with_position(380, 380, 0),
+        )
+        .expect("first crate object");
+    session
+        .entities_mut()
+        .spawn_object(
+            ObjectSpawn::new("crate", "apple")
+                .with_map("demo")
+                .with_position(400, 380, 0),
+        )
+        .expect("second crate object");
+    let ambiguous = assert_err(&mut session, "interact crate");
+    assert!(joined(&ambiguous).contains("ambiguous target 'crate'"));
+    assert!(joined(&assert_err(&mut session, "interact impossible")).contains("not found"));
+
+    // Placement names resolve separately from the object instance name.
+    let placement_key = session
+        .entities_mut()
+        .register_placement(0, PlacementDef::new("crate_1", "apple"))
+        .expect("register placement");
+    session
+        .entities_mut()
+        .spawn_object(
+            ObjectSpawn::new("crate_obj", "apple")
+                .with_map("demo")
+                .with_position(380, 380, 0)
+                .with_placement(placement_key),
+        )
+        .expect("spawn placement object");
+    place_debug_player(&mut session, 380, 380);
+    let placement_out = assert_ok(&mut session, "interact CRATE_1");
+    assert!(
+        joined(&placement_out).contains("Picked up apple"),
+        "{:?}",
+        placement_out.lines
+    );
+    assert!(session.entities().objects_named("crate_obj").is_empty());
+
+    // Cart targets resolve by cart name and numeric ID.
+    place_debug_player(&mut session, 120, 120);
+    let board = assert_ok(&mut session, "interact CART1");
+    assert!(
+        joined(&board).contains("interact: Boarded cart1"),
+        "{:?}",
+        board.lines
+    );
+    assert_eq!(session.riding_cart(), Some(1));
+    let leave = assert_ok(&mut session, "interact 1");
+    assert!(
+        joined(&leave).contains("interact: Left cart1"),
+        "{:?}",
+        leave.lines
+    );
+    assert_eq!(session.riding_cart(), None);
+
+    // Bare interact runs the nearest interaction.
+    let nearest_fixture = interaction_fixture();
+    let mut nearest = debug_session(&nearest_fixture, 173);
+    place_debug_player(&mut nearest, 300, 380);
+    let nearest_out = assert_ok(&mut nearest, "interact");
+    assert!(joined(&nearest_out).contains("Picked up fish"));
+    assert_eq!(item_count(&nearest, "fish"), 1);
+
+    // No target in range on an empty map.
+    assert_ok(&mut nearest, "map load thard");
+    let none = assert_err(&mut nearest, "interact");
+    assert!(joined(&none).contains("nothing in interaction range"));
+    assert!(
+        joined(&assert_err(&mut nearest, "interact a b c"))
+            .starts_with("error: usage: interact [<target>] [with <item>]")
     );
 }

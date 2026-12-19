@@ -1,4 +1,4 @@
-//! Session-side backend for the in-game debug console (GitHub issue #129).
+//! Session-side backend for the in-game debug console (issues #129 and #130).
 //!
 //! [`GameSession::execute_debug_command`] parses one console command line and
 //! runs it against the live session. The app/UI owns console history, input
@@ -34,21 +34,22 @@
 //! console can render them without special error handling. No command panics
 //! on malformed input.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ai::WorldPoint;
 use crate::dialogue::Profile;
-use crate::entity::{Character, CharacterSpawn, MAX_CHARACTER_LEVEL, WorldPosition};
+use crate::entity::{Character, CharacterSpawn, DoorState, MAX_CHARACTER_LEVEL, WorldPosition};
 use crate::inventory::{
     AfflictionKind, DefRef, Inventory, ItemDatabase, ItemEffectEvent, ItemId, ItemPool,
-    SpellElement, SpellSchool,
+    ItemUseOutcome, SpellElement, SpellSchool, item_use_spec_for_object_id,
 };
 use crate::script::parser::{BlockKind, CompareOp, Expr};
 use crate::world::WORLD_CELL_SIZE;
 
 use super::presentation::QUEST_ACTIVE;
 use super::{
-    GameSession, PendingWaitSnapshot, PlayerInteractOutcome, SessionEvent, WorldInteractionOutcome,
+    GameSession, PendingWaitSnapshot, PlayerInteractOutcome, SessionEvent, WORLD_INTERACT_RANGE,
+    WorldInteractionOutcome, WorldTarget,
 };
 
 /// Default and maximum bound for debug list output.
@@ -121,6 +122,11 @@ const USAGE_SET: &str = "set <target> hp|mana|ep|level|gold <value>";
 const USAGE_SET_STAT: &str = "set-stat <target> <combat|strength|speed|magic|health> <value>";
 const USAGE_DAMAGE: &str = "damage <target> <amount>";
 const USAGE_HEAL: &str = "heal <target> <amount>";
+const USAGE_WALK: &str = "walk <pos> [walk|run]";
+const USAGE_ATTACK: &str = "attack <start|stop> ...";
+const USAGE_ATTACK_START: &str = "attack start <who> <target>";
+const USAGE_ATTACK_STOP: &str = "attack stop <who> [target]";
+const USAGE_INTERACT: &str = "interact [<target>] [with <item>]";
 const USAGE_STATUS_LIST: &str = "status list [character]";
 const USAGE_STATUS_APPLY: &str = "status apply <name> [seconds] [strength] [character]";
 const USAGE_STATUS_REMOVE: &str = "status remove <name> [character]";
@@ -579,6 +585,36 @@ const DEBUG_COMMANDS: &[DebugCommandSpec] = &[
     },
     DebugCommandSpec {
         category: "characters",
+        name: "walk",
+        usage: USAGE_WALK,
+        description: "command P to walk or run to a named position via MoveC (needs simulation ticks)",
+    },
+    DebugCommandSpec {
+        category: "characters",
+        name: "attack",
+        usage: USAGE_ATTACK,
+        description: "start or stop a looping AttackDemo2 controller",
+    },
+    DebugCommandSpec {
+        category: "characters",
+        name: "attack start",
+        usage: USAGE_ATTACK_START,
+        description: "start a looping AttackDemo2 controller from who against target",
+    },
+    DebugCommandSpec {
+        category: "characters",
+        name: "attack stop",
+        usage: USAGE_ATTACK_STOP,
+        description: "stop who's attack/movement controllers and clear target and velocity",
+    },
+    DebugCommandSpec {
+        category: "characters",
+        name: "interact",
+        usage: USAGE_INTERACT,
+        description: "run normal world interaction on nearest or named target (talk, door, container search, object pickup, cart); with an item unlocks a locked door using a key from inventory; examples: interact dallis, interact <character>, interact <object>, interact dallis with allis_key",
+    },
+    DebugCommandSpec {
+        category: "characters",
         name: "status",
         usage: "status <list|apply|remove|clear> ...",
         description: "inspect or edit active status effects and afflictions",
@@ -869,6 +905,9 @@ impl GameSession {
             "set-stat" => self.cmd_set_stat(args),
             "damage" => self.cmd_damage(args),
             "heal" => self.cmd_heal(args),
+            "walk" => self.cmd_walk(args),
+            "attack" => self.cmd_attack(args),
+            "interact" => self.cmd_interact(args),
             "affliction" => self.cmd_affliction(args),
             "magic" => self.cmd_magic(args),
             "flag" => self.cmd_flag(args),
@@ -3107,6 +3146,643 @@ impl GameSession {
         )))
     }
 
+    fn cmd_walk(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
+        expect_arg_range(args, 1, 2, USAGE_WALK)?;
+        let position = &args[0];
+        if position.trim().is_empty() {
+            return Err(format!("usage: {USAGE_WALK}"));
+        }
+        let mode = match args.get(1) {
+            Some(token) if token.eq_ignore_ascii_case("walk") => "walk",
+            Some(token) if token.eq_ignore_ascii_case("run") => "run",
+            Some(_) => return Err(format!("usage: {USAGE_WALK}")),
+            None => "walk",
+        };
+        let point_name = {
+            let world = self
+                .world
+                .as_ref()
+                .ok_or_else(|| "no map loaded".to_owned())?;
+            super::host::world_named_position(world, position)
+                .map(|point| point.name)
+                .ok_or_else(|| format!("named position '{position}' not found"))?
+        };
+        let player = self
+            .entities
+            .find_character_by_name("P")
+            .ok_or_else(|| "player character 'P' not found".to_owned())?;
+        if !player.is_alive() {
+            return Err("player character 'P' is dead".to_owned());
+        }
+        if player.ai.locked {
+            return Err("player character 'P' is locked".to_owned());
+        }
+        if player.ai.frozen {
+            return Err("player character 'P' is frozen".to_owned());
+        }
+        self.execute_action("MoveC", &["P", point_name.as_str(), mode])
+            .map_err(|error| format!("could not walk to '{point_name}': {error}"))?;
+        self.refresh_action_sidebar();
+        self.sync_world_wsfx();
+        let _ = self.refresh_world_target();
+        let verb = if mode == "run" { "running" } else { "walking" };
+        Ok(DebugCommandOutput::lines([
+            format!("P {verb} to {point_name}"),
+            "simulation paused: use resume, step, or close the console to advance movement"
+                .to_owned(),
+        ]))
+    }
+
+    fn cmd_attack(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
+        let Some(subcommand) = args.first() else {
+            return Err(format!("usage: {USAGE_ATTACK}"));
+        };
+        let rest = &args[1..];
+        match subcommand.to_ascii_lowercase().as_str() {
+            "start" => self.cmd_attack_start(rest),
+            "stop" => self.cmd_attack_stop(rest),
+            _ => Err(format!(
+                "unknown command 'attack {subcommand}' (type 'help')"
+            )),
+        }
+    }
+
+    fn cmd_attack_start(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
+        expect_arg_range(args, 2, 2, USAGE_ATTACK_START)?;
+        let who_token = args[0].trim();
+        let target_token = args[1].trim();
+        if who_token.is_empty() || target_token.is_empty() {
+            return Err(format!("usage: {USAGE_ATTACK_START}"));
+        }
+        let (who, who_alive, who_locked, who_frozen) = {
+            let character = self
+                .entities
+                .find_character_by_name(who_token)
+                .ok_or_else(|| format!("character '{who_token}' not found"))?;
+            (
+                character.script_id.clone(),
+                character.is_alive(),
+                character.ai.locked,
+                character.ai.frozen,
+            )
+        };
+        let (target, target_alive) = {
+            let character = self
+                .entities
+                .find_character_by_name(target_token)
+                .ok_or_else(|| format!("character '{target_token}' not found"))?;
+            (character.script_id.clone(), character.is_alive())
+        };
+        if who.eq_ignore_ascii_case(&target) {
+            return Err("cannot attack self".to_owned());
+        }
+        if !who_alive {
+            return Err(format!("character '{who}' is dead"));
+        }
+        if !target_alive {
+            return Err(format!("character '{target}' is dead"));
+        }
+        if who_locked {
+            return Err(format!("actor '{who}' is locked"));
+        }
+        if who_frozen {
+            return Err(format!("actor '{who}' is frozen"));
+        }
+        let existing_actor_guards = self
+            .ai
+            .find_actor_by_name(&who)
+            .and_then(|actor_id| self.ai.actor(actor_id))
+            .map(|actor| (actor.locked, actor.frozen, actor.busy_guard));
+        if let Some((locked, frozen, busy)) = existing_actor_guards {
+            if locked {
+                return Err(format!("actor '{who}' is locked"));
+            }
+            if frozen {
+                return Err(format!("actor '{who}' is frozen"));
+            }
+            if busy {
+                return Err(format!("actor '{who}' is busy"));
+            }
+        }
+        self.sync_ai_from_entities();
+        let who_actor_id = self
+            .ai
+            .find_actor_by_name(&who)
+            .ok_or_else(|| format!("actor '{who}' is not available"))?;
+        if self.ai.find_actor_by_name(&target).is_none() {
+            return Err(format!("actor '{target}' is not available"));
+        }
+        if let Some(actor) = self.ai.actor(who_actor_id) {
+            if actor.locked {
+                return Err(format!("actor '{who}' is locked"));
+            }
+            if actor.frozen {
+                return Err(format!("actor '{who}' is frozen"));
+            }
+            if actor.busy_guard {
+                return Err(format!("actor '{who}' is busy"));
+            }
+            if matches!(
+                actor.active_controller().map(|controller| &controller.kind),
+                Some(crate::ai::ControllerKind::Attack(_))
+            ) {
+                return Err(format!("character '{who}' is already attacking"));
+            }
+        }
+        self.execute_action("AttackDemo2", &[who.as_str(), target.as_str()])
+            .map_err(|error| format!("could not start attack: {error}"))?;
+        let installed = self
+            .ai
+            .find_actor_by_name(&who)
+            .and_then(|actor_id| self.ai.actor(actor_id))
+            .is_some_and(|actor| {
+                matches!(
+                    actor.active_controller().map(|controller| &controller.kind),
+                    Some(crate::ai::ControllerKind::Attack(_))
+                )
+            });
+        if !installed {
+            return Err(format!("attack controller was not installed for '{who}'"));
+        }
+        self.refresh_action_sidebar();
+        self.sync_world_wsfx();
+        let _ = self.refresh_world_target();
+        Ok(DebugCommandOutput::lines([
+            format!("{who} attacking {target} (controller=Attack, target={target})"),
+            "simulation paused: use resume, step, or close the console to advance attacks"
+                .to_owned(),
+        ]))
+    }
+
+    fn cmd_attack_stop(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
+        expect_arg_range(args, 1, 2, USAGE_ATTACK_STOP)?;
+        let who_token = args[0].trim();
+        if who_token.is_empty() || args.get(1).is_some_and(|target| target.trim().is_empty()) {
+            return Err(format!("usage: {USAGE_ATTACK_STOP}"));
+        }
+        let requested_token = args.get(1).map(|target| target.trim().to_owned());
+        let (who_id, who) = {
+            let character = self
+                .entities
+                .find_character_by_name(who_token)
+                .ok_or_else(|| format!("character '{who_token}' not found"))?;
+            (character.id, character.script_id.clone())
+        };
+        let current_target = self
+            .entities
+            .find_character(who_id)
+            .and_then(|character| character.ai.target)
+            .and_then(|target_id| self.entities.find_character(target_id))
+            .map(|target| target.script_id.clone())
+            .or_else(|| {
+                self.ai
+                    .find_actor_by_name(&who)
+                    .and_then(|actor_id| self.ai.actor(actor_id))
+                    .and_then(|actor| actor.target)
+                    .and_then(|target_actor| self.ai.actor(target_actor))
+                    .map(|actor| actor.script_name.clone())
+            });
+        if let Some(requested_token) = requested_token {
+            let requested = self
+                .entities
+                .find_character_by_name(&requested_token)
+                .map(|character| character.script_id.clone())
+                .or_else(|| {
+                    self.ai
+                        .find_actor_by_name(&requested_token)
+                        .and_then(|actor_id| self.ai.actor(actor_id))
+                        .map(|actor| actor.script_name.clone())
+                })
+                .ok_or_else(|| format!("target '{requested_token}' not found"))?;
+            let has_attack_controller = self
+                .ai
+                .find_actor_by_name(&who)
+                .and_then(|actor_id| self.ai.actor(actor_id))
+                .and_then(|actor| actor.active_controller())
+                .is_some_and(|controller| {
+                    matches!(controller.kind, crate::ai::ControllerKind::Attack(_))
+                });
+            if !has_attack_controller {
+                return Err(format!("character '{who}' is not attacking '{requested}'"));
+            }
+            let Some(active_target) = current_target.as_deref() else {
+                return Err(format!("character '{who}' is not attacking '{requested}'"));
+            };
+            if !active_target.eq_ignore_ascii_case(&requested) {
+                return Err(format!(
+                    "character '{who}' is attacking '{active_target}', not '{requested}'"
+                ));
+            }
+        }
+        let reported_target = current_target.unwrap_or_else(|| "none".to_owned());
+        self.sync_ai_from_entities();
+        if self.ai.find_actor_by_name(&who).is_none() {
+            return Err(format!("actor '{who}' is not available"));
+        }
+        self.execute_action("StopC", &[who.as_str()])
+            .map_err(|error| format!("could not stop '{who}': {error}"))?;
+        if let Ok(character) = self.entities.character_by_name_mut(&who) {
+            character.ai.target = None;
+            character.ai.movement_target = None;
+            character.ai.behavior = crate::entity::AiBehaviorMode::Idle;
+        }
+        if let Some(actor_id) = self.ai.find_actor_by_name(&who) {
+            let _ = self.ai.clear_controllers(actor_id);
+            let _ = self.ai.set_target(actor_id, None);
+            if let Some(actor) = self.ai.actor_mut(actor_id) {
+                actor.velocity = WorldPoint::ZERO;
+                actor.target = None;
+            }
+        }
+        self.combat.clear_actor(who_id.0);
+        self.pending_action_hits.remove(&who_id);
+        self.sync_ai_from_entities();
+        self.refresh_action_sidebar();
+        self.sync_world_wsfx();
+        let _ = self.refresh_world_target();
+        Ok(DebugCommandOutput::line(format!(
+            "stopped {who} attack (target {reported_target})"
+        )))
+    }
+
+    fn cmd_interact(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
+        let (target_name, item_name): (Option<&str>, Option<&str>) = match args {
+            [] => (None, None),
+            [target] => {
+                if target.trim().is_empty() || target.eq_ignore_ascii_case("with") {
+                    return Err(format!("usage: {USAGE_INTERACT}"));
+                }
+                (Some(target.as_str()), None)
+            }
+            [target, with, item] if with.eq_ignore_ascii_case("with") => {
+                if target.trim().is_empty() || item.trim().is_empty() {
+                    return Err(format!("usage: {USAGE_INTERACT}"));
+                }
+                (Some(target.as_str()), Some(item.as_str()))
+            }
+            _ => return Err(format!("usage: {USAGE_INTERACT}")),
+        };
+        if let Some(item) = item_name {
+            let target_name = target_name.expect("item form requires a target");
+            let target = self.resolve_debug_interaction_target(target_name)?;
+            let message = self.debug_use_item_on_target(&target, item)?;
+            self.refresh_after_debug_interaction();
+            return Ok(DebugCommandOutput::line(format!("interact: {message}")));
+        }
+        let outcome = if let Some(target_name) = target_name {
+            let target = self.resolve_debug_interaction_target(target_name)?;
+            self.world_target = Some(target.clone());
+            self.interact_with_world_target(&target)
+        } else {
+            self.interact_nearest_world()
+        };
+        self.refresh_after_debug_interaction();
+        Self::debug_interaction_output(outcome)
+    }
+
+    fn refresh_after_debug_interaction(&mut self) {
+        self.sync_ai_from_entities();
+        self.refresh_action_sidebar();
+        self.sync_world_wsfx();
+        let _ = self.refresh_world_target();
+    }
+
+    fn debug_interaction_output(
+        outcome: WorldInteractionOutcome,
+    ) -> Result<DebugCommandOutput, String> {
+        match outcome {
+            WorldInteractionOutcome::NoTarget { range } => {
+                Err(format!("nothing in interaction range ({range})"))
+            }
+            WorldInteractionOutcome::NoPlayer => Err("player character 'P' not found".to_owned()),
+            WorldInteractionOutcome::PlayerDead => Err("player character 'P' is dead".to_owned()),
+            WorldInteractionOutcome::OutOfRange { name, .. } => {
+                Err(format!("target '{name}' is out of interaction range"))
+            }
+            WorldInteractionOutcome::InventoryFull { item_type } => {
+                Err(format!("cannot pick up {item_type}: backpack is full"))
+            }
+            WorldInteractionOutcome::Failed { message } => Err(message),
+            outcome @ WorldInteractionOutcome::DoorLocked { .. } => Err(outcome.message()),
+            outcome @ WorldInteractionOutcome::Talked { .. } => {
+                let message = outcome.message();
+                Ok(DebugCommandOutput::lines([
+                    format!("interact: {message}"),
+                    "dialogue starts on the next tick or step".to_owned(),
+                ]))
+            }
+            other => Ok(DebugCommandOutput::line(format!(
+                "interact: {}",
+                other.message()
+            ))),
+        }
+    }
+
+    fn resolve_debug_interaction_target(&self, target_name: &str) -> Result<WorldTarget, String> {
+        let target_name = target_name.trim();
+        if target_name.is_empty() {
+            return Err("target name must not be empty".to_owned());
+        }
+        let level = self
+            .active_level()
+            .ok_or_else(|| "no map loaded".to_owned())?;
+        let player_position = self
+            .entities
+            .find_character_by_name("P")
+            .map(|player| player.position)
+            .unwrap_or_default();
+        let distance_to = |position: WorldPosition| -> f32 {
+            let dx = f64::from(player_position.x) - f64::from(position.x);
+            let dy = f64::from(player_position.y) - f64::from(position.y);
+            (dx * dx + dy * dy).sqrt() as f32
+        };
+        let mut exact: Vec<WorldTarget> = Vec::new();
+        let mut aliases: Vec<WorldTarget> = Vec::new();
+        for character in self.entities.characters() {
+            if !character.script_id.eq_ignore_ascii_case(target_name) {
+                continue;
+            }
+            if character.script_id.eq_ignore_ascii_case("P") {
+                return Err("cannot interact with player character 'P'".to_owned());
+            }
+            if !character.is_alive() {
+                return Err(format!("character '{}' is dead", character.script_id));
+            }
+            exact.push(WorldTarget::Character {
+                id: character.id,
+                name: character.script_id.clone(),
+                position: character.position,
+                distance: distance_to(character.position),
+            });
+        }
+        for door in self.entities.doors() {
+            if !door.map.eq_ignore_ascii_case(&level)
+                || door.is_not_a_door()
+                || !door.name.eq_ignore_ascii_case(target_name)
+            {
+                continue;
+            }
+            let Some(ground) = door.nearest_ground_position(
+                f32::from(player_position.x),
+                f32::from(player_position.y),
+            ) else {
+                continue;
+            };
+            let position = WorldPosition::new(
+                ground[0].round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                ground[1].round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                ground[2].round().clamp(i32::MIN as f32, i32::MAX as f32) as i32,
+            );
+            exact.push(WorldTarget::Door {
+                id: door.id,
+                name: door.name.clone(),
+                position,
+                distance: distance_to(position),
+                state: door.state,
+            });
+        }
+        for object in self.entities.objects() {
+            if !object.map.eq_ignore_ascii_case(&level) {
+                continue;
+            }
+            let position = WorldPosition::new(object.x, object.y, i32::from(object.z));
+            let is_container = object.child_slot_count > 0
+                || !object.child_ids().is_empty()
+                || self
+                    .item_db
+                    .find(&object.item_type)
+                    .is_some_and(|def| def.is_container());
+            let display_name = self
+                .item_db
+                .find(&object.item_type)
+                .map(|def| def.id.clone())
+                .unwrap_or_else(|| object.item_type.clone());
+            let placement_name = object
+                .placement
+                .and_then(|key| self.entities.placements().get(key))
+                .map(|placement| placement.name.clone());
+            let make_target = || WorldTarget::Object {
+                id: object.id,
+                name: object.name.clone(),
+                item_type: object.item_type.clone(),
+                display_name: display_name.clone(),
+                position,
+                distance: distance_to(position),
+                is_container,
+                item_count: object.child_ids().len(),
+            };
+            if object.name.eq_ignore_ascii_case(target_name)
+                || placement_name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(target_name))
+            {
+                exact.push(make_target());
+            }
+            if object.item_type.eq_ignore_ascii_case(target_name)
+                || display_name.eq_ignore_ascii_case(target_name)
+            {
+                aliases.push(make_target());
+            }
+        }
+        let mut referenced = BTreeSet::new();
+        collect_debug_referenced_item_ids(self, &mut referenced);
+        for (item_id, instance) in self.items.iter_active() {
+            if referenced.contains(&item_id) || !instance.tag.eq_ignore_ascii_case(&level) {
+                continue;
+            }
+            let position = WorldPosition::new(
+                instance.world_x,
+                instance.world_y,
+                i32::from(instance.world_z),
+            );
+            let (object_id, display_name) = self
+                .item_db
+                .get(instance.def_ref)
+                .map(|def| (def.id.clone(), def.id.clone()))
+                .unwrap_or_else(|| (instance.name.clone(), instance.name.clone()));
+            let is_container = instance.capacity > 0 || !instance.children.is_empty();
+            let make_target = || WorldTarget::WorldItem {
+                id: item_id,
+                object_id: object_id.clone(),
+                name: instance.name.clone(),
+                display_name: display_name.clone(),
+                position,
+                distance: distance_to(position),
+                is_container,
+                item_count: instance
+                    .children
+                    .slots()
+                    .iter()
+                    .filter(|slot| slot.is_some())
+                    .count(),
+            };
+            if instance.name.eq_ignore_ascii_case(target_name) {
+                exact.push(make_target());
+            }
+            if object_id.eq_ignore_ascii_case(target_name)
+                || display_name.eq_ignore_ascii_case(target_name)
+            {
+                aliases.push(make_target());
+            }
+        }
+        for (cart_id, cart) in &self.presentation.carts {
+            let Some((x, y)) = cart.position else {
+                continue;
+            };
+            let name = super::traversal::cart_name(*cart_id);
+            let numeric_match = target_name
+                .parse::<i32>()
+                .is_ok_and(|numeric| numeric == *cart_id);
+            if !name.eq_ignore_ascii_case(target_name) && !numeric_match {
+                continue;
+            }
+            let z = self
+                .world
+                .as_ref()
+                .and_then(|world| world.height_at(x, y))
+                .unwrap_or(0);
+            let position = WorldPosition::new(
+                x.clamp(0, i32::from(u16::MAX)) as u16,
+                y.clamp(0, i32::from(u16::MAX)) as u16,
+                z,
+            );
+            exact.push(WorldTarget::Cart {
+                id: *cart_id,
+                name,
+                position,
+                distance: distance_to(position),
+            });
+        }
+        let chosen = if exact.len() == 1 {
+            exact.pop()
+        } else if exact.len() > 1 {
+            return Err(format!(
+                "ambiguous target '{target_name}': {} matching targets",
+                exact.len()
+            ));
+        } else if aliases.len() == 1 {
+            aliases.pop()
+        } else if aliases.len() > 1 {
+            return Err(format!(
+                "ambiguous target '{target_name}': {} matching targets",
+                aliases.len()
+            ));
+        } else {
+            None
+        };
+        chosen.ok_or_else(|| format!("target '{target_name}' not found on the active map"))
+    }
+
+    fn debug_target_in_range(&self, target: &WorldTarget) -> bool {
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return false;
+        };
+        if !player.is_alive() {
+            return false;
+        }
+        let position = target.position();
+        let dx = i64::from(player.position.x) - i64::from(position.x);
+        let dy = i64::from(player.position.y) - i64::from(position.y);
+        let dist_sq = dx * dx + dy * dy;
+        let max_sq = f64::from(WORLD_INTERACT_RANGE) * f64::from(WORLD_INTERACT_RANGE);
+        (dist_sq as f64) <= max_sq
+    }
+
+    fn debug_use_item_on_target(
+        &mut self,
+        target: &WorldTarget,
+        item_token: &str,
+    ) -> Result<String, String> {
+        let item_token = item_token.trim();
+        if item_token.is_empty() {
+            return Err(format!("usage: {USAGE_INTERACT}"));
+        }
+        let Some(player) = self.entities.find_character_by_name("P") else {
+            return Err("player character 'P' not found".to_owned());
+        };
+        if !player.is_alive() {
+            return Err("player character 'P' is dead".to_owned());
+        }
+        let canonical_item = self
+            .item_db
+            .find(item_token)
+            .map(|def| def.id.clone())
+            .ok_or_else(|| format!("item '{item_token}' not found"))?;
+        if !self.player_has_key(&canonical_item) {
+            return Err(format!(
+                "item '{canonical_item}' is not in player P inventory"
+            ));
+        }
+        if !self.debug_target_in_range(target) {
+            return Err(format!(
+                "target '{}' is out of interaction range",
+                target.display_name()
+            ));
+        }
+        match target {
+            WorldTarget::Door { id, .. } => {
+                let door = self
+                    .entities
+                    .door(*id)
+                    .map_err(|error| error.to_string())?
+                    .clone();
+                if door.state != DoorState::Locked {
+                    return Err(format!("door '{}' is not locked", door.name));
+                }
+                if !door
+                    .keys
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&canonical_item))
+                {
+                    return Err(format!(
+                        "key '{canonical_item}' does not unlock door '{}'",
+                        door.name
+                    ));
+                }
+                self.debug_record_key_door_item_use(&canonical_item);
+                let outcome = self
+                    .unlock_door_with_key(*id, &canonical_item)
+                    .map_err(|error| error.to_string())?;
+                Ok(WorldInteractionOutcome::DoorUnlocked {
+                    name: outcome.name,
+                    state: outcome.state,
+                    key: canonical_item,
+                }
+                .message())
+            }
+            other => Err(format!(
+                "cannot use item '{canonical_item}' on target '{}': unsupported target type",
+                other.display_name()
+            )),
+        }
+    }
+
+    /// Emit the normal key-door item-use event and log entry for a key item
+    /// that has a `KeyDoorHook` item-use spec. The targeted door unlock still
+    /// uses `unlock_door_with_key` so the named door opens exactly once.
+    fn debug_record_key_door_item_use(&mut self, canonical_item: &str) {
+        let Some(spec) = item_use_spec_for_object_id(canonical_item) else {
+            return;
+        };
+        if spec.key_door.is_none() {
+            return;
+        }
+        let events = self.item_effects_mut().apply_item_use("P", &spec);
+        for event in events {
+            self.pending_events.push(SessionEvent::ItemEffect(event));
+        }
+        if self.item_use_log.len() >= 64 {
+            let drain = self.item_use_log.len() - 63;
+            self.item_use_log.drain(0..drain);
+        }
+        self.item_use_log.push(ItemUseOutcome {
+            spec,
+            applied: true,
+            consumed_units: 0,
+            charge_consumed: false,
+        });
+    }
+
     fn cmd_status_effect(&mut self, args: &[String]) -> Result<DebugCommandOutput, String> {
         let Some(subcommand) = args.first() else {
             return Err("usage: status <list|apply|remove|clear> ...".to_owned());
@@ -4080,6 +4756,39 @@ fn remove_item_from_inventory(
         }
     }
     false
+}
+
+fn collect_debug_referenced_item_ids(session: &GameSession, out: &mut BTreeSet<ItemId>) {
+    for entry in &session.inventory.characters {
+        collect_debug_inventory_refs(&entry.inventory.backpack, &session.items, out);
+        let equipment = &entry.inventory.equipment;
+        for id in equipment
+            .held
+            .into_iter()
+            .chain(equipment.equipped_mirror)
+            .chain(equipment.left_hand)
+            .chain(equipment.slots.iter().flatten().copied())
+        {
+            out.insert(id);
+        }
+    }
+    for (_, instance) in session.items.iter_active() {
+        collect_debug_inventory_refs(&instance.children, &session.items, out);
+    }
+}
+
+fn collect_debug_inventory_refs(
+    inventory: &Inventory,
+    pool: &ItemPool,
+    out: &mut BTreeSet<ItemId>,
+) {
+    for id in inventory.slots().iter().flatten().copied() {
+        if out.insert(id) {
+            if let Ok(instance) = pool.get_active(id) {
+                collect_debug_inventory_refs(&instance.children, pool, out);
+            }
+        }
+    }
 }
 
 fn equipment_has_reference(equipment: &crate::inventory::Equipment, item: ItemId) -> bool {
