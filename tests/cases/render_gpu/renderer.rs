@@ -115,6 +115,18 @@ fn renderer_headless_clear_color_readback() {
             BackendKind::D3D12,
             "default Auto backend must resolve to D3D12 on Windows"
         );
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(
+            renderer.resolved_backend(),
+            BackendKind::Metal,
+            "default Auto backend must resolve to Metal on macOS"
+        );
+    } else {
+        assert_eq!(
+            renderer.resolved_backend(),
+            BackendKind::Vulkan,
+            "default Auto backend must resolve to Vulkan on Linux"
+        );
     }
     assert_eq!(renderer.config().backend, BackendPreference::Auto);
     assert_eq!(renderer.output_size(), (64, 64));
@@ -152,17 +164,22 @@ fn renderer_headless_clear_color_readback() {
 }
 
 #[test]
-fn renderer_vulkan_backend_is_selectable_headless() {
-    let config = RenderConfig::headless(32, 32).with_backend(BackendPreference::Vulkan);
-    let mut renderer = Renderer::new(&config).expect("Vulkan headless renderer must initialize");
-    assert_eq!(renderer.resolved_backend(), BackendKind::Vulkan);
-    assert_eq!(renderer.config().backend, BackendPreference::Vulkan);
+fn renderer_explicit_backend_is_selectable_headless() {
+    #[cfg(target_os = "macos")]
+    let (preference, expected) = (BackendPreference::Metal, BackendKind::Metal);
+    #[cfg(not(target_os = "macos"))]
+    let (preference, expected) = (BackendPreference::Vulkan, BackendKind::Vulkan);
+
+    let config = RenderConfig::headless(32, 32).with_backend(preference);
+    let mut renderer = Renderer::new(&config).expect("explicit headless renderer must initialize");
+    assert_eq!(renderer.resolved_backend(), expected);
+    assert_eq!(renderer.config().backend, preference);
 
     renderer.begin_frame().expect("begin frame");
     renderer
         .clear(Color::rgb(7, 200, 90))
-        .expect("clear on Vulkan");
-    let frame = renderer.end_frame().expect("end frame on Vulkan");
+        .expect("clear on explicit backend");
+    let frame = renderer.end_frame().expect("end frame on explicit backend");
     assert_eq!((frame.width(), frame.height()), (32, 32));
     for pixel in frame.pixels().chunks_exact(4) {
         assert_eq!(pixel, [7, 200, 90, 255]);

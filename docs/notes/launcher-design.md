@@ -182,7 +182,7 @@ dialogue_log = true
 | `profile` | `String`, `"default"` | New. Selected profile name. |
 | `data.root` | `PathBuf`, `""` | Feeds `SessionConfig::data_root` (`src/session/config.rs`, Phase 5 work in progress). |
 | `data.recent` | `Vec<PathBuf>`, `[]` | Launcher UI list. Order is recency. |
-| `render.backend` | `"auto"\|"d3d12"\|"vulkan"`, `"auto"` | `BackendPreference::{Auto,D3D12,Vulkan}` in `src/renderer/config.rs`. |
+| `render.backend` | `"auto"\|"d3d12"\|"vulkan"\|"metal"`, `"auto"` | `BackendPreference::{Auto,D3D12,Vulkan,Metal}` in `src/renderer/config.rs`. |
 | `render.output` | `"headless"\|"windowed"`, `"windowed"` | `OutputMode::{Headless,Windowed}`. Config default is `windowed` for play; `RenderConfig::default()` stays `Headless` for tests. |
 | `render.width`, `height` | `u32`, `640`, `480` | `RenderConfig::{width,height}`. Validate 1..=`MAX_DIMENSION` (8192) through the same rules as `RenderConfig::validate`. |
 | `display.mode` | `"windowed"\|"borderless"\|"fullscreen"`, `"windowed"` | Maps to winit window mode in `src/renderer/windowed.rs`. Never exclusive by default. |

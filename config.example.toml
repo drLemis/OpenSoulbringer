@@ -1,0 +1,80 @@
+# OpenSoulbringer example configuration (schema_version = 1).
+# Copy this file to the app config directory, or use it with --config <PATH>.
+# In portable mode (--portable) the config file is config.toml next to the
+# executable.
+#
+# Platform config directories:
+#   Windows: %APPDATA%\OpenSoulbringer\config.toml
+#   Linux:   $XDG_CONFIG_HOME/OpenSoulbringer/config.toml or ~/.config/OpenSoulbringer/config.toml
+#   macOS:   ~/Library/Application Support/OpenSoulbringer/config.toml
+#
+# Every value below is the built-in default except [data] root, which is a
+# placeholder. Set root to your legal Soulbringer installation directory, or
+# pass --data-root <DIR> on the command line.
+
+schema_version = 1
+profile = "default"
+
+[data]
+# Game root (contains data/ and levels/) or its data folder.
+# Windows paths can use single-quoted TOML literal strings.
+root = 'C:\path\to\Soulbringer'
+# Normalized game roots, most recent first, max 8.
+recent = []
+
+[render]
+backend = "auto"               # "auto" | "d3d12" | "vulkan" | "metal"
+output = "windowed"            # "windowed" | "headless"
+width = 640                    # 1..=8192
+height = 480                   # 1..=8192
+
+[display]
+mode = "windowed"              # "windowed" | "borderless" | "fullscreen"
+width = 640
+height = 480
+keep_aspect = false
+integer_scale = false
+sharp_bilinear = false
+vsync = true
+frame_limit = 0                # 0..=1000 fps; 0 keeps original uncapped pacing
+window_persist = false
+
+[audio]
+master = 1.0                   # 0.0..=1.0
+music = 0.75
+sfx = 1.0
+voice = 0.75
+mute_on_focus_loss = false
+
+[save]
+# Empty keeps the original <game>/data/save layout. Set a directory here or
+# pass --save-dir <DIR> to keep test or normal saves away from the install.
+dir = ""
+atomic = true
+backups = true
+quicksave = false
+
+[language]
+# "auto" follows data/lang.dat without writing it.
+current = "auto"               # auto | english | dutch | french | german | italian | spanish
+
+[qol]
+# Every option defaults to original behavior. Non-default values in the
+# parity-affecting set are rejected by --parity.
+key_rebinding = false
+mouse_sensitivity = 1.0        # 0.1..=10.0
+invert_x = false
+invert_y = false
+pointer_capture = false
+dialogue_log = false
+number_choices = false
+subtitle_contrast = "original" # original | outline | backing
+inventory_sort = "original"    # original | name | category
+inventory_filter = false
+item_tooltips = false
+
+# Optional partial profile overrides use the same field names as above:
+# [profiles.speedrun.render]
+# backend = "vulkan"
+# [profiles.speedrun.qol]
+# dialogue_log = true

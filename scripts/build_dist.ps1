@@ -6,9 +6,9 @@ Build the OpenSoulbringer Windows x64 release distribution folder.
 .DESCRIPTION
 Rebuilds the engine and launcher release binaries, then creates
 dist/opensoulbringer-<version>-windows-x64/ with the executables, example
-config, user docs, and SHA256SUMS.txt. The distribution never contains
-original Soulbringer game data; only files built here or generated from this
-script are copied.
+config, license, user docs, feature and parity matrices, version.json, and
+SHA256SUMS.txt. The distribution never contains original Soulbringer game
+data; only files built here or generated from this script are copied.
 
 .PARAMETER Crt
 C runtime linkage for the release binaries: 'static' (default, self-contained
@@ -186,336 +186,110 @@ function Write-DistText {
     [System.IO.File]::WriteAllText($Path, $normalized, $utf8NoBom)
 }
 
-$configExample = @'
-# OpenSoulbringer example configuration (schema_version = 1).
-# Copy this file to %APPDATA%\OpenSoulbringer\config.toml, or use it with
-# --config <PATH>. In portable mode (--portable) the config file is
-# config.toml next to the executable.
-#
-# Every value below is the built-in default except [data] root, which is a
-# placeholder. Set root to your legal Soulbringer installation directory, or
-# pass --data-root <DIR> on the command line.
-
-schema_version = 1
-profile = "default"
-
-[data]
-# Game root (contains data\ and levels\) or its data folder.
-# Windows paths can use single-quoted TOML literal strings.
-root = 'C:\path\to\Soulbringer'
-# Normalized game roots, most recent first, max 8.
-recent = []
-
-[render]
-backend = "auto"               # "auto" | "d3d12" | "vulkan"
-output = "windowed"            # "windowed" | "headless"
-width = 640                    # 1..=8192
-height = 480                   # 1..=8192
-
-[display]
-mode = "windowed"              # "windowed" | "borderless" | "fullscreen"
-width = 640
-height = 480
-keep_aspect = false
-integer_scale = false
-sharp_bilinear = false
-vsync = true
-frame_limit = 0                # 0..=1000 fps; 0 keeps original uncapped pacing
-window_persist = false
-
-[audio]
-master = 1.0                   # 0.0..=1.0
-music = 0.75
-sfx = 1.0
-voice = 0.75
-mute_on_focus_loss = false
-
-[save]
-# Empty keeps the original <game>\data\save layout. Set a directory here or
-# pass --save-dir <DIR> to keep test or normal saves away from the install.
-dir = ""
-atomic = true
-backups = true
-quicksave = false
-
-[language]
-# "auto" follows data\lang.dat without writing it.
-current = "auto"               # auto | english | dutch | french | german | italian | spanish
-
-[qol]
-# Every option defaults to original behavior. Non-default values in the
-# parity-affecting set are rejected by --parity.
-key_rebinding = false
-mouse_sensitivity = 1.0        # 0.1..=10.0
-invert_x = false
-invert_y = false
-pointer_capture = false
-dialogue_log = false
-number_choices = false
-subtitle_contrast = "original" # original | outline | backing
-inventory_sort = "original"    # original | name | category
-inventory_filter = false
-item_tooltips = false
-
-# Optional partial profile overrides use the same field names as above:
-# [profiles.speedrun.render]
-# backend = "vulkan"
-# [profiles.speedrun.qol]
-# dialogue_log = true
-'@
-
-$readme = @'
-# OpenSoulbringer {{VERSION}} - Windows x64
-
-OpenSoulbringer is a clean-room reimplementation of the Soulbringer
-(2000, Gremlin Interactive) game engine.
-
-**This release does not contain original Soulbringer game data.** You must
-point it at your own legal Soulbringer installation. The launcher only reads
-the installation during validation; the engine reads game data from the root
-you select.
-
-## Requirements
-
-- Windows 10 or 11, x64.
-- A graphics adapter that supports Direct3D 12 or Vulkan (the renderer uses
-  `wgpu` with DX12 and Vulkan backends).
-- {{CRT_REQUIREMENT}}
-- A legal Soulbringer installation with at least:
-  - `data\nwobj.dat`
-  - `data\maps.dat`
-  - `data\script\*.s`
-  - `levels\`
-
-## Contents
-
-| File | Purpose |
-|---|---|
-| `opensoulbringer.exe` | Engine (`play`, `replay`, `inspect`) |
-| `opensoulbringer-launcher.exe` | Launcher GUI and headless modes |
-| `config.example.toml` | Example configuration matching schema version 1 |
-| `QUICKSTART.txt` | Short quick-start text |
-| `PLAY_GUIDE.md` | Player controls, screens, saves, attack/talk, and preview limitations |
-| `README.md` | This file |
-| `DATA_POLICY.md` | Data, write, config, log, and license-status policy |
-| `THIRD_PARTY_NOTICES.md` | Dependency versions and license metadata |
-| `RELEASE_CHECKLIST.md` | Release verification checklist |
-| `version.json` | Release manifest: package version, config schema, commit, CRT mode, and binary hashes |
-| `SHA256SUMS.txt` | SHA-256, byte size, and file name for each file |
-
-The project license decision is pending. This preview release has no project
-`LICENSE` file. See `DATA_POLICY.md` and `THIRD_PARTY_NOTICES.md`.
-
-## Quick start
-
-1. Keep `opensoulbringer.exe` and `opensoulbringer-launcher.exe` in the same
-   folder. The launcher finds the sibling engine by default.
-2. Run `opensoulbringer-launcher.exe`. On first run, use the setup page to
-   select your Soulbringer folder, or pass `--data-root` explicitly:
-
-   ```powershell
-   .\opensoulbringer-launcher.exe --data-root 'C:\path\to\Soulbringer'
-   ```
-
-   Use `--portable` to store the config beside the executables as
-   `config.toml` instead of `%APPDATA%\OpenSoulbringer\config.toml`.
-
-3. Optional: copy `config.example.toml` to
-   `%APPDATA%\OpenSoulbringer\config.toml` and edit `[data] root`. The example
-   has a placeholder path and cannot run until you edit it or pass
-   `--data-root`.
-
-Default config location: `%APPDATA%\OpenSoulbringer\config.toml`.
-Selection order: `--config <PATH>` > `OPENSOULBRINGER_CONFIG` >
-`--portable` (`<exe_dir>\config.toml`) > `%APPDATA%`.
-
-## Playing the preview
-
-Start a playable windowed session from the extracted folder (keep saves in a
-separate folder so the original install stays unchanged):
-
-```powershell
-.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --save-dir "$env:TEMP\opensoulbringer-save"
-```
-
-Or start `opensoulbringer-launcher.exe`, pick the game root, and launch play.
-The intro cutscene (`data\intro.bik`) needs FFmpeg: set `OPENSOULBRINGER_FFMPEG`
-to `ffmpeg.exe`, place `ffmpeg.exe` beside `opensoulbringer.exe`, or have
-`ffmpeg` on `PATH`. Press any key or click to skip the intro.
-
-Preview controls: `W`/`A`/`S`/`D` or arrow keys walk with a follow camera;
-`F` or left click attacks the nearest target; `E` talks to the nearest
-character; `Space` or left click advances dialogue and clicks select choices;
-`Esc` opens pause; `I` opens inventory; `J` opens journal; `F6` saves, `F5`
-quicksaves and `F9` quickloads when `[save] quicksave = true`. New Game starts
-on `eriv`; use Load Game or `--load save-1` for the shipped save. See
-`PLAY_GUIDE.md` for the full guide and preview limitations.
-
-## Launcher headless flags
-
-```powershell
-.\opensoulbringer-launcher.exe --version
-.\opensoulbringer-launcher.exe --help
-.\opensoulbringer-launcher.exe --validate-root 'C:\path\to\Soulbringer'
-.\opensoulbringer-launcher.exe --print-command --config .\config.example.toml --data-root 'C:\path\to\Soulbringer'
-```
-
-`--validate-root` prints a JSON report and exits 0 when the root is valid and
-1 when it is not. `--print-command` prints the engine command as JSON
-(`program`, `args`, `cwd`) and exits 0.
-
-Engine executable lookup order:
-1. `--engine <PATH>`
-2. `OPENSOULBRINGER_ENGINE` environment variable
-3. `opensoulbringer.exe` in the same folder as `opensoulbringer-launcher.exe`
-
-The launcher starts the engine without a shell and sets the working directory
-to the normalized game root.
-
-## Engine commands
-
-```powershell
-# Help and version.
-.\opensoulbringer.exe --version
-.\opensoulbringer.exe --help
-
-# Windowed play from a map.
-.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv
-
-# Headless play smoke run; keep saves outside the game install.
-.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "$env:TEMP\opensb-save"
-
-# Deterministic headless replay with checkpoint JSON and PNG frames.
-.\opensoulbringer.exe replay --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "$env:TEMP\opensb-check" --frames-dir "$env:TEMP\opensb-check" --parity --quiet
-
-# Inspect original data formats.
-.\opensoulbringer.exe inspect --help
-```
-
-Exit codes: `0` success, `2` CLI/config error or `--parity` rejection, `1`
-runtime failure.
-
-`--parity` rejects any active parity-affecting setting (non-default
-`[render]`/`[display]`/`[qol]` values, among others).
-
-## Saves and the original installation
-
-The launcher does not write to the game installation. The engine may write
-saves under `<game>\data\save` when `[save] dir` is empty and `--save-dir` is
-not passed, matching original layout. Use `--save-dir <DIR>` or set
-`[save] dir` to keep saves elsewhere. Backups of replaced saves are enabled
-by default (`[save] backups = true`).
-
-The engine and launcher write local crash and error logs under
-`%LOCALAPPDATA%\OpenSoulbringer\logs\` by default. Set
-`OPENSOULBRINGER_LOG_DIR` to override the directory, or set
-`OPENSOULBRINGER_LOG_DISABLED=1` to disable log writes. Logs are capped and
-rotated. They contain version, panic/error summary, path context, and a
-backtrace/cause summary only. They do not contain original game asset bytes,
-save contents, or capture contents. On a panic or error, OpenSoulbringer
-prints a recovery message that points to the log path and save backups. The
-handler does not delete or modify saves.
-
-## Known limitations
-
-This is an early preview release; it is not parity-complete.
-
-- **Frame parity gate not met.** The gate requires under 2% differing pixels
-  at 640x480 with tolerance 2. The `eriv` capture-camera frame differs by
-  about 67.8%, the `eriv` save-camera frame by about 71.8%, and the main menu
-  by about 35%. No gameplay or menu checkpoint passes the gate yet.
-- **Gameplay fidelity gaps.** AI grid search/pathfinding, combat timing,
-  collision narrow phase, timed-effect formulas, bomb/spell callbacks, and
-  loot/shop edges remain partial.
-- **Save compatibility gaps.** `s_ai.sav` is an opaque wrapper; generated
-  live AI bodies and typed restore are not supported.
-- **Audio and cutscenes.** Basic mixer, script forwarding, and intro video
-  presentation work; cutscene audio/video sync, ambient/attached SFX
-  scheduling, and 3D pan remain open.
-- **Text and UI.** Screens are functional; exact panel art/text pixel parity
-  is not complete.
-- **Launcher GUI.** The GUI is included in this build. Headless flags are
-  covered by automated tests; GUI launch-to-window path is not fully
-  exercised by automated tests.
-
-See `docs/STATUS.md`, `docs/BUGS.md`, and `docs/notes/parity-report.md` in the
-source repository for details.
-
-## Verification
-
-```powershell
-Get-FileHash .\opensoulbringer.exe -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
-```
-
-`SHA256SUMS.txt` uses three whitespace-separated columns:
-`<sha256>  <size_bytes>  <filename>`.
-'@
-
-$quickstart = @'
-OpenSoulbringer {{VERSION}} - Windows x64 quick start
-=====================================================
-
-This release does NOT include original Soulbringer game data.
-You need your own legal Soulbringer installation containing:
-  data\nwobj.dat, data\maps.dat, data\script\*.s, levels\
-
-1. Run the launcher:
-     opensoulbringer-launcher.exe
-
-   Select your Soulbringer folder in the setup page, or start with:
-     opensoulbringer-launcher.exe --data-root "C:\path\to\Soulbringer"
-
-2. Configuration file (shared by launcher and engine):
-     %APPDATA%\OpenSoulbringer\config.toml
-   Selection order: --config <PATH> > OPENSOULBRINGER_CONFIG >
-   --portable (config.toml next to the executables) > %APPDATA%.
-   config.example.toml shows every schema_version = 1 setting with defaults.
-   Its [data] root is a placeholder; edit it or pass --data-root.
-
-3. Launcher headless checks:
-     opensoulbringer-launcher.exe --validate-root "C:\path\to\Soulbringer"
-     opensoulbringer-launcher.exe --print-command --config config.example.toml --data-root "C:\path\to\Soulbringer"
-     opensoulbringer-launcher.exe --help
-
-   Engine lookup: --engine <PATH> > OPENSOULBRINGER_ENGINE >
-   opensoulbringer.exe next to the launcher.
-
-4. Engine commands:
-     opensoulbringer.exe --version
-     opensoulbringer.exe --help
-     opensoulbringer.exe play --data-root "C:\path\to\Soulbringer" --map eriv
-     opensoulbringer.exe play --data-root "C:\path\to\Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "%TEMP%\opensb-save"
-     opensoulbringer.exe replay --data-root "C:\path\to\Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "%TEMP%\opensb-check" --frames-dir "%TEMP%\opensb-check" --parity --quiet
-     opensoulbringer.exe inspect --help
-
-5. Keep saves away from the game install with --save-dir <DIR> or
-   [save] dir in the config. The launcher never writes to the install.
-
-Known limitations: this is a preview build. The 2% frame-parity gate is not
-met (eriv capture-camera frame differs by about 67.8%, main menu by about
-35%); AI, combat, audio/cutscene sync, some save paths, and exact UI parity
-remain incomplete. See README.md for details.
-'@
-
-$readme = $readme.Replace('{{VERSION}}', $version)
 if ($Crt -eq 'static') {
     $crtRequirement = 'No Visual C++ redistributable is required (static CRT build).'
 } else {
     $crtRequirement = 'Microsoft Visual C++ Redistributable for Visual Studio 2015-2022 (x64) is required (dynamic CRT build).'
 }
-$readme = $readme.Replace('{{CRT_REQUIREMENT}}', $crtRequirement)
-$quickstart = $quickstart.Replace('{{VERSION}}', $version)
 
-Write-DistText -Path (Join-Path $distDir 'config.example.toml') -Content $configExample
-Write-DistText -Path (Join-Path $distDir 'README.md') -Content $readme
-Write-DistText -Path (Join-Path $distDir 'QUICKSTART.txt') -Content $quickstart
+$windowsQuickStart = @'
+```powershell
+.\opensoulbringer-launcher.exe --data-root 'C:\path\to\Soulbringer'
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --save-dir "$env:TEMP\opensoulbringer-save"
+```
+'@
+
+$windowsEngineExamples = @'
+```powershell
+.\opensoulbringer.exe --version
+.\opensoulbringer.exe --help
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "$env:TEMP\opensb-save"
+.\opensoulbringer.exe replay --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "$env:TEMP\opensb-check" --frames-dir "$env:TEMP\opensb-check" --parity --quiet
+.\opensoulbringer.exe inspect --help
+```
+'@
+
+$windowsVerification = @'
+```powershell
+Get-FileHash .\opensoulbringer.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+'@
+
+$windowsLauncherChecks = @'
+     .\opensoulbringer-launcher.exe --validate-root 'C:\path\to\Soulbringer'
+     .\opensoulbringer-launcher.exe --print-command --config config.example.toml --data-root 'C:\path\to\Soulbringer'
+     .\opensoulbringer-launcher.exe --help
+'@
+
+$windowsEngineCommands = @'
+     .\opensoulbringer.exe --version
+     .\opensoulbringer.exe --help
+     .\opensoulbringer.exe play --data-root "C:\path\to\Soulbringer" --map eriv
+     .\opensoulbringer.exe play --data-root "C:\path\to\Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "%TEMP%\opensb-save"
+     .\opensoulbringer.exe replay --data-root "C:\path\to\Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "%TEMP%\opensb-check" --frames-dir "%TEMP%\opensb-check" --parity --quiet
+     .\opensoulbringer.exe inspect --help
+'@
+
+function Render-ReleaseTemplate {
+    param(
+        [Parameter(Mandatory)][string]$TemplatePath,
+        [Parameter(Mandatory)][string]$OutputPath,
+        [Parameter(Mandatory)][hashtable]$Tokens
+    )
+    if (-not (Test-Path -LiteralPath $TemplatePath -PathType Leaf)) {
+        throw "Missing release template: $TemplatePath"
+    }
+    $text = Get-Content -LiteralPath $TemplatePath -Raw
+    foreach ($key in $Tokens.Keys) {
+        $text = $text.Replace("{{$key}}", [string]$Tokens[$key])
+    }
+    Write-DistText -Path $OutputPath -Content $text
+}
+
+$readmeTokens = @{
+    VERSION = $version
+    PLATFORM_TITLE = 'Windows x64'
+    PLATFORM_REQUIREMENT = '- Windows 10 or 11, x64.'
+    GRAPHICS_REQUIREMENT = '- Direct3D 12 or Vulkan graphics adapter (DX12 and Vulkan backends).'
+    RUNTIME_REQUIREMENT = "- $crtRequirement"
+    PLATFORM_NOTES = 'This archive contains the Windows x64 engine and launcher executables. The launcher GUI uses eframe with the Glow backend.'
+    EXE_SUFFIX = '.exe'
+    QUICK_START_COMMANDS = $windowsQuickStart
+    ENGINE_COMMAND_EXAMPLES = $windowsEngineExamples
+    VERIFICATION_EXAMPLES = $windowsVerification
+}
+$quickstartTokens = @{
+    VERSION = $version
+    PLATFORM_TITLE = 'Windows x64'
+    PLATFORM_NOTES = 'Windows 10 or 11, x64. Real winmm audio output is enabled on this platform. The launcher GUI uses OpenGL through eframe.'
+    LAUNCHER_COMMAND = '     .\opensoulbringer-launcher.exe'
+    LAUNCHER_CHECKS = $windowsLauncherChecks
+    ENGINE_COMMANDS = $windowsEngineCommands
+}
+
+Render-ReleaseTemplate -TemplatePath (Join-Path $repoRoot 'docs\release\README.template.md') -OutputPath (Join-Path $distDir 'README.md') -Tokens $readmeTokens
+Render-ReleaseTemplate -TemplatePath (Join-Path $repoRoot 'docs\release\QUICKSTART.template.txt') -OutputPath (Join-Path $distDir 'QUICKSTART.txt') -Tokens $quickstartTokens
+
+$trackedConfig = Join-Path $repoRoot 'config.example.toml'
+if (-not (Test-Path -LiteralPath $trackedConfig -PathType Leaf)) {
+    throw "Missing tracked config example: $trackedConfig"
+}
+Copy-Item -LiteralPath $trackedConfig -Destination (Join-Path $distDir 'config.example.toml') -Force
+$trackedLicense = Join-Path $repoRoot 'LICENSE'
+if (-not (Test-Path -LiteralPath $trackedLicense -PathType Leaf)) {
+    throw "Missing tracked license file: $trackedLicense"
+}
+Copy-Item -LiteralPath $trackedLicense -Destination (Join-Path $distDir 'LICENSE') -Force
 
 $trackedDocs = [ordered]@{
+    'PLAY_GUIDE.md' = Join-Path $repoRoot 'docs\PLAY_GUIDE.md'
+    'FEATURE_MATRIX.md' = Join-Path $repoRoot 'docs\FEATURE_MATRIX.md'
+    'PARITY_MATRIX.md' = Join-Path $repoRoot 'docs\PARITY_MATRIX.md'
     'DATA_POLICY.md' = Join-Path $repoRoot 'docs\DATA_POLICY.md'
     'THIRD_PARTY_NOTICES.md' = Join-Path $repoRoot 'docs\THIRD_PARTY_NOTICES.md'
     'RELEASE_CHECKLIST.md' = Join-Path $repoRoot 'docs\RELEASE_CHECKLIST.md'
-    'PLAY_GUIDE.md' = Join-Path $repoRoot 'docs\PLAY_GUIDE.md'
 }
 foreach ($entry in $trackedDocs.GetEnumerator()) {
     if (-not (Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
@@ -535,12 +309,15 @@ $engineInfo = Get-Item -LiteralPath $distEngine
 $launcherInfo = Get-Item -LiteralPath $distLauncher
 $engineHash = (Get-FileHash -LiteralPath $distEngine -Algorithm SHA256).Hash.ToLowerInvariant()
 $launcherHash = (Get-FileHash -LiteralPath $distLauncher -Algorithm SHA256).Hash.ToLowerInvariant()
+$runtimeKind = if ($Crt -eq 'static') { 'msvc-static-crt' } else { 'msvc-dynamic-crt' }
 $manifest = [ordered]@{
     manifest_version = 1
     package = 'opensoulbringer'
     package_version = $version
     config_schema_version = $configSchemaVersion
     target = 'windows-x64'
+    runtime = $runtimeKind
+    runtime_label = $crtLabel
     crt = $Crt
     crt_label = $crtLabel
     git_commit = $gitCommit
@@ -590,9 +367,12 @@ $preChecksumFiles = @(
     'README.md',
     'QUICKSTART.txt',
     'PLAY_GUIDE.md',
+    'FEATURE_MATRIX.md',
+    'PARITY_MATRIX.md',
     'DATA_POLICY.md',
     'THIRD_PARTY_NOTICES.md',
     'RELEASE_CHECKLIST.md',
+    'LICENSE',
     'version.json'
 )
 $expectedFiles = @($preChecksumFiles + @('SHA256SUMS.txt'))

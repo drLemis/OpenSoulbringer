@@ -206,7 +206,7 @@ where
             "--backend" => {
                 let value = value_for("--backend", &mut index, &inline_value, &raw)?;
                 let backend = BackendSetting::parse_name(&value).ok_or_else(|| {
-                    format!("unknown backend '{value}' (expected auto, d3d12, or vulkan)")
+                    format!("unknown backend '{value}' (expected auto, d3d12, vulkan, or metal)")
                 })?;
                 parsed.overrides.backend = Some(backend);
             }
@@ -251,7 +251,7 @@ pub fn usage() -> String {
         "OpenSoulbringer launcher {}\n\n\
 Usage:\n  opensoulbringer-launcher [OPTIONS]\n\n\
 Headless modes:\n  --print-command            Print the engine command as JSON and exit.\n  --validate-root <DIR>      Validate a game or data folder, print JSON, exit 0/1.\n\n\
-Settings:\n  --config <PATH>            Use this config file (must exist).\n  --portable                 Use <exe_dir>\\config.toml.\n  --profile <NAME>           Select the active profile.\n  --data-root <DIR>          Override [data] root (game or data folder).\n  --engine <PATH>            Engine executable for --print-command / GUI launch.\n  --set <key>=<value>        Repeatable override for --print-command.\n  --backend <auto|d3d12|vulkan>, --headless, --windowed,\n  --width <N>, --height <N>, --save-dir <DIR>, --language <LANG>,\n  --parity                   Typed override flags for --print-command.\n\n\
+Settings:\n  --config <PATH>            Use this config file (must exist).\n  --portable                 Use <exe_dir>\\config.toml.\n  --profile <NAME>           Select the active profile.\n  --data-root <DIR>          Override [data] root (game or data folder).\n  --engine <PATH>            Engine executable for --print-command / GUI launch.\n  --set <key>=<value>        Repeatable override for --print-command.\n  --backend <auto|d3d12|vulkan|metal>, --headless, --windowed,\n  --width <N>, --height <N>, --save-dir <DIR>, --language <LANG>,\n  --parity                   Typed override flags for --print-command.\n\n\
 GUI (requires the launcher Cargo feature):\n  --tab <play|data|graphics|audio|qol|advanced|about>\n  --screenshot-dir <DIR>     Capture each selected tab to PNG and save to DIR.\n  --screenshot-exit          Exit after captures (with --screenshot-dir).\n\n\
 Other:\n  -h, --help                 Print this help.\n  -V, --version              Print the launcher version.\n\n\
 Build the GUI with: cargo run --bin opensoulbringer-launcher --features launcher\n",

@@ -17,7 +17,7 @@ controls) remain open and are listed at the end.
 
 | Config key | Default | Engine behavior | Parity impact |
 |---|---|---|---|
-| `render.backend` | `auto` | `AppContext` resolves to `RenderConfig.backend`; windowed and replay paths try D3D12 then Vulkan (or require the explicit backend). | None (non-parity-affecting). |
+| `render.backend` | `auto` | `AppContext` resolves to `RenderConfig.backend`; windowed and replay paths try D3D12 then Vulkan on Windows, Metal on macOS, and Vulkan on Linux (or require the explicit backend). | None (non-parity-affecting). |
 | `render.output` | `windowed` | `windowed` opens the window loop; `headless` / `--headless` runs the deterministic headless play loop with no window or GPU. | Low (non-parity-affecting). |
 | `render.width` / `render.height` | `640` / `480` | Offscreen `Renderer` output size for windowed and replay paths (replay keeps its default 640x480 capture frame; `--width`/`--height` override replay capture size). | Low for `render.width`/`render.height`, guarded by `--parity`. |
 | `display.mode` | `windowed` | `windowed` creates a normal resizable window; `borderless` and `fullscreen` use borderless fullscreen (`Fullscreen::Borderless(None)`), never exclusive fullscreen. | Low (non-parity-affecting). |

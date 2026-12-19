@@ -155,7 +155,7 @@ impl fmt::Display for ConfigError {
                 f.write_str("--config and --portable are mutually exclusive")
             }
             Self::MissingAppData => f.write_str(
-                "cannot locate the config directory: APPDATA is not set; pass --config <PATH> or --portable",
+                "cannot locate the config directory: set APPDATA, XDG_CONFIG_HOME, or HOME; or pass --config <PATH> or --portable",
             ),
             Self::MissingExplicitConfig { path } => {
                 write!(f, "config file does not exist: {}", path.display())

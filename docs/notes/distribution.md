@@ -1,31 +1,63 @@
 # Distribution Note
 
-Status: implementation note, 2026-12-17. This note records the first ready
-preview distribution of OpenSoulbringer 0.1.0 for Windows x64, the repeatable
-build script, and the release verification results.
+Status: implementation note, 2026-12-19. This note records the OpenSoulbringer
+0.1.0 distribution layout, build scripts, and verification history. Earlier
+sections are kept as history from the Windows preview build.
 
-## Current playable preview build (2026-12-18)
+## OpenSoulbringer 0.1.0 multi-platform packaging (2026-12-19)
 
-- Built from clean commit `06899cd` with `pwsh -NoProfile -File scripts\build_dist.ps1`
-  (static CRT, exit 0, `version.json` `git_dirty: false`).
-- Folder: `dist\opensoulbringer-0.1.0-windows-x64\` (11 files including
-  `PLAY_GUIDE.md`, `version.json`, `SHA256SUMS.txt`).
-- Zip: `dist\opensoulbringer-0.1.0-windows-x64.zip` (8,537,470 bytes,
-  SHA-256 `514893C6A828EEFDC93210AFD0B55B44B99631A2564B0B4DF81E964D521948B1`).
-- Binaries: `opensoulbringer.exe` 12,192,768 bytes
-  (`A1EE848E...6263EB`); `opensoulbringer-launcher.exe` 8,591,360 bytes
-  (`56AD5379...AD9B`).
-- Smoke-tested from the extracted zip with a clean temp profile and temp save
-  dirs: versions, `--validate-root`, `--print-command`, headless play (wrote
-  `s_live.json`), `--parity` replay of `save-1`, and a windowed run
-  (`play --load save-1 --windowed --skip-intro --auto-quit-after-ticks 3`)
-  that opened the 640x480 window, loaded `save-1`, saved on exit, and exited 0.
-- Original install hashes unchanged. Playable features and controls are in
-  `docs/PLAY_GUIDE.md`; live-state save sidecar is in
-  `docs/notes/save-live-state.md`.
+OpenSoulbringer 0.1.0 ships three Tier 1 desktop archives. Each archive stages
+a platform folder under `dist/` with the two executables, `LICENSE`,
+`config.example.toml`, `README.md`, `QUICKSTART.txt`, `PLAY_GUIDE.md`,
+`FEATURE_MATRIX.md`, `PARITY_MATRIX.md`, `DATA_POLICY.md`,
+`THIRD_PARTY_NOTICES.md`, `RELEASE_CHECKLIST.md`, `version.json`, and
+`SHA256SUMS.txt`. The tracked docs and templates live in the repository, so the
+distribution scripts do not duplicate their prose.
 
-The earlier detailed file lists, sizes, and hashes below describe the initial
-preview build and are kept as history.
+| Platform | Target | Build and stage command | Archive |
+|---|---|---|---|
+| Windows x64 | `x86_64-pc-windows-msvc` static CRT | `pwsh -NoProfile -File scripts\build_dist.ps1` | `.zip` |
+| Linux x64 | `x86_64-unknown-linux-musl` | `scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64` | `.tar.gz` |
+| macOS universal | `x86_64-apple-darwin` + `aarch64-apple-darwin` | Build both targets, combine with `lipo`, then `scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal` | `.tar.gz` |
+
+Release metadata:
+
+- `version.json` records `manifest_version = 1`, package version, config schema
+  version, target label, runtime kind, git commit, git dirty state and count,
+  and engine/launcher file names, sizes, and SHA-256 hashes.
+- Windows manifests keep `crt` and `crt_label` fields in addition to the
+  shared runtime fields.
+- `SHA256SUMS.txt` uses `(sha256, size_bytes, file_name)` columns for every
+  file except itself. The GitHub release workflow also publishes a combined
+  checksum file for the three archives.
+- The scripts validate expected files, reject unexpected files, verify version
+  output when the target can run on the host, and verify every checksum line.
+- The scripts never copy original game data, saves, captures, or local
+  machine paths.
+
+Platform defaults added for 0.1.0:
+
+- The renderer adds the Metal backend for macOS and keeps Direct3D 12 with
+  Vulkan fallback on Windows and Vulkan on Linux.
+- Cargo enables X11 and Wayland windowing features, macOS Metal support, the
+  `eframe` X11/Wayland features, and the `rfd` XDG portal backend.
+- Config and log directories fall back to `XDG_CONFIG_HOME` or
+  `~/.config` and `XDG_STATE_HOME` or `~/.local/state` on Linux, and to
+  `~/Library/Application Support` and `~/Library/Logs` on macOS.
+- Linux and macOS builds use the existing silent Null audio fallback in 0.1.0.
+- GitHub Actions `.github/workflows/release.yml` builds all three archives on
+  `v*` tags and publishes them with release notes from
+  `docs/releases/v<version>.md`.
+
+Verification records for a release candidate are listed in the release notes
+and checklist run. The Windows and Linux scripts were run from a clean tree,
+and extracted archives were smoke-tested with temporary profile, log, and save
+directories. The Apple target passed a compile check on the Apple target, and
+the release workflow performs the dual-architecture universal build on a macOS
+runner.
+
+The older preview-build records below describe the first Windows preview and
+are kept as history.
 
 Follow-up from issue #53 (release metadata, diagnostics, setup tests, and
 release checklist): see the section at the end of this file. The distribution

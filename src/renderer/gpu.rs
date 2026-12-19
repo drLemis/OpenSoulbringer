@@ -565,19 +565,24 @@ pub(crate) fn quad_vertices(
 
 pub(crate) fn backend_order(preference: BackendPreference) -> &'static [BackendKind] {
     const AUTO_WINDOWS: [BackendKind; 2] = [BackendKind::D3D12, BackendKind::Vulkan];
+    const AUTO_MACOS: [BackendKind; 1] = [BackendKind::Metal];
     const AUTO_OTHER: [BackendKind; 1] = [BackendKind::Vulkan];
     const D3D12_ONLY: [BackendKind; 1] = [BackendKind::D3D12];
     const VULKAN_ONLY: [BackendKind; 1] = [BackendKind::Vulkan];
+    const METAL_ONLY: [BackendKind; 1] = [BackendKind::Metal];
     match preference {
         BackendPreference::Auto => {
             if cfg!(windows) {
                 &AUTO_WINDOWS
+            } else if cfg!(target_os = "macos") {
+                &AUTO_MACOS
             } else {
                 &AUTO_OTHER
             }
         }
         BackendPreference::D3D12 => &D3D12_ONLY,
         BackendPreference::Vulkan => &VULKAN_ONLY,
+        BackendPreference::Metal => &METAL_ONLY,
     }
 }
 
@@ -601,6 +606,7 @@ pub(crate) fn instance_for_backend(kind: BackendKind) -> wgpu::Instance {
     let backends = match kind {
         BackendKind::D3D12 => wgpu::Backends::DX12,
         BackendKind::Vulkan => wgpu::Backends::VULKAN,
+        BackendKind::Metal => wgpu::Backends::METAL,
     };
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
@@ -612,6 +618,7 @@ pub(crate) fn backend_kind_from_wgpu(backend: wgpu::Backend) -> Option<BackendKi
     match backend {
         wgpu::Backend::Dx12 => Some(BackendKind::D3D12),
         wgpu::Backend::Vulkan => Some(BackendKind::Vulkan),
+        wgpu::Backend::Metal => Some(BackendKind::Metal),
         _ => None,
     }
 }
@@ -689,11 +696,13 @@ mod tests {
     }
 
     #[test]
-    fn backend_order_prefers_d3d12_on_windows() {
+    fn backend_order_uses_platform_default_then_explicit_choices() {
         let order = backend_order(BackendPreference::Auto);
         if cfg!(windows) {
             assert_eq!(order[0], BackendKind::D3D12);
             assert_eq!(order[1], BackendKind::Vulkan);
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(order, &[BackendKind::Metal]);
         } else {
             assert_eq!(order, &[BackendKind::Vulkan]);
         }
@@ -704,6 +713,10 @@ mod tests {
         assert_eq!(
             backend_order(BackendPreference::Vulkan),
             &[BackendKind::Vulkan]
+        );
+        assert_eq!(
+            backend_order(BackendPreference::Metal),
+            &[BackendKind::Metal]
         );
     }
 

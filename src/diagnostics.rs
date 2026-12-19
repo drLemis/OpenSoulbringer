@@ -133,13 +133,8 @@ impl DiagnosticContext {
                 .ok()
                 .and_then(|path| path.parent().map(|dir| dir.join("config.toml")))
         } else {
-            env::var_os("APPDATA")
-                .filter(|value| !value.is_empty())
-                .map(|path| {
-                    PathBuf::from(path)
-                        .join("OpenSoulbringer")
-                        .join("config.toml")
-                })
+            crate::config::default_config_root()
+                .map(|path| path.join("OpenSoulbringer").join("config.toml"))
         };
 
         let mut set_data_root_value: Option<PathBuf> = None;
@@ -300,7 +295,7 @@ pub fn select_log_buffer(
 /// Resolve the primary diagnostic log directory for this process.
 pub fn log_directory() -> PathBuf {
     let override_dir = env::var_os(LOG_DIR_ENV).map(PathBuf::from);
-    let appdata = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let appdata = crate::config::default_log_root();
     let fallback = temp_log_directory();
     select_log_buffer(
         override_dir.as_deref(),
@@ -531,7 +526,7 @@ pub fn write_log(entry: &DiagnosticEntry) -> Option<PathBuf> {
         return None;
     }
     let override_dir = env::var_os(LOG_DIR_ENV).map(PathBuf::from);
-    let appdata = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let appdata = crate::config::default_log_root();
     let fallback = temp_log_directory();
     let primary = select_log_buffer(
         override_dir.as_deref(),

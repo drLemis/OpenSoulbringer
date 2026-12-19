@@ -31,8 +31,9 @@ pub mod snapshot;
 
 pub use error::ConfigError;
 pub use paths::{
-    ConfigEnv, ConfigPathSource, ResolvedConfigPath, launch_metadata_path, lexical_absolute,
-    resolve_config_path, sha256_file_or_empty, sha256_hex, write_atomic_bytes,
+    ConfigEnv, ConfigPathSource, ResolvedConfigPath, default_config_root, default_log_root,
+    launch_metadata_path, lexical_absolute, resolve_config_path, sha256_file_or_empty,
+    sha256_hex, write_atomic_bytes,
 };
 pub use registry::{OptionMeta, ParityImpact, option_meta, option_registry, options_in_section};
 pub use root::{
@@ -63,7 +64,8 @@ pub const MAX_PROFILE_NAME_LEN: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendSetting {
-    /// Try Direct3D 12, then Vulkan.
+    /// Try the platform default backend: Direct3D 12 then Vulkan on Windows,
+    /// Metal on macOS, and Vulkan on Linux.
     #[default]
     Auto,
     /// Require Direct3D 12.
@@ -71,6 +73,8 @@ pub enum BackendSetting {
     D3D12,
     /// Require Vulkan.
     Vulkan,
+    /// Require Metal.
+    Metal,
 }
 
 impl BackendSetting {
@@ -80,6 +84,7 @@ impl BackendSetting {
             Self::Auto => "auto",
             Self::D3D12 => "d3d12",
             Self::Vulkan => "vulkan",
+            Self::Metal => "metal",
         }
     }
 
@@ -89,6 +94,7 @@ impl BackendSetting {
             "auto" => Some(Self::Auto),
             "d3d12" => Some(Self::D3D12),
             "vulkan" => Some(Self::Vulkan),
+            "metal" => Some(Self::Metal),
             _ => None,
         }
     }
@@ -99,6 +105,7 @@ impl BackendSetting {
             Self::Auto => crate::renderer::BackendPreference::Auto,
             Self::D3D12 => crate::renderer::BackendPreference::D3D12,
             Self::Vulkan => crate::renderer::BackendPreference::Vulkan,
+            Self::Metal => crate::renderer::BackendPreference::Metal,
         }
     }
 }
@@ -1844,7 +1851,7 @@ pub fn apply_set(
             effective.render.backend = parse_set_enum(
                 key,
                 value,
-                "auto, d3d12, vulkan",
+                "auto, d3d12, vulkan, metal",
                 BackendSetting::parse_name,
             )?;
         }

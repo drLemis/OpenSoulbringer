@@ -1,0 +1,42 @@
+OpenSoulbringer {{VERSION}} - {{PLATFORM_TITLE}} quick start
+=============================================================
+
+This release does NOT include original Soulbringer game data.
+You need your own legal Soulbringer installation containing:
+  data/nwobj.dat, data/maps.dat, data/script/*.s, levels/
+
+1. Start the launcher:
+{{LAUNCHER_COMMAND}}
+
+   Select your Soulbringer folder in the setup page, or start with --data-root.
+
+2. Optional: copy config.example.toml to the platform config directory:
+     Windows: %APPDATA%\OpenSoulbringer\config.toml
+     Linux:   ~/.config/OpenSoulbringer/config.toml (or $XDG_CONFIG_HOME)
+     macOS:   ~/Library/Application Support/OpenSoulbringer/config.toml
+
+   Config selection order: --config <PATH> > OPENSOULBRINGER_CONFIG >
+   --portable (config.toml next to the executables) > platform config dir.
+
+3. Launcher headless checks:
+{{LAUNCHER_CHECKS}}
+
+   Engine lookup: --engine <PATH> > OPENSOULBRINGER_ENGINE > sibling engine.
+
+4. Engine commands:
+{{ENGINE_COMMANDS}}
+
+5. Keep saves away from the game install with --save-dir <DIR> or
+   [save] dir in the config. The launcher never writes to the install.
+
+6. FFmpeg is needed for the intro video and other Bink cutscenes. Set
+   OPENSOULBRINGER_FFMPEG, place ffmpeg beside the engine executable, or add
+   ffmpeg to PATH.
+
+Platform note: {{PLATFORM_NOTES}}
+
+Known limitations: this is a preview release. The 2% frame-parity gate is not
+met (eriv capture-camera frame differs by about 67.8%, main-menu sample by
+about 34.0%). Magic, shop UI, journal/VIG completion, epilogue/credits, full
+parity closure, and non-Windows real audio remain open. See README.md,
+FEATURE_MATRIX.md, and PARITY_MATRIX.md.

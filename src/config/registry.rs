@@ -58,7 +58,7 @@ const OPTIONS: &[OptionMeta] = &[
         key: "render.backend",
         section: "render",
         label: "Renderer backend",
-        help: "Auto tries Direct3D 12 then Vulkan. Explicit backends require that backend.",
+        help: "Auto uses the platform default: Direct3D 12 then Vulkan on Windows, Metal on macOS, and Vulkan on Linux. Explicit backends require that backend.",
         implementation_hook: "RenderConfig.backend",
         parity_impact: ParityImpact::None,
         parity_affecting: false,

@@ -654,6 +654,7 @@ fn parity_registry_and_guard_derived_from_metadata() {
         ("save.quicksave", "true"),
         ("render.output", "headless"),
         ("render.backend", "vulkan"),
+        ("render.backend", "metal"),
     ] {
         let mut effective = default.clone();
         apply_set(&mut effective, key, value).expect("apply non-parity set");

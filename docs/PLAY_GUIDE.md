@@ -7,17 +7,24 @@ folder.
 
 ## 1. Extract and start
 
-1. Extract the Windows x64 zip into a folder that you can write to. For
-   example, use `C:\Games\OpenSoulbringer`.
-2. Start `opensoulbringer-launcher.exe` to select the game root and start play.
+1. Extract the archive for your platform into a folder that you can write to.
+   Use the Windows x64 zip on Windows, the Linux x64 tar.gz on Linux, and the
+   macOS universal tar.gz on macOS.
+2. Start `opensoulbringer-launcher.exe` on Windows or
+   `./opensoulbringer-launcher` on Linux and macOS to select the game root and
+   start play.
 3. If you use the engine directly, open a terminal in the extracted folder
-   and run `opensoulbringer.exe play --data-root "<game root>"`.
+   and run `opensoulbringer.exe play --data-root "<game root>"` on Windows or
+   `./opensoulbringer play --data-root "<game root>"` on Linux and macOS.
 4. Point `<game root>` at the legal Soulbringer installation, or at its
-   `data` folder. The root must contain `data\maps.dat` and the `levels`
+   `data` folder. The root must contain `data/maps.dat` and the `levels`
    folder.
 5. Use `--portable` to store `config.toml` beside the executables. Without
-   `--portable`, the launcher and engine use
-   `%APPDATA%\OpenSoulbringer\config.toml`.
+   `--portable`, the launcher and engine use the platform config directory:
+   `%APPDATA%\OpenSoulbringer\config.toml` on Windows,
+   `$XDG_CONFIG_HOME/OpenSoulbringer/config.toml` or
+   `~/.config/OpenSoulbringer/config.toml` on Linux, and
+   `~/Library/Application Support/OpenSoulbringer/config.toml` on macOS.
 
 Set a separate save folder to keep the original installation unchanged:
 
@@ -27,8 +34,21 @@ Set a separate save folder to keep the original installation unchanged:
   --save-dir "$env:TEMP\opensoulbringer-save"
 ```
 
+```bash
+./opensoulbringer play \
+  --data-root "$HOME/.local/share/Soulbringer" \
+  --save-dir "$HOME/opensoulbringer-save"
+```
+
 You can also set `[save] dir` in `config.toml`. The engine writes saved games
 to the configured save folder.
+
+The engine needs FFmpeg for the intro video and other Bink cutscenes. Set
+`OPENSOULBRINGER_FFMPEG`, place `ffmpeg` (`ffmpeg.exe` on Windows) beside the
+engine executable, or add `ffmpeg` to `PATH`. Windowed play needs Direct3D 12
+or Vulkan on Windows, Vulkan on Linux, and Metal on macOS. Linux and macOS
+builds use a silent audio fallback in 0.1.0. Real audio output works on
+Windows.
 
 ## 2. Start play and skip the intro
 
@@ -43,10 +63,9 @@ the arrow keys, `W`, `A`, `S`, `D`, `Enter`, `Esc`, or the mouse to move and
 select. The selected entry has a gold highlight and pointer hover shows a
 dimmer highlight. Quit asks for Yes/No confirmation before exit.
 
-New Game starts on the map `eriv`. In the windowed game, `eriv` play starts
-on the pier at `pP_TALK` (cell 74,17), not on the ferry boat. Use `--load
-save-1` or the Load Game menu to load the shipped save. Use `--map <ID>` to
-start directly on another map.
+New Game starts on the map `eriv` at the scripted boat position and runs the
+ferry intro cutscene. Use `--load save-1` or the Load Game menu to load the
+shipped save. Use `--map <ID>` to start directly on another map.
 
 ## 3. Controls while you play
 
@@ -496,8 +515,14 @@ polling without script errors.
   color. Exact original swap object references remain open research.
 - Liquid rendering uses a lower-screen color band. Exact original liquid
   surface geometry and `SetWeather` field curves remain open research.
-- Audio uses the configured device when available. Without a device, the
-  engine continues with a silent backend.
+- Audio uses the configured Windows `winmm` device when available. Without a
+  device, the engine continues with a silent backend. Linux and macOS builds
+  use the silent Null backend in 0.1.0.
 - If the window cannot open on a locked desktop, use `--headless` for smoke
-  checks or try again on an interactive desktop.
+  checks or try again on an interactive desktop. Linux windowed play needs an
+  X11 or Wayland desktop session. macOS windowed play needs a Metal-capable
+  graphics adapter.
+- Intro video and other Bink cutscenes need an external FFmpeg executable. If
+  FFmpeg is missing, the intro is skipped with a warning and the game
+  continues to the main menu.
 

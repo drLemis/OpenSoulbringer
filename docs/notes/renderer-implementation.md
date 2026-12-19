@@ -107,7 +107,7 @@ Drawing and clipping:
 
 ## Backend behavior
 
-- `BackendPreference::Auto` tries Direct3D 12 first on Windows, then Vulkan. On other platforms it tries Vulkan only. A failure to find an adapter or create a device for one backend falls through to the next candidate.
+- `BackendPreference::Auto` tries Direct3D 12 first on Windows, then Vulkan. On macOS it uses Metal, and on Linux it uses Vulkan. A failure to find an adapter or create a device for one backend falls through to the next candidate.
 - `BackendPreference::D3D12` and `BackendPreference::Vulkan` try only that backend. If it cannot be used, `Renderer::new` returns `RendererError::NoAdapter { requested, reason }` with each per-backend failure in `reason`.
 - Only the `dx12` and `vulkan` wgpu backend features are compiled. An adapter reporting any other backend produces `RendererError::UnsupportedBackend`.
 - `Auto` resolved to D3D12 on the target machine (Windows 10, GTX 1660 SUPER). An explicit Vulkan headless test also initialized and rendered on the same machine.

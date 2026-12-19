@@ -1,6 +1,6 @@
 # OpenSoulbringer Third-Party Notices
 
-Status: release notice, 2026-12-18.
+Status: release notice, 2026-12-19.
 
 OpenSoulbringer is licensed under the **MIT License** (see `LICENSE`).
 
@@ -26,6 +26,9 @@ columns come from `Cargo.lock` and `cargo metadata --format-version 1 --locked
 | `wgpu` | 31.0.1 | `MIT OR Apache-2.0` | Direct dependency |
 | `winit` | 0.30.13 | `Apache-2.0` | Direct dependency |
 
-`Cargo.lock` records the full locked transitive dependency graph. The release
-candidate must include the full license texts required by the selected license
-for each distributed crate before a public release. See `DATA_POLICY.md`.
+`Cargo.lock` records the full locked transitive dependency graph. Platform
+builds add platform-specific crates for Windows, Linux X11 and Wayland, and
+macOS Apple frameworks. Each crate's license metadata is available in its
+published package and in `cargo metadata --format-version 1 --locked --features
+launcher`. Redistributors should keep the dependency license notices with
+binary distributions.

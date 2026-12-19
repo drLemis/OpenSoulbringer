@@ -1,7 +1,8 @@
 # OpenSoulbringer Data Policy
 
-Status: release policy, 2026-12-17. This file applies to the OpenSoulbringer
-source tree and to the Windows x64 distribution folder and ZIP archive.
+Status: release policy, 2026-12-19. This policy applies to the OpenSoulbringer
+source tree and to all 0.1.0 release folders and archives for Windows x64,
+Linux x64, and macOS universal.
 
 ## Original game data
 
@@ -12,25 +13,25 @@ Soulbringer game data, save files, captures, streams, or asset-bearing files.
 The user must supply a legal Soulbringer installation. The required layout has
 at least:
 
-- `data\nwobj.dat`
-- `data\maps.dat`
-- `data\script\*.s`
-- `levels\`
+- `data/nwobj.dat`
+- `data/maps.dat`
+- `data/script/*.s`
+- `levels/`
 
 The distribution files are the engine and launcher binaries, example config,
-user docs, release checklist, version manifest, and checksum list. None of
-these files contain original game data.
+license, user docs, feature and parity matrices, release checklist, version
+manifest, and checksum list. None of these files contain original game data.
 
 ## Access to the game installation
 
 - Root validation reads only. The launcher does not write to the selected game
   installation.
-- The launcher reads `flags.dat`, `data\soul.opt`, and `data\lang.dat` for
+- The launcher reads `flags.dat`, `data/soul.opt`, and `data/lang.dat` for
   display and optional reference values. The launcher does not write these
   files.
 - The engine reads game data from the selected root. With the default
   `[save] dir = ""` and no `--save-dir`, the engine uses
-  `<game>\data\save`, which matches the original layout. Set `[save] dir` in
+  `<game>/data/save`, which matches the original layout. Set `[save] dir` in
   the config or pass `--save-dir <DIR>` to keep saves away from the
   installation.
 - Save backups are enabled by default (`[save] backups = true`). Backups use a
@@ -40,12 +41,29 @@ these files contain original game data.
 
 ## Config and log locations
 
-- Default config: `%APPDATA%\OpenSoulbringer\config.toml`.
-- Portable config with `--portable`: `<exe_dir>\config.toml`.
-- Explicit config with `--config <PATH>` or `OPENSOULBRINGER_CONFIG`.
-- Diagnostic logs: `%LOCALAPPDATA%\OpenSoulbringer\logs\` by default, or the
-  directory in `OPENSOULBRINGER_LOG_DIR`.
-- Set `OPENSOULBRINGER_LOG_DISABLED=1` to disable diagnostic log writes.
+Platform config directories:
+
+- Windows: `%APPDATA%\OpenSoulbringer\config.toml`
+- Linux: `$XDG_CONFIG_HOME/OpenSoulbringer/config.toml` when
+  `XDG_CONFIG_HOME` is absolute, otherwise
+  `$HOME/.config/OpenSoulbringer/config.toml`
+- macOS: `$HOME/Library/Application Support/OpenSoulbringer/config.toml`
+
+Portable config with `--portable` uses `<exe_dir>/config.toml`. Explicit
+config uses `--config <PATH>` or `OPENSOULBRINGER_CONFIG`.
+
+Platform log directories:
+
+- Windows: `%LOCALAPPDATA%\OpenSoulbringer\logs\`
+- Linux: `$XDG_STATE_HOME/OpenSoulbringer/logs/` when `XDG_STATE_HOME` is
+  absolute, otherwise `$HOME/.local/state/OpenSoulbringer/logs/`
+- macOS: `$HOME/Library/Logs/OpenSoulbringer/logs/`
+
+Set `OPENSOULBRINGER_LOG_DIR` to override the log directory. Set
+`OPENSOULBRINGER_LOG_DISABLED=1` to disable diagnostic log writes.
+
+The legacy `APPDATA` and `LOCALAPPDATA` environment variables still override
+the default config and log roots when set on non-Windows systems.
 
 ## Diagnostic logs
 
@@ -62,17 +80,13 @@ not read asset files, save files, or capture files.
 
 Original captures, saves, streams, frames, and diff images stay outside tracked
 files under local `captures/` or `$OPENSOULBRINGER_PARITY_DIR`. The distribution
-script does not copy files from the game installation, `captures/`, or local
+scripts do not copy files from the game installation, `captures/`, or local
 capture directories.
 
-## Project license status
+## Project license
 
-The repository has no `LICENSE` file as of 2026-12-17. The project license
-decision is pending. This document does not grant a license for the
-OpenSoulbringer source code or binaries. Do not treat a public preview as a
-license grant.
-
-Third-party dependency license information appears in
-`THIRD_PARTY_NOTICES.md`. That file records license expressions reported by
-`cargo metadata` for the locked dependency versions. It is not legal advice
-and does not replace the full license texts of the dependencies.
+OpenSoulbringer is licensed under the MIT License. See `LICENSE` in the
+repository and in each distribution archive. `THIRD_PARTY_NOTICES.md` records
+direct dependency versions and license expressions from `cargo metadata`.
+Cargo.lock records the full locked dependency graph. The full text of the MIT
+license applies to OpenSoulbringer source and binaries.

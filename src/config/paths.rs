@@ -37,6 +37,65 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Default per-user config root for the current platform.
+///
+/// Windows uses `APPDATA`. macOS uses `$HOME/Library/Application Support`.
+/// Other Unix targets use `XDG_CONFIG_HOME` when it is absolute, otherwise
+/// `$HOME/.config`. `APPDATA` still overrides the platform default on every
+/// platform so tests and portable wrappers can isolate the config location.
+pub fn default_config_root() -> Option<PathBuf> {
+    if let Some(appdata) = env_path("APPDATA") {
+        return Some(appdata);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env_path("HOME").map(|home| home.join("Library").join("Application Support"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        env_path("XDG_CONFIG_HOME")
+            .filter(|path| path.is_absolute())
+            .or_else(|| env_path("HOME").map(|home| home.join(".config")))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+    #[cfg(windows)]
+    {
+        None
+    }
+}
+
+/// Default per-user state/log root for the current platform.
+///
+/// Windows uses `LOCALAPPDATA`. macOS uses `$HOME/Library/Logs`. Other Unix
+/// targets use `XDG_STATE_HOME` when it is absolute, otherwise
+/// `$HOME/.local/state`.
+pub fn default_log_root() -> Option<PathBuf> {
+    if let Some(local_appdata) = env_path("LOCALAPPDATA") {
+        return Some(local_appdata);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env_path("HOME").map(|home| home.join("Library").join("Logs"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        env_path("XDG_STATE_HOME")
+            .filter(|path| path.is_absolute())
+            .or_else(|| env_path("HOME").map(|home| home.join(".local").join("state")))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+    #[cfg(windows)]
+    {
+        None
+    }
+}
+
 impl ConfigEnv {
     /// Capture environment variables from the current process.
     pub fn from_process() -> Self {
@@ -44,7 +103,7 @@ impl ConfigEnv {
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf));
         Self {
-            appdata: env_path("APPDATA"),
+            appdata: default_config_root(),
             config: env_path("OPENSOULBRINGER_CONFIG"),
             game_dir: env_path("SOULBRINGER_GAME_DIR"),
             engine: env_path("OPENSOULBRINGER_ENGINE"),

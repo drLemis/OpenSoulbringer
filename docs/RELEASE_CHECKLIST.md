@@ -1,179 +1,218 @@
 # OpenSoulbringer Release Checklist
 
-Status: release checklist for the Windows x64 preview distribution, 2026-12-17.
-Use this checklist before publishing a commit, tag, or GitHub release artifact.
+Status: release checklist for version 0.1.0, 2026-12-19. Use this checklist
+before publishing a commit, tag, or GitHub release archive for Windows x64,
+Linux x64, or macOS universal.
 
 ## 1. Pre-build checks
 
 - [ ] Confirm the release scope and version. The package version in
-      `Cargo.toml` (`0.1.0`) matches the `--version` output of the engine and
-      launcher.
-- [ ] Confirm the config schema version. `CURRENT_SCHEMA_VERSION` in
-      `src/config/mod.rs` and `schema_version` in `config.example.toml` are both
-      `1`.
-- [ ] Record the branch and commit:
-      `git rev-parse HEAD` and `git status --short`.
-- [ ] Use a clean tree for the release candidate. Do not accept a dirty
-      manifest for publication. If the tree is dirty, rebuild after the
-      changes are committed.
-- [ ] Review `docs/BUGS.md` and `docs/STATUS.md`. Record open blockers and the
-      parity status in the release notes.
-- [ ] Run format check: `cargo fmt --check`.
-- [ ] Run the default test suite: `cargo test`.
-- [ ] Run the ignored original-data tests with a valid install:
-      set `SOULBRINGER_GAME_DIR` to the install root and run
-      `cargo test -- --ignored`. Verify that the install files do not change.
+      `Cargo.toml` matches `Cargo.lock`, the release tag, and the `--version`
+      output of the engine and launcher.
+- [ ] Confirm `CURRENT_SCHEMA_VERSION` in `src/config/mod.rs` matches
+      `schema_version = 1` in `config.example.toml`.
+- [ ] Record the branch and commit with `git rev-parse HEAD` and
+      `git status --short`.
+- [ ] Use a clean tree for the release candidate. Do not publish an archive
+      whose `version.json` has `git_dirty: true`.
+- [ ] Review `docs/STATUS.md`, `docs/FEATURE_MATRIX.md`,
+      `docs/PARITY_MATRIX.md`, and `docs/BUGS.md`. Confirm the release notes
+      state the parity caveats and open systems.
+- [ ] Run `cargo fmt --all --check`.
+- [ ] Run `cargo clippy --locked --all-targets --all-features -- -D warnings`.
+- [ ] Run the default test suite on each platform:
+      `cargo test --locked --lib --tests -- --test-threads=1`.
+- [ ] Run targeted original-data checks with `SOULBRINGER_GAME_DIR` set to a
+      legal installation. Use `--features real-data`. Confirm the original
+      installation files do not change.
 - [ ] Run tool tests: `python tools/test_frame_diff.py` and
       `python tools/test_parity_run.py`.
 - [ ] Run the parity gate with local captures:
       `python tools/parity_run.py --threshold 2 --tolerance 2 --write-diff --json --report-out captures/parity/report.json`.
-      Record every failure and open bug ID. Do not publish a candidate that
-      claims parity closure while the gate fails.
-- [ ] Run launcher and setup checks:
-      `cargo test --test launcher_setup --test launcher_cli --test config_root --test release_diagnostics`.
+      Record every failure and open bug ID. Do not claim parity closure while
+      the gate fails.
+- [ ] Review `docs/DATA_POLICY.md`, `docs/THIRD_PARTY_NOTICES.md`, and
+      `LICENSE`. Confirm each distribution archive includes `LICENSE`.
 - [ ] Build the GUI feature target:
-      `cargo build --bin opensoulbringer-launcher --features launcher`.
-- [ ] Review `docs/DATA_POLICY.md` and `docs/THIRD_PARTY_NOTICES.md`. Confirm
-      the project license decision and the pending full license-text package.
+      `cargo build --locked --release --features launcher`.
 
-## 2. Build the distribution
+## 2. Build release archives
 
-Use PowerShell 7 from the repository root.
+Build from a clean commit. The scripts refuse to silently skip a missing
+release binary, a missing expected file, a version mismatch, or a checksum
+mismatch.
+
+### Windows x64 (static CRT ZIP)
 
 ```powershell
-# Default build: static CRT, dist folder, version manifest, SHA256SUMS.txt, and ZIP.
 pwsh -NoProfile -File scripts\build_dist.ps1
-
-# Optional dynamic CRT build.
-pwsh -NoProfile -File scripts\build_dist.ps1 -Crt dynamic
-
-# Skip ZIP creation.
-pwsh -NoProfile -File scripts\build_dist.ps1 -SkipZip
 ```
 
-For docs and manifest staging only, without a release cargo build:
+The default output is `dist/opensoulbringer-0.1.0-windows-x64/` and
+`dist/opensoulbringer-0.1.0-windows-x64.zip`. The dynamic CRT option is
+`pwsh -NoProfile -File scripts\build_dist.ps1 -Crt dynamic`. The default
+static CRT needs no Visual C++ redistributable.
 
-```powershell
-pwsh -NoProfile -File scripts\build_dist.ps1 -StageOnly -SkipZip
+### Linux x64 (static musl tar.gz)
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64
 ```
 
-`-StageOnly` reuses release binaries from the existing dist folder, or from
-`target\release` if the dist folder has no binaries. It does not run
-`cargo build`.
+The output is `dist/opensoulbringer-0.1.0-linux-x64/` and
+`dist/opensoulbringer-0.1.0-linux-x64.tar.gz`.
 
-Confirm the script exits with code 0. The script must fail on a missing
-release binary, a missing expected dist file, a version mismatch between the
-binaries and `Cargo.toml`, or a failed cargo build.
+### macOS universal (tar.gz)
+
+Build both Apple targets on a macOS host, combine each executable with `lipo`,
+and stage the archive:
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=12.0
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo build --locked --release --target aarch64-apple-darwin --features launcher --bin opensoulbringer --bin opensoulbringer-launcher
+cargo build --locked --release --target x86_64-apple-darwin --features launcher --bin opensoulbringer --bin opensoulbringer-launcher
+mkdir -p stage
+lipo -create target/aarch64-apple-darwin/release/opensoulbringer target/x86_64-apple-darwin/release/opensoulbringer -output stage/opensoulbringer
+lipo -create target/aarch64-apple-darwin/release/opensoulbringer-launcher target/x86_64-apple-darwin/release/opensoulbringer-launcher -output stage/opensoulbringer-launcher
+chmod +x stage/opensoulbringer stage/opensoulbringer-launcher
+scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal
+```
+
+The output is `dist/opensoulbringer-0.1.0-macos-universal/` and
+`dist/opensoulbringer-0.1.0-macos-universal.tar.gz`. The GitHub Actions
+release workflow runs this sequence on a macOS runner for `v*` tags.
 
 ## 3. Artifact verification
 
-- [ ] Confirm the dist folder is
-      `dist/opensoulbringer-<version>-windows-x64/`.
+Run these checks for each platform folder.
+
+- [ ] Confirm the folder name is
+      `dist/opensoulbringer-<version>-<platform>/`.
 - [ ] Confirm these files are present:
-      `opensoulbringer.exe`, `opensoulbringer-launcher.exe`,
+      `opensoulbringer` (`.exe` on Windows),
+      `opensoulbringer-launcher` (`.exe` on Windows),
       `config.example.toml`, `README.md`, `QUICKSTART.txt`, `PLAY_GUIDE.md`,
-      `DATA_POLICY.md`, `THIRD_PARTY_NOTICES.md`, `RELEASE_CHECKLIST.md`,
+      `FEATURE_MATRIX.md`, `PARITY_MATRIX.md`, `DATA_POLICY.md`,
+      `THIRD_PARTY_NOTICES.md`, `RELEASE_CHECKLIST.md`, `LICENSE`,
       `version.json`, and `SHA256SUMS.txt`.
-- [ ] Confirm the dist folder contains no original game data, save files,
-      capture images, local paths to captures, or files from
-      `E:\SteamLibrary` and similar installs. Check file names and hashes.
+- [ ] Confirm the folder contains no original game data, save files, capture
+      images, local machine paths, or files from a game installation. Check
+      file names and hashes.
 - [ ] Verify `version.json` fields:
       - `manifest_version` is `1`.
       - `package_version` matches `Cargo.toml` and both `--version` outputs.
       - `config_schema_version` is `1`.
+      - `target` matches the platform label.
+      - `runtime` and `runtime_label` describe the selected runtime. Windows
+        also records `crt` and `crt_label`.
       - `git_commit` matches `git rev-parse HEAD`.
-      - `git_dirty` is `false` for a candidate. If `true`, rebuild after a
-        commit.
-      - `crt` and `crt_label` record the selected CRT mode.
+      - `git_dirty` is `false` for a release candidate.
       - Engine and launcher sizes and SHA-256 hashes match the actual files.
 - [ ] Verify version agreement:
-      ```powershell
-      .\dist\opensoulbringer-0.1.0-windows-x64\opensoulbringer.exe --version
-      .\dist\opensoulbringer-0.1.0-windows-x64\opensoulbringer-launcher.exe --version
-      ```
+      - Windows: `opensoulbringer.exe --version` and
+        `opensoulbringer-launcher.exe --version`.
+      - Linux and macOS: `./opensoulbringer --version` and
+        `./opensoulbringer-launcher --version`.
       The outputs must be `opensoulbringer 0.1.0` and
       `opensoulbringer-launcher 0.1.0`.
-- [ ] Verify `SHA256SUMS.txt` lines. The format is
+- [ ] Verify every line in `SHA256SUMS.txt`. The format is
       `<sha256>  <size_bytes>  <filename>` for every file except
-      `SHA256SUMS.txt`. Compare every line with
-      `Get-FileHash <file> -Algorithm SHA256`.
-- [ ] If the ZIP exists, verify the archive contains the same folder and file
-      set as the dist folder. Record the ZIP size and SHA-256.
-- [ ] Record the original game installation file hashes before and after the
-      smoke test. The hash set must match exactly.
+      `SHA256SUMS.txt`. Compare each line with the actual file size and hash.
+- [ ] If an archive exists, verify it contains the same folder and file set
+      as the staging folder. Record the archive size and SHA-256.
+- [ ] Record the original game installation hash set before and after the
+      smoke test. The sets must match exactly.
 
-## 4. Clean-profile smoke test on the extracted ZIP
+## 4. Clean-profile smoke test on the extracted archive
 
-Use a temporary directory and a clean profile. Do not use Rust tools, a
-developer PATH, or developer environment variables for this test.
+Use a temporary directory and a clean profile. Do not use Rust tools,
+developer PATH entries, or developer environment variables for this test.
 
-- [ ] Create a temporary directory. Extract
-      `dist/opensoulbringer-0.1.0-windows-x64.zip` into it.
-- [ ] Start a clean environment with:
-      - temporary `APPDATA`
-      - temporary `LOCALAPPDATA`
-      - temporary `USERPROFILE`
-      - temporary `TEMP` and `TMP`
-      - no `SOULBRINGER_GAME_DIR`, `OPENSOULBRINGER_CONFIG`,
-        `OPENSOULBRINGER_ENGINE`, `OPENSOULBRINGER_PARITY_DIR`, or
-        `OPENSOULBRINGER_LOG_DIR`
-      - PATH limited to Windows system directories
-      - no Rust toolchain on PATH.
+- [ ] Extract the archive into a temporary directory.
+- [ ] Use temporary profile and config directories for the platform:
+      - Windows: temporary `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `TEMP`,
+        and `TMP`.
+      - Linux: temporary `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `HOME`, and
+        `TMPDIR`.
+      - macOS: temporary `HOME` and `TMPDIR`.
+      - Remove `SOULBRINGER_GAME_DIR`, `OPENSOULBRINGER_CONFIG`,
+        `OPENSOULBRINGER_ENGINE`, `OPENSOULBRINGER_PARITY_DIR`,
+        `OPENSOULBRINGER_LOG_DIR`, and `OPENSOULBRINGER_FFMPEG`.
+      - Limit `PATH` to system directories.
 - [ ] Verify the extracted folder has the expected files and no game data.
 - [ ] Validate the game root:
-      `opensoulbringer-launcher.exe --validate-root "<legal game root>"`.
-      Exit code 0, `blocking = false`, all required checks `ok`.
+      `opensoulbringer-launcher --validate-root "<legal game root>"`.
+      Expect exit code 0, `blocking = false`, and all required checks `ok`.
 - [ ] Test a missing root, a partial root, and a wrong root. Each must print a
       clear blocking error and must not write to the root.
 - [ ] Print and inspect the launch command:
-      `opensoulbringer-launcher.exe --print-command --data-root "<legal game root>"`.
-      Exit code 0, sibling engine program path, `--config`, `--data-root`,
-      `--profile`.
-- [ ] Confirm the config exists at
-      `<temp APPDATA>\OpenSoulbringer\config.toml` and contains `schema_version = 1`
-      and the normalized game root. Confirm no config file exists under the
-      game root.
-- [ ] Test `--portable` from a copied dist folder in a temporary directory.
-      Confirm `config.toml` appears beside the copied executables and no file
-      is written to the game root.
-- [ ] Launch the launcher GUI from the dist folder. The first-run wizard must
-      show per-check status. Finish setup with the legal game root.
-- [ ] Launch the engine from the Play page, or run the printed command. Reach
-      the main menu.
-- [ ] Load a save, play for a short time, save, exit, and reload the save.
-      Record the save directory and verify backups (`.bak`) if a save was
-      replaced.
-- [ ] Confirm the save directory choice: use `[save] dir` or `--save-dir` to
-      keep saves outside the game installation.
-- [ ] Trigger or inspect a diagnostic log path:
-      `<temp LOCALAPPDATA>\OpenSoulbringer\logs\opensoulbringer-diagnostics.log`.
-      Confirm the log contains version and summary fields only. Confirm it has
-      no asset bytes, save contents, or capture contents.
+      `opensoulbringer-launcher --print-command --data-root "<legal game root>"`.
+      Expect exit code 0, a sibling engine path, `--config`, `--data-root`,
+      and `--profile default`.
+- [ ] Confirm the default config file appears in the platform config
+      directory with `schema_version = 1` and the normalized game root.
+      Confirm no config file exists under the game root.
+- [ ] Test `--portable` from a copied folder. Confirm `config.toml` appears
+      beside the copied executables and no file is written to the game root.
+- [ ] Run headless play with a temporary save directory:
+      `opensoulbringer play --data-root "<game root>" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "<temp save dir>"`.
+      Expect exit code 0 and save files under the temporary save directory.
+- [ ] Run a deterministic replay smoke with temporary output directories.
+      Expect exit code 0 and `checkpoint_*.json`, `frame_*.png`, and
+      `meta.json`.
+- [ ] When a desktop session and GPU are available, launch the launcher GUI.
+      The first-run wizard must show per-check status. Finish setup with the
+      legal game root. Launch the engine from the Play page or the printed
+      command. Reach the main menu, load a save, save, exit, and reload. The
+      launcher GUI path is not fully covered by automated tests.
+- [ ] Confirm the log file appears in the temporary platform log directory
+      after a test error or forced failure. The log contains version and
+      summary fields only, with no asset bytes, save contents, or capture
+      contents.
 - [ ] Compare the original installation hash set with the pre-test set. The
       sets must match exactly.
 - [ ] Record all commands, exit codes, log paths, and hash results in
       `docs/notes/distribution.md`.
 
-## 5. Optional GitHub release, checksums, and signing
+## 5. Platform-specific acceptance
 
-These steps are optional and need release-owner approval.
+- [ ] Windows x64: full default test suite passes, static archive launches
+      without the Visual C++ redistributable, and real `winmm` audio is
+      available when a device exists.
+- [ ] Linux x64: archive reports a static musl binary with no glibc version
+      dependency, headless commands run on the target host, and windowed play
+      is checked on X11 or Wayland with Vulkan when a desktop is available.
+- [ ] macOS universal: `lipo -info` reports both `x86_64` and `arm64` slices
+      for both executables, Metal renderer initialization works on a macOS
+      host, and the version and headless commands pass.
+- [ ] Document platform limits in release notes. Real audio output is Windows
+      only in 0.1.0, and Linux and macOS use the silent Null fallback.
 
-- [ ] Create a tag that matches `package_version` and the release notes.
-- [ ] Attach the ZIP, `SHA256SUMS.txt`, and release notes to the GitHub
-      release.
-- [ ] Publish a checksum for the ZIP:
-      `Get-FileHash dist\opensoulbringer-0.1.0-windows-x64.zip -Algorithm SHA256`.
-- [ ] Sign the release binaries and the ZIP when a code-signing certificate
-      and approval exist. Record the certificate subject, timestamp authority,
+## 6. Optional GitHub release, checksums, and signing
+
+These steps need release-owner approval and a configured remote.
+
+- [ ] Create a tag `v0.1.0` that matches `package_version` and
+      `docs/releases/v0.1.0.md`.
+- [ ] Run the `Release` workflow on the tag. Confirm three archives and a
+      combined `SHA256SUMS.txt` appear in the GitHub release:
+      - `opensoulbringer-0.1.0-windows-x64.zip`
+      - `opensoulbringer-0.1.0-linux-x64.tar.gz`
+      - `opensoulbringer-0.1.0-macos-universal.tar.gz`
+- [ ] Publish checksums for the archives and optional VirusTotal results.
+- [ ] Sign release binaries and archives when a code-signing certificate and
+      approval exist. Record the certificate subject, timestamp authority,
       and signature verification command.
 - [ ] Record the release URL, tag, commit, artifact hashes, and signing result
       in the release notes.
 - [ ] Do not upload original game data, saves, captures, private paths, or
       local machine details.
 
-## 6. Final P7.8 release gate
+## 7. Final parity release gate
 
-Run these steps on the exact candidate ZIP after all feature changes land.
+Run these steps on the exact release candidate after all feature changes land.
 
 - [ ] Confirm the full checkpoint matrix passes the 2% frame gate with
       tolerance 2 and every defined state checkpoint matches.
@@ -182,13 +221,13 @@ Run these steps on the exact candidate ZIP after all feature changes land.
       evidence are green.
 - [ ] Confirm `docs/BUGS.md` has zero open blockers.
 - [ ] Confirm release docs are current: `README.md`, `docs/STATUS.md`,
-      `docs/BUGS.md`, `docs/notes/parity-report.md`,
-      `docs/notes/stage-7-plan.md`, `docs/DATA_POLICY.md`,
-      `docs/THIRD_PARTY_NOTICES.md`, `docs/RELEASE_CHECKLIST.md`, quickstart,
-      and release notes.
+      `docs/FEATURE_MATRIX.md`, `docs/PARITY_MATRIX.md`, `docs/BUGS.md`,
+      `docs/notes/parity-report.md`, `docs/DATA_POLICY.md`,
+      `docs/THIRD_PARTY_NOTICES.md`, `docs/RELEASE_CHECKLIST.md`,
+      `docs/releases/v0.1.0.md`, quickstart, and release notes.
 - [ ] Confirm the clean-profile smoke test and original-install hash check
-      pass for the exact candidate ZIP.
+      pass for each candidate archive.
 - [ ] Confirm `version.json` has `git_dirty = false` and its commit matches
       the release tag.
-- [ ] Tag the candidate and record the tag, commit, ZIP hash, and evidence
-      archive location.
+- [ ] Tag the candidate and record the tag, commit, archive hashes, and
+      evidence archive location.

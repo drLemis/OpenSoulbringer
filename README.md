@@ -1,83 +1,263 @@
 # OpenSoulbringer
 
-Clean-room Rust reimplementation of the Soulbringer (2000, Gremlin Interactive) game engine. The target is a program that loads the original `data/` folder without changes and reproduces the original gameplay and visual output.
+OpenSoulbringer is a clean-room Rust reimplementation of the Soulbringer
+(2000, Gremlin Interactive) game engine. It loads a legal original Soulbringer
+installation without changes. The project targets faithful gameplay, data,
+and visual behavior.
 
-## Status
+**OpenSoulbringer does not contain original Soulbringer game data.** You must
+supply your own legal installation.
 
-Phases 0 through 4 are complete. Phase 5 is mostly complete: the engine has a playable loop, deterministic headless replay, windowed play, text/UI screens, the shared config and launcher (headless plus feature-gated GUI), the `D3d7Lib` adapter, and the audio/cutscene backend. Phase 6 is in progress: scripts are closed with zero unsupported normal-play commands, saves are hardened, the first opt-in QoL batch and UI screens are implemented, and the oblique terrain/object/sprite/HUD renderer is being tuned against the original. The 2% frame-parity gate is not yet met: the `eriv` full frame with the capture camera differs by about 67.8% at tolerance 2, and the main menu differs by about 35%. See `docs/STATUS.md` for the current dashboard and `docs/notes/parity-report.md` for measured checkpoints. Issue tracking: #38 (Phase 6) with P6.1-P6.8 sub-issues; Phase 5 was #33.
+## 0.1.0 release status
+
+Version 0.1.0 is a playable preview release, not a parity-complete release.
+The main game loop is playable from the launcher or engine command line. The
+default test suite passes and the deterministic replay tools work. The 2%
+frame-parity gate is not met yet.
+
+| Summary | Status |
+|---|---|
+| Playable opening slice | Supported: New Game, ferry intro, pier, dialogue, combat, inventory, character screen, doors, saves |
+| Default automated test suite | Pass on Windows x64 |
+| Pixel parity gate | Not met: `eriv` capture frame about 67.8%, main-menu sample about 34.0% |
+| Original script closure for normal play | Met: 267 of 267 corpus action commands routed |
+| Multi-platform desktop builds | Windows x64, Linux x64, and macOS universal |
+| Real audio output | Windows only in 0.1.0, Linux and macOS use a silent fallback |
+| Remaining major systems | Magic, shop UI, journal and VIG completion, epilogue and credits, parity closure |
+
+See `docs/FEATURE_MATRIX.md` for the full feature matrix and
+`docs/PARITY_MATRIX.md` for the full parity matrix.
+
+## Platforms
+
+Tier 1 release targets are the three desktop systems that run the windowed
+game. The 0.1.0 build and packaging scripts cover these targets.
+
+| Platform | Target | Renderer | Status in 0.1.0 |
+|---|---|---|---|
+| Windows 10 or 11 x64 | `x86_64-pc-windows-msvc` | Direct3D 12 or Vulkan | Primary platform. Full test suite, release build, and archive smoke test pass. Real `winmm` audio works. |
+| Linux x64 | `x86_64-unknown-linux-musl` | Vulkan | Static musl build. Windowed play uses X11 or Wayland. Audio uses the silent fallback. |
+| macOS Intel and Apple Silicon | Universal `x86_64` + `aarch64` | Metal | Apple target compile check passes. The release workflow builds a universal archive on macOS. Audio uses the silent fallback. |
+
+Other platform notes:
+
+- Linux x64 also covers Steam Deck and SteamOS in desktop mode. Those systems
+  need a working Vulkan driver and a desktop session.
+- Windows ARM64 can run the Windows x64 build through x64 emulation. A native
+  ARM64 build is not a 0.1.0 release target.
+- Linux ARM64, FreeBSD, and mobile systems are source-build experiments or
+  out of scope for 0.1.0.
+- macOS builds need macOS 12 or newer for the universal binary target used by
+  the release workflow.
+- The optional launcher GUI uses `eframe` with the Glow backend and `rfd` for
+  folder selection. On Linux it uses X11 or Wayland and the XDG desktop portal.
+- The engine needs FFmpeg for the intro video and other Bink cutscenes. Set
+  `OPENSOULBRINGER_FFMPEG`, place `ffmpeg` beside the engine executable, or
+  add it to `PATH`.
 
 ## Quick start
 
-Prerequisites: Rust toolchain, Windows, and Python 3.11+ with Pillow and numpy for the parity tools. Set `SOULBRINGER_GAME_DIR` to the local Soulbringer installation when a command or test needs original data.
+1. Extract the release archive for your platform.
+2. Start `opensoulbringer-launcher.exe` on Windows or
+   `./opensoulbringer-launcher` on Linux and macOS.
+3. Select your Soulbringer installation folder in the setup page. You can also
+   pass `--data-root <DIR>` to the launcher or engine.
+4. Use `--portable` to keep `config.toml` beside the executables. Without
+   `--portable`, the launcher and engine use the platform config directory.
+5. Keep saves outside the original installation with `--save-dir <DIR>` or
+   `[save] dir` in `config.toml`.
+
+Example engine launch:
 
 ```powershell
-$env:SOULBRINGER_GAME_DIR = 'C:\path\to\Soulbringer'
+# Windows PowerShell
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --save-dir "$env:TEMP\opensoulbringer-save"
+```
 
-cargo build
-cargo test --lib --tests
+```bash
+# Linux or macOS
+./opensoulbringer play --data-root "/path/to/Soulbringer" --save-dir "$HOME/opensoulbringer-save"
+```
+
+Play controls, screens, camera modes, combat rules, and save behavior are in
+`docs/PLAY_GUIDE.md`. Press `Esc` for Options, `I` for Inventory, `C` for
+Character, `J` for Journal, `M` for Combos, `F5` for Save, and `F6` for Load.
+New Game starts on the `eriv` boat and runs the ferry intro. The `.` key skips
+an active cutscene. Left click moves or acts on the hovered world target.
+Right mouse drag orbits the camera.
+
+### Launcher and configuration
+
+The launcher binary runs headless by default. Build it with the optional
+`launcher` feature to include the `eframe` GUI.
+
+```powershell
+# Headless checks (Windows paths shown).
+.\opensoulbringer-launcher.exe --help
+.\opensoulbringer-launcher.exe --validate-root 'C:\path\to\Soulbringer'
+.\opensoulbringer-launcher.exe --print-command --config .\config.example.toml --data-root 'C:\path\to\Soulbringer'
+
+# GUI from a source build.
+cargo run --bin opensoulbringer-launcher --features launcher -- --config C:\path\to\config.toml
+```
+
+Config path selection order:
+
+1. `--config <PATH>`
+2. `OPENSOULBRINGER_CONFIG`
+3. `--portable` (`config.toml` beside the executable)
+4. Platform config directory:
+   - Windows: `%APPDATA%\OpenSoulbringer\config.toml`
+   - Linux: `$XDG_CONFIG_HOME/OpenSoulbringer/config.toml` or
+     `~/.config/OpenSoulbringer/config.toml`
+   - macOS: `~/Library/Application Support/OpenSoulbringer/config.toml`
+
+The launcher and engine share this TOML config (`schema_version = 1`,
+profiles, and `[qol]` options). `config.example.toml` lists every setting with
+its default. Diagnostic logs use the platform log directory:
+
+- Windows: `%LOCALAPPDATA%\OpenSoulbringer\logs\`
+- Linux: `$XDG_STATE_HOME/OpenSoulbringer/logs/` or
+  `~/.local/state/OpenSoulbringer/logs/`
+- macOS: `~/Library/Logs/OpenSoulbringer/logs/`
+
+`OPENSOULBRINGER_LOG_DIR` overrides the log directory.
+`OPENSOULBRINGER_LOG_DISABLED=1` disables log writes.
+
+### Engine commands
+
+```powershell
+.\opensoulbringer.exe --version
+.\opensoulbringer.exe --help
+
+# Windowed play on a map.
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv
+
+# Headless smoke run.
+.\opensoulbringer.exe play --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "$env:TEMP\opensb-save"
+
+# Deterministic headless replay with checkpoint JSON and PNG frames.
+.\opensoulbringer.exe replay --data-root 'C:\path\to\Soulbringer' --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "$env:TEMP\opensb-check" --frames-dir "$env:TEMP\opensb-check" --parity --quiet
+
+# Inspect original data formats.
+.\opensoulbringer.exe inspect --help
+```
+
+`play` accepts `--config`, `--portable`, `--profile`, `--data-root`,
+`--set key=value`, `--backend <auto|d3d12|vulkan|metal>`, `--width`, `--height`,
+`--windowed`, `--headless`, `--save-dir`, `--language`, `--map`, `--load`,
+`--seed`, `--auto-quit-after-ticks`, `--skip-intro`,
+`--camera <save|default|capture|follow>`, and `--parity`.
+
+`replay` accepts `--inputs <FILE>`, `--checkpoint-dir`, `--frames-dir`,
+`--checkpoint-ticks`, `--ticks`, `--seed`, `--map`, `--load`, `--camera`,
+`--save-on-exit`, `--render`, `--width`/`--height`, `--menu`,
+`--menu-screen`, and `--parity`. See `docs/notes/replay-events.md` for input
+script syntax and output layout.
+
+Exit codes are `0` for success, `2` for a CLI/config error or `--parity`
+rejection, and `1` for a runtime failure. `--parity` rejects any active
+parity-affecting setting.
+
+## Feature matrix
+
+Status values are **implemented**, **partial**, **core only**, and **not
+implemented**. The authoritative matrix is `docs/FEATURE_MATRIX.md`.
+
+| Area | Status | Summary |
+|---|---|---|
+| Data formats and scripts | Implemented | Reads original data root, scripts, maps, textures, sprites, objects, saves, localization, and audio assets. Script closure covers normal play. |
+| Launcher, config, and replay | Implemented | Headless launcher, GUI setup wizard, schema 1 TOML profiles, deterministic replay, data inspection, parity guard, diagnostics |
+| Movement, camera, and input | Implemented | Keyboard and click movement, collision, follow and script cameras, HUD clicks, cursor states, stable RMB drag, movement-click sparkle |
+| World interaction and inventory | Partial | Pickup, drop, examine, containers, doors, keys, carts, equip, unequip, filters, character advancement. Item icons, bags, container browsing, and shop UI remain open. |
+| Dialogue and cutscenes | Partial | Voiced dialogue with part timing and choices, scripted camera and fades, cutscene skip, intro video. Some art, timing, and animation details remain approximate. |
+| Combat and combos | Partial | Targeting, action profiles, attack animation phases, enemy aggro and retaliation, action sidebar, 15-action combos, death and game-over flow. Magic integration and exact combat fidelity remain open. |
+| RPG systems | Partial | Inventory, equipment, character stats, and quest log work. Magic, full spellbooks, Seculorum, shops, trade UI, and journal/VIG completion remain open. |
+| Saves | Partial | Slot screens, confirmation flow, atomic writes, backups, quicksave, untouched original save preservation, generated `s_live.json` sidecar. `s_ai.sav` body remains opaque or minimal. |
+| Audio | Partial | Windows `winmm` mixer with music, SFX, voice, ambient `wsfx`, and cutscene audio sync. Linux and macOS use silent audio in 0.1.0. 3D pan and reverb remain open. |
+| Rendering and HUD | Partial | Full scene composition, character profiles, snow, HUD, cursor, fade overlay, and launcher present pass. Pixel parity remains open. |
+| Mod support and texture upscaling | Not implemented | Deferred to later work. |
+
+## Parity matrix
+
+The parity gate requires fewer than 2% differing pixels at 640x480 with
+tolerance 2. The authoritative matrix is `docs/PARITY_MATRIX.md`.
+
+| Checkpoint or sample | Frame diff | Gate |
+|---|---:|---|
+| `main-menu` (interim sample) | 33.9951% | Fail |
+| `eriv-arrival` with `--camera capture` | 67.7702% | Fail |
+| `eriv` save-1 full frame, save camera | 71.84% | Fail |
+| Remaining 8 manifest checkpoints | Pending or missing capture | Fail |
+| Synthetic CPU reference vs GPU scene | 0.0% | Pass |
+
+Behavioral parity is broader than the frame gate. Most manual quick-start
+actions work in 0.1.0. The full manual route still needs magic, shop UI,
+journal and VIG completion, epilogue and credits, and final acceptance work.
+The active pixel residuals are tracked in `docs/BUGS.md`. The full manual
+audit is in `docs/reference/manual-parity.md`.
+
+## Build from source
+
+Prerequisites:
+
+- Stable Rust with edition 2024 support.
+- Windows: the MSVC build tools and `lld-link` on `PATH` for the configured
+  fast linker.
+- Linux: a C linker, X11 or Wayland runtime libraries, and Vulkan for
+  windowed play.
+- macOS: Xcode command line tools. Build both Apple targets and combine them
+  with `lipo` for a universal binary.
+- Python 3.11+ with Pillow and numpy for parity tools and original-data tests.
+
+```powershell
+cargo build --release --features launcher
+cargo test --lib --tests -- --test-threads=1
 cargo run -- --help
 cargo run -- inspect --help
 ```
 
-Original-data tests are `#[ignore]`d. Run the relevant suites with `--ignored` and `SOULBRINGER_GAME_DIR` set; see `docs/STATUS.md` for the last recorded totals and commands.
+`--features launcher` compiles the optional launcher GUI. Default builds stay
+lean and produce a headless-capable launcher binary.
 
-### Launcher
-
-The launcher binary is headless by default. The GUI needs the optional `launcher` feature and compiles `eframe`/`egui`/`glow`/`rfd` on first build.
-
-```powershell
-# Headless: validate a game root or print the engine command JSON.
-cargo run --bin opensoulbringer-launcher -- --help
-cargo run --bin opensoulbringer-launcher -- --validate-root $env:SOULBRINGER_GAME_DIR
-cargo run --bin opensoulbringer-launcher -- --print-command --config C:\path\to\config.toml
-
-# GUI.
-cargo run --bin opensoulbringer-launcher --features launcher -- --config C:\path\to\config.toml
-```
-
-Config selection order: `--config <PATH>` > `OPENSOULBRINGER_CONFIG` > `--portable` (`<exe_dir>\config.toml`) > `%APPDATA%\OpenSoulbringer\config.toml`. The launcher and engine share this TOML config (`schema_version = 1`, profiles, `[qol]` options).
-
-### Engine play
+Original-data tests stay ignored by default. Compile them with
+`--features real-data` and set `SOULBRINGER_GAME_DIR` to a legal installation:
 
 ```powershell
-# Windowed play on a map.
-cargo run -- play --data-root $env:SOULBRINGER_GAME_DIR --map eriv
-
-# Load save slot 1 with a chosen camera; skip the intro cutscene.
-cargo run -- play --data-root $env:SOULBRINGER_GAME_DIR --load save-1 --camera capture --skip-intro
-
-# Headless smoke run with a temporary save directory and parity guard.
-cargo run -- play --data-root $env:SOULBRINGER_GAME_DIR --load save-1 --headless --auto-quit-after-ticks 1 --save-dir $env:TEMP\opensb-save --parity
+$env:SOULBRINGER_GAME_DIR = 'C:\path\to\Soulbringer'
+cargo test --features real-data --test real_data -- --ignored --nocapture
+cargo test --features real-data --test research_audit -- --ignored --nocapture
 ```
 
-Play accepts `--config`, `--portable`, `--profile`, `--data-root`, `--set key=value`, `--backend <auto|d3d12|vulkan>`, `--width`, `--height`, `--windowed`, `--headless`, `--save-dir`, `--language`, `--map`, `--load`, `--seed`, `--auto-quit-after-ticks`, `--skip-intro`, `--camera <save|default|capture>`, and `--parity`. Severity of exit codes: `0` success, `2` CLI/config error or `--parity` rejection, `1` runtime failure.
+Some local ignored tests can fail against a modified local `save-1` or a
+pre-existing object-triangle assertion. Use a clean save layout for release
+checks.
 
-### Deterministic replay
+### Build release archives
 
-`replay` is headless and produces deterministic checkpoint JSON, PNG frames, and `meta.json`:
+Windows static-CRT ZIP:
 
 ```powershell
-cargo run -- replay `
-  --data-root $env:SOULBRINGER_GAME_DIR `
-  --inputs parity/inputs/eriv-arrival.txt `
-  --load save-1 --camera capture `
-  --checkpoint-dir captures\game_loop\eriv-check `
-  --frames-dir captures\game_loop\eriv-check `
-  --checkpoint-ticks 100 --parity --seed 0 --ticks 100
+pwsh -NoProfile -File scripts\build_dist.ps1
 ```
 
-Replay accepts `--inputs <FILE>`, `--checkpoint-dir`, `--frames-dir`, `--checkpoint-ticks`, `--ticks`, `--seed`, `--map`, `--load`, `--camera`, `--save-on-exit`, `--render`, `--width`/`--height`, and `--parity`. Headless play and replay use a null sound backend and ignore QoL present-pass options (window-only presentation settings); `--parity` still rejects every active parity-affecting option before startup. Input script format and output layout are in `docs/notes/game-loop-implementation.md` and `docs/notes/parity-harness.md`.
+Linux and macOS staging script:
 
-### Inspect
+```bash
+# Native Linux x64 build (use the musl target for the portable static binary).
+rustup target add x86_64-unknown-linux-musl
+scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64
 
-Format validation still works on one format or the whole game root:
-
-```powershell
-cargo run -- inspect --format script --data-root $env:SOULBRINGER_GAME_DIR
-cargo run -- inspect --data-root $env:SOULBRINGER_GAME_DIR
+# macOS universal staging after building both targets with cargo and lipo.
+scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal
 ```
 
-### Parity tools
+Each script writes a platform folder under `dist/`, `version.json`,
+`SHA256SUMS.txt`, `LICENSE`, the tracked release documents, and a compressed
+archive. The GitHub Actions release workflow runs the same packaging for
+Windows x64, Linux x64, and macOS universal on a `v*` tag.
+
+### Verification tools
 
 ```powershell
 python tools/parity_run.py --list
@@ -87,33 +267,42 @@ python tools/test_frame_diff.py
 python tools/test_parity_run.py
 ```
 
-The gate is strictly under 2% differing pixels at 640x480 with `--tolerance 2`. The manifest is `parity/checkpoints.toml` and replay inputs are `parity/inputs/*.txt`. Local captures stay under `captures/` (gitignored): `captures/original/`, `captures/parity/` (or `$OPENSOULBRINGER_PARITY_DIR`), `captures/parity_render3d/`, `captures/game_loop/`, `captures/text/`, `captures/ui/`, `captures/launcher/`, `captures/audio/`, `captures/renderer/`, and `captures/world/`. Original captures and saves are never committed.
+The manifest is `parity/checkpoints.toml` and replay inputs live in
+`parity/inputs/`. Local captures stay under `captures/` or
+`$OPENSOULBRINGER_PARITY_DIR` and are never committed.
 
-## Build speed
+## Data policy and license
 
-Dev builds use `lld-link`, `debug = 0`, and `codegen-units = 16` for fast local rebuilds. Measurements and alternatives are in `docs/notes/build-speed.md`. When you need source line information for a debug session, override the profile for one command:
+OpenSoulbringer is licensed under the MIT License. See `LICENSE` and
+`THIRD_PARTY_NOTICES.md`.
 
-```powershell
-cargo build --config 'profile.dev.debug="line-tables-only"'
-```
-
-The `lld-link` setting in `.cargo/config.toml` requires `lld-link` in `PATH`. The launcher GUI is optional: `eframe`, `egui/glow`, and `rfd` compile only with `--features launcher`, so default builds, tests, and the headless launcher stay free of GUI dependencies. The first feature build takes about a minute on the reference machine.
-
-## Data policy
-
-Original game files, extracted assets, reference screenshots, and save files stay outside version control. Set `SOULBRINGER_GAME_DIR` to the local Soulbringer installation when tools or tests need original data. Use `--save-dir` or `[save] dir` for test and development saves so that the original installation is not modified. Local captures, parity frames, and diff images are gitignored under `captures/` or `$OPENSOULBRINGER_PARITY_DIR`.
+Original game files, extracted assets, reference screenshots, and save files
+stay outside version control. The distribution scripts never copy files from a
+game installation, `captures/`, or local capture directories.
+`docs/DATA_POLICY.md` defines the write policy for config, logs, saves, and
+diagnostics.
 
 ## Documentation
 
-- `docs/STATUS.md` - current status dashboard, feature matrix, parity metrics, verification commands, limitations, and issue pointers.
+- `docs/PLAY_GUIDE.md` - player quick start, controls, screens, cameras, saves,
+  and known limits.
+- `docs/FEATURE_MATRIX.md` - feature status by system and platform.
+- `docs/PARITY_MATRIX.md` - frame and behavior parity status, gate results,
+  and open blockers.
+- `docs/releases/v0.1.0.md` - 0.1.0 release notes.
+- `docs/STATUS.md` - current development dashboard and verification commands.
 - `docs/ARCHITECTURE.md` - module map, dependency direction, and test seams.
-- `docs/FORMATS.md` - format reference.
-- `docs/SCRIPT_LANG.md` - script language reference.
-- `docs/RENDERER_API.md` - authoritative renderer DLL export and engine-operation reference.
+- `docs/FORMATS.md` and `docs/SCRIPT_LANG.md` - data format and script
+  references.
+- `docs/RENDERER_API.md` - renderer DLL export and engine-operation reference.
 - `docs/BUGS.md` - parity, fidelity, and robustness bug log.
-- `docs/notes/` - implementation and research notes; start with `stage-6-plan.md`, `game-loop-implementation.md`, `launcher-implementation.md`, `render3d-wave3.md`, `render-parity.md`, and `parity-report.md`.
-- `docs/reference/` - Phase 0 reference summaries and `manual-parity.md` / `manual-parity-data.json` (clean-room facts extracted from the printed manual, see `DATA_POLICY.md`).
-- `docs/setup/` - environment, installation, and launch notes.
-- `tools/README.md` - frame-diff, parity runner, and reference-scene tools.
-- `ghidra/README.md` - Ghidra notes and analysis scripts for the original binaries.
-- `parity/checkpoints.toml` and `parity/inputs/` - committed parity manifest and replay inputs.
+- `docs/notes/` - implementation and research notes, including
+  `parity-report.md`, `render3d-wave3.md`, `hud-clicks.md`, `cursor-input.md`,
+  `close-range-combat.md`, and `start-transitions.md`.
+- `docs/reference/manual-parity.md` - clean-room manual fact audit.
+- `docs/notes/distribution.md` - packaging details and verification records.
+- `docs/RELEASE_CHECKLIST.md` - release verification checklist.
+- `tools/README.md` - frame-diff, parity runner, and reference tools.
+- `ghidra/README.md` - Ghidra notes and analysis scripts.
+- `parity/checkpoints.toml` and `parity/inputs/` - parity manifest and replay
+  inputs.

@@ -12,18 +12,21 @@ pub const MAX_DIMENSION: u32 = 8192;
 /// Backend preference passed to [`Renderer::new`](crate::renderer::Renderer::new).
 ///
 /// [`BackendPreference::Auto`] is the default. It tries Direct3D 12 first on
-/// Windows and falls back to Vulkan when no D3D12 adapter or device is
-/// available. The explicit variants require that backend and return
+/// Windows and falls back to Vulkan, uses Metal on macOS, and uses Vulkan on
+/// Linux. The explicit variants require that backend and return
 /// [`RendererError::NoAdapter`] when it cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BackendPreference {
-    /// Try Direct3D 12, then Vulkan.
+    /// Try the native default backend: Direct3D 12 then Vulkan on Windows,
+    /// Metal on macOS, and Vulkan on Linux.
     #[default]
     Auto,
     /// Require the Direct3D 12 backend.
     D3D12,
     /// Require the Vulkan backend.
     Vulkan,
+    /// Require the Metal backend.
+    Metal,
 }
 
 impl BackendPreference {
@@ -33,6 +36,7 @@ impl BackendPreference {
             Self::Auto => "auto",
             Self::D3D12 => "d3d12",
             Self::Vulkan => "vulkan",
+            Self::Metal => "metal",
         }
     }
 }
@@ -50,6 +54,8 @@ pub enum BackendKind {
     D3D12,
     /// Vulkan.
     Vulkan,
+    /// Metal.
+    Metal,
 }
 
 impl BackendKind {
@@ -58,6 +64,7 @@ impl BackendKind {
         match self {
             Self::D3D12 => "d3d12",
             Self::Vulkan => "vulkan",
+            Self::Metal => "metal",
         }
     }
 }
@@ -280,7 +287,9 @@ mod tests {
         assert_eq!(BackendPreference::default().as_str(), "auto");
         assert_eq!(BackendPreference::D3D12.to_string(), "d3d12");
         assert_eq!(BackendPreference::Vulkan.to_string(), "vulkan");
+        assert_eq!(BackendPreference::Metal.to_string(), "metal");
         assert_eq!(BackendKind::D3D12.as_str(), "d3d12");
         assert_eq!(BackendKind::Vulkan.to_string(), "vulkan");
+        assert_eq!(BackendKind::Metal.to_string(), "metal");
     }
 }

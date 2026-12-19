@@ -8,12 +8,13 @@ autobins = false
 autotests = false
 
 [dependencies]
-# Phase 3 renderer. D3D12 is the default backend on Windows; Vulkan is
-# selectable and used as the fallback. Only the backends and shader language
-# the engine needs are enabled.
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
-# Windowed output path (optional at runtime; the headless path never opens a window).
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+# Phase 3 renderer. D3D12 is the default backend on Windows, Metal on macOS,
+# and Vulkan on Linux. Only the backends and shader language the engine needs
+# are enabled.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl"] }
+# Windowed output path (optional at runtime; the headless path never opens a
+# window). X11 and Wayland features are used on Linux and ignored elsewhere.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 # PNG encoding for saved frame captures.
 png = "0.18.1"
 # Safe vertex byte conversion for GPU buffers.
@@ -26,8 +27,8 @@ toml = "0.8"
 sha2 = "0.10"
 # Optional launcher GUI (`--features launcher`). The glow backend avoids a
 # second wgpu version. Both dependencies stay optional so default builds stay lean.
-eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts"] }
-rfd = { version = "0.18", optional = true, default-features = false }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+rfd = { version = "0.18", optional = true, default-features = false, features = ["xdg-portal", "wayland"] }
 
 [features]
 default = []

@@ -130,7 +130,7 @@ Play options:
   --profile <NAME>       Active config profile
   --data-root <DIR>      Game root or data folder (overrides config/env)
   --set <key=value>      Repeatable dotted setting override
-  --backend <auto|d3d12|vulkan>  Renderer backend preference
+  --backend <auto|d3d12|vulkan|metal>  Renderer backend preference
   --width <N> --height <N>       Initial window/render size
   --windowed | --headless        Output mode override
   --save-dir <DIR>       Save directory override ([save] dir layout)
@@ -145,7 +145,7 @@ Play options:
 
 Replay options:
   --config <PATH> --portable --profile <NAME> --data-root <DIR> --set <key=value>
-  --backend <auto|d3d12|vulkan>
+  --backend <auto|d3d12|vulkan|metal>
   --map <ID>             Map id (default eriv unless loading a save)
   --load <SLOT|DIR>      Load save slot/name/directory before replay
   --seed <N>             Simulation/AI/combat seed (default 0)
@@ -291,7 +291,7 @@ fn parse_u64(value: &str, flag: &str) -> Result<u64, ParseError> {
 fn parse_backend(value: &str) -> Result<BackendSetting, ParseError> {
     BackendSetting::parse_name(value).ok_or_else(|| {
         ParseError::usage(format!(
-            "invalid backend '{value}' (expected auto, d3d12, or vulkan)"
+            "invalid backend '{value}' (expected auto, d3d12, vulkan, or metal)"
         ))
     })
 }

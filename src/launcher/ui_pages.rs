@@ -667,6 +667,7 @@ impl LauncherApp {
                             BackendSetting::Auto,
                             BackendSetting::D3D12,
                             BackendSetting::Vulkan,
+                            BackendSetting::Metal,
                         ] {
                             ui.selectable_value(
                                 &mut self.effective.render.backend,

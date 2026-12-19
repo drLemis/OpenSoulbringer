@@ -1,21 +1,28 @@
-# Release Checklist for vX.Y.Z
+# Release Checklist for OpenSoulbringer 0.1.0
 
-## Automated (triggered by `git push origin vX.Y.Z`)
+The detailed multi-platform checklist lives in
+[`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md). It covers Windows
+x64, Linux x64, and macOS universal builds, artifact checks, clean-profile
+smoke tests, and release publishing.
 
-- [ ] CI passes on tag (build, test, clippy, fmt)
-- [ ] Binaries built + signed (if Artifact Signing configured)
-- [ ] Zip + SHA256SUMS.txt created
-- [ ] VirusTotal scan posted to release
-- [ ] GitHub Release published with assets
+Summary for a `v0.1.0` tag:
 
-## Manual (5 min, after release visible on GitHub)
-
-- [ ] Download `opensoulbringer-vX.Y.Z-windows-x64.zip` from GitHub Releases
-- [ ] Extract `opensoulbringer.exe` and `opensoulbringer-launcher.exe`
-- [ ] Submit each `.exe` to Microsoft WDSI:
-    - Portal: https://microsoft.com/en-us/wdsi/filesubmission
-    - Persona: "Software developer"
-    - Classification: "Incorrectly detected as PUA"
-    - Notes: "Open-source game engine reimplementation. MIT licensed. Source: https://github.com/drLemis/OpenSoulbringer/releases/tag/vX.Y.Z"
-- [ ] Add team emails to submission access (if any)
-- [ ] (Optional) Verify download + run on clean Windows VM
+- Confirm `Cargo.toml`, `Cargo.lock`, `config.example.toml`, and both binaries
+  report version `0.1.0` and schema version `1`.
+- Run formatting, Clippy, the default suite, tool tests, targeted real-data
+  checks, and the parity gate. Record known parity failures.
+- Build Windows x64 with `pwsh -NoProfile -File scripts\build_dist.ps1`.
+- Build Linux x64 with
+  `scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64`.
+- Build macOS universal with `lipo` and
+  `scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal`.
+- Confirm each archive has `LICENSE`, the tracked docs, `version.json` with
+  `git_dirty: false`, valid `SHA256SUMS.txt` entries, and no game data or
+  private paths.
+- Smoke-test each extracted archive with clean profile directories. Confirm
+  the original game installation hashes do not change.
+- Test the launcher GUI and windowed play on a desktop host when available.
+- Tag `v0.1.0`, run the `Release` GitHub workflow, and attach a combined
+  archive checksum list. Confirm the release notes state the 2% frame-parity
+  gate failure, the Windows-only real audio limit, and the remaining open
+  systems.

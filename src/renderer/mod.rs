@@ -1,4 +1,4 @@
-//! Phase 3 renderer: a `wgpu`-backed D3D12/Vulkan renderer with headless
+//! Phase 3 renderer: a `wgpu`-backed D3D12/Vulkan/Metal renderer with headless
 //! frame capture, `.b16` texture upload, and a 640x480 virtual UI canvas.
 //!
 //! # Contract
@@ -41,8 +41,9 @@
 //! # Backends
 //!
 //! On Windows, [`BackendPreference::Auto`] (the default) tries Direct3D 12
-//! first and falls back to Vulkan. [`BackendPreference::D3D12`] and
-//! [`BackendPreference::Vulkan`] require that backend and fail with
+//! first and falls back to Vulkan. On macOS it uses Metal, and on Linux it
+//! uses Vulkan. [`BackendPreference::D3D12`], [`BackendPreference::Vulkan`],
+//! and [`BackendPreference::Metal`] require that backend and fail with
 //! [`RendererError::NoAdapter`] when it is unavailable. Headless rendering
 //! needs no window. For windowed output, call [`run_windowed`]; it owns a winit
 //! window, presents the offscreen frame through [`windowed::WindowPresenter`],
@@ -147,7 +148,7 @@ impl Renderer {
     /// - [`RendererError::NoAdapter`] when no adapter is available for the
     ///   requested backend (per-backend reasons are included in the message).
     /// - [`RendererError::UnsupportedBackend`] when an adapter reports a
-    ///   backend other than D3D12 or Vulkan.
+    ///   backend other than D3D12, Vulkan, or Metal.
     /// - [`RendererError::Device`] or [`RendererError::InvalidFrame`] when GPU
     ///   setup or frame target creation fails.
     pub fn new(config: &RenderConfig) -> Result<Self, RendererError> {
@@ -171,7 +172,7 @@ impl Renderer {
             let info = adapter.get_info();
             let Some(actual_backend) = backend_kind_from_wgpu(info.backend) else {
                 return Err(RendererError::UnsupportedBackend(format!(
-                    "adapter '{}' uses backend {:?}; only D3D12 and Vulkan are supported",
+                    "adapter '{}' uses backend {:?}; only D3D12, Vulkan, and Metal are supported",
                     info.name, info.backend
                 )));
             };
