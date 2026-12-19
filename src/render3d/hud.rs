@@ -1143,10 +1143,7 @@ fn draw_hud_combo_editor(
     assets: &HudAssets,
     editor: &HudComboEditor,
 ) -> Result<(), Render3dError> {
-    renderer.draw_ui_rect(
-        Rect::new(0.0, 0.0, 640.0, 480.0),
-        Color::rgba(0, 0, 0, 170),
-    )?;
+    renderer.draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 170))?;
     let panel = HUD_COMBO_EDITOR_PANEL;
     draw_ui_box(
         renderer,

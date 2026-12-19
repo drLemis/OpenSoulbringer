@@ -1,3 +1,5 @@
+#![allow(clippy::approx_constant)]
+
 #[path = "common/mod.rs"]
 pub mod common;
 
@@ -7,22 +9,24 @@ mod action_combos;
 mod character_failure_flow;
 #[path = "cases/core_session/hud_click.rs"]
 mod hud_click;
-#[path = "cases/core_session/qol_parity.rs"]
-mod qol_parity;
 #[path = "cases/core_session/qol.rs"]
 mod qol;
+#[path = "cases/core_session/qol_parity.rs"]
+mod qol_parity;
 #[path = "cases/core_session/save_hardening.rs"]
 mod save_hardening;
 #[path = "cases/core_session/save_live_state.rs"]
 mod save_live_state;
 #[path = "cases/core_session/save_module.rs"]
 mod save_module;
+#[path = "cases/core_session/session.rs"]
+mod session;
 #[path = "cases/core_session/session_ai_combat.rs"]
 mod session_ai_combat;
-#[path = "cases/core_session/session_closure_p1.rs"]
-mod session_closure_p1;
 #[path = "cases/core_session/session_closure.rs"]
 mod session_closure;
+#[path = "cases/core_session/session_closure_p1.rs"]
+mod session_closure_p1;
 #[path = "cases/core_session/session_fidelity.rs"]
 mod session_fidelity;
 #[path = "cases/core_session/session_hardening.rs"]
@@ -31,7 +35,5 @@ mod session_hardening;
 mod session_integration;
 #[path = "cases/core_session/session_item_effects.rs"]
 mod session_item_effects;
-#[path = "cases/core_session/session.rs"]
-mod session;
 #[path = "cases/core_session/traversal_wiring.rs"]
 mod traversal_wiring;

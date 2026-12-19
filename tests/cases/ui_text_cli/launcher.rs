@@ -93,9 +93,13 @@ fn recent_roots_deduplicate_case_insensitively_and_cap_at_eight() {
     add_recent_root(&mut config, &root).unwrap();
     assert_eq!(config.data.recent, vec![root.clone(), second.clone()]);
 
-    // Case-insensitive duplicate path.
-    let upper = PathBuf::from(root.to_string_lossy().to_uppercase());
-    add_recent_root(&mut config, &upper).unwrap();
+    // Duplicate path resolution. Case-only aliases exist on Windows and
+    // macOS. A lexical alias exercises the same deduplication on Linux.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let alias = PathBuf::from(root.to_string_lossy().to_uppercase());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let alias = root.join(".");
+    add_recent_root(&mut config, &alias).unwrap();
     assert_eq!(config.data.recent.len(), 2);
     assert!(config.data.recent.iter().any(|entry| {
         entry
@@ -309,7 +313,7 @@ fn prepare_launch_builds_command_and_writes_metadata_snapshot() {
     let config_path = temp.path().join("config.toml");
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\nprofile = \"default\"\n[data]\nroot = \"{}\"\n[qol]\ndialogue_log = true\n",
             toml_path(&root)
         ),
@@ -372,7 +376,7 @@ fn prepare_launch_errors_no_root_and_invalid_root() {
     fs::create_dir_all(&bad_root).unwrap();
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\n[data]\nroot = \"{}\"\n",
             toml_path(&bad_root)
         ),
@@ -442,7 +446,7 @@ fn launch_plan_spawn_writes_metadata_before_failing_spawn() {
     let config_path = temp.path().join("config.toml");
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\n[data]\nroot = \"{}\"\n",
             toml_path(&root)
         ),

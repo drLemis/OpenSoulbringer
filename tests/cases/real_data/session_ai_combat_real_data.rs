@@ -1,13 +1,7 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::fs;
+use opensoulbringer::session::{GameSession, SessionConfig};
 use std::path::PathBuf;
-use crate::common::Fixture;
-use opensoulbringer::ai::ControllerLabel;
-use opensoulbringer::combat::{AttackCommand, CombatEvent, RewardHook};
-use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
-use opensoulbringer::session::{GameSession, SessionConfig, SessionError, SessionEvent};
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -43,6 +37,4 @@ fn original_save_ai_combat_state_loads() {
     assert_eq!(session.ai().actor_count(), 4);
     assert_eq!(session.combat().snapshot().actors.len(), 0);
     assert!(!session.ai().save_passthrough().is_empty());
-
-
 }

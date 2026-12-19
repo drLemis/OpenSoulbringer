@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, BinaryHeap, VecDeque};
 use std::fmt;
 
 use super::geometry::angle_to;
-use super::geometry::{normalize_angle, GridCoord, WorldPoint, WORLD_UNITS_PER_CELL};
+use super::geometry::{GridCoord, WORLD_UNITS_PER_CELL, WorldPoint, normalize_angle};
 
 /// Original `AI+0x24` surface-category remap table at `0x1007c0e0`
 /// (`[9, 1, 2, 3, 4, 8, 5, 6, 7, 0]`).

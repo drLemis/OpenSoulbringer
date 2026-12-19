@@ -1,18 +1,11 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-use crate::common::{Fixture, render_scene, session_with_demo, write_synthetic_terrain_assets};
-use opensoulbringer::app::camera::{
-    CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, camera_movement_basis,
-    camera_relative_movement, movement_in_basis, script_camera_active,
-};
-use opensoulbringer::app::terrain::{
-    CameraDecision, CameraPreference, CameraSource, TerrainView, select_camera,
-};
-use opensoulbringer::render3d::{Camera, default_camera, quantize_rgb565_buffer};
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
-use opensoulbringer::save::CameraSection;
+use crate::common::render_scene;
+use opensoulbringer::app::camera::{CameraArbiter, cam_presets_from_world};
+use opensoulbringer::app::terrain::{CameraDecision, CameraPreference, CameraSource, TerrainView};
+use opensoulbringer::render3d::Camera;
+use opensoulbringer::renderer::{RenderConfig, Renderer};
 use opensoulbringer::session::{GameSession, PendingWaitSnapshot, SessionConfig};
-use std::path::Path;
 
 fn arbiter_for(session: &GameSession, preference: CameraPreference) -> CameraArbiter {
     let world = session.map().expect("world");
@@ -21,7 +14,7 @@ fn arbiter_for(session: &GameSession, preference: CameraPreference) -> CameraArb
 
 fn resolve(session: &GameSession, arbiter: &mut CameraArbiter) -> CameraDecision {
     let world = session.map().expect("world");
-    arbiter.resolve(world, &session)
+    arbiter.resolve(world, session)
 }
 
 fn preset(session: &GameSession, name: &str) -> Camera {
@@ -295,48 +288,46 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
             pan_final_checked = true;
         }
 
-        if let Some(animation) = session.character_animation("P") {
-            if animation.kind == opensoulbringer::animation::AnimationClipKind::Capture
-                && animation.pose.as_deref() == Some("cM_POINT")
-            {
-                p_capture_indices.insert(animation.frame_index);
-                if animation.frame_index == 0 {
-                    p_capture_frame0 = Some(render_with_decision(
-                        &mut renderer,
-                        &mut view,
-                        &session,
-                        decision,
-                    ));
-                } else if animation.frame_index == 5 {
-                    p_capture_frame5 = Some(render_with_decision(
-                        &mut renderer,
-                        &mut view,
-                        &session,
-                        decision,
-                    ));
-                }
+        if let Some(animation) = session.character_animation("P")
+            && animation.kind == opensoulbringer::animation::AnimationClipKind::Capture
+            && animation.pose.as_deref() == Some("cM_POINT")
+        {
+            p_capture_indices.insert(animation.frame_index);
+            if animation.frame_index == 0 {
+                p_capture_frame0 = Some(render_with_decision(
+                    &mut renderer,
+                    &mut view,
+                    &session,
+                    decision,
+                ));
+            } else if animation.frame_index == 5 {
+                p_capture_frame5 = Some(render_with_decision(
+                    &mut renderer,
+                    &mut view,
+                    &session,
+                    decision,
+                ));
             }
         }
-        if let Some(animation) = session.character_animation("ALLIS") {
-            if animation.kind == opensoulbringer::animation::AnimationClipKind::Capture
-                && animation.pose.as_deref() == Some("cM_TALK_AGREE1")
-            {
-                allis_capture_indices.insert(animation.frame_index);
-                if animation.frame_index == 0 {
-                    allis_capture_frame0 = Some(render_with_decision(
-                        &mut renderer,
-                        &mut view,
-                        &session,
-                        decision,
-                    ));
-                } else if animation.frame_index == 5 {
-                    allis_capture_frame5 = Some(render_with_decision(
-                        &mut renderer,
-                        &mut view,
-                        &session,
-                        decision,
-                    ));
-                }
+        if let Some(animation) = session.character_animation("ALLIS")
+            && animation.kind == opensoulbringer::animation::AnimationClipKind::Capture
+            && animation.pose.as_deref() == Some("cM_TALK_AGREE1")
+        {
+            allis_capture_indices.insert(animation.frame_index);
+            if animation.frame_index == 0 {
+                allis_capture_frame0 = Some(render_with_decision(
+                    &mut renderer,
+                    &mut view,
+                    &session,
+                    decision,
+                ));
+            } else if animation.frame_index == 5 {
+                allis_capture_frame5 = Some(render_with_decision(
+                    &mut renderer,
+                    &mut view,
+                    &session,
+                    decision,
+                ));
             }
         }
 
@@ -396,7 +387,7 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
     // Source scripted MoveC walk speed is 2000 units/s: the ~4872-unit walk
     // to pP_END spans ~25 ticks, while the shorter moves complete faster.
     assert!(
-        max_character_wait >= 12 && max_character_wait <= 60,
+        (12..=60).contains(&max_character_wait),
         "UUComplete Character waits must follow source scripted walk pacing, max={max_character_wait}"
     );
     assert_eq!(seen, [true; 5], "missing cutscene movement milestones");

@@ -1,23 +1,15 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::path::{Path, PathBuf};
-use crate::common::{
-    Fixture, follow_view, render_scene, session_with_demo, terrain_fixture,
-    write_synthetic_palette, write_synthetic_pages,
-};
+use crate::common::render_scene;
 use opensoulbringer::app::terrain::{CameraPreference, CameraSource, TerrainView};
 use opensoulbringer::render3d::camera::Projection;
-use opensoulbringer::render3d::pages::{TextureCache, PAGE_BYTES};
+use opensoulbringer::render3d::pages::{PAGE_BYTES, TextureCache};
 use opensoulbringer::render3d::{
-    build_water_grid, build_water_mesh, default_camera, liquid_record_phase,
-    quantize_rgb565_buffer, resolve_liquid_rectangles, synthetic_all_rect, water_anim_rate,
-    water_corner_height, water_frame_at, water_frame_uvs, water_time_at, water_vertex_color,
-    Camera, WaterGrid, WATER_DRAW_STATE, WATER_FILTER, WATER_PAGE,
+    Camera, WATER_FILTER, WATER_PAGE, build_water_grid, build_water_mesh, water_corner_height,
 };
-use opensoulbringer::renderer::{BlendState, Color, RenderConfig, Renderer, RgbaFrame};
-use opensoulbringer::session::{GameSession, LiquidState, SessionConfig};
-use opensoulbringer::world::AreaRect;
+use opensoulbringer::renderer::{Color, RenderConfig, Renderer};
+use opensoulbringer::session::{GameSession, SessionConfig};
+use std::path::PathBuf;
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -29,7 +21,9 @@ fn game_root() -> PathBuf {
 
 fn changed_pixels(before: &[u8], after: &[u8], width: usize) -> Vec<(usize, usize)> {
     before
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(after.chunks_exact(4))
         .enumerate()
         .filter_map(|(index, (a, b))| (a != b).then_some((index % width, index / width)))
@@ -81,7 +75,7 @@ fn eriv_water_grid_heights_and_page_match_source() {
     }
     assert_eq!((min_x, max_x, min_y, max_y), (73, 93, 1, 125));
     assert!(grid.is_base_marked(78, 17));
-    let phase_x78 = ((78u32 & 7) as f32 * 0.125) * 6.2825196;
+    let phase_x78 = ((78u32 & 7) as f32 * 0.125) * 6.282_52;
     assert!((grid.phase[17 * 128 + 78] - phase_x78).abs() < 1e-5);
 
     // Water corner heights around the pier stay within level +/- depth.

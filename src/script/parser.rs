@@ -2270,5 +2270,4 @@ END
         };
         assert_eq!(without_file.to_string(), "line 12, column 3: bad syntax");
     }
-
 }

@@ -538,8 +538,8 @@ fn player_manual_and_scripted_walk_run_speeds_are_calibrated_for_100ms_tick() {
             .entities()
             .find_character_by_name("RUNNER")
             .expect("RUNNER");
-        let walked = 150 + tick as i32 * 200;
-        let ran = 150 + tick as i32 * 250;
+        let walked = 150 + tick * 200;
+        let ran = 150 + tick * 250;
         assert!(
             (i32::from(allis.position.x) - walked).abs() <= 1,
             "tick {tick}: scripted walk x={} expected ~{walked}",

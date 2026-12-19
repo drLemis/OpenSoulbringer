@@ -1,6 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use crate::common::Fixture;
 use opensoulbringer::entity::{
@@ -882,4 +881,3 @@ fn invalid_extended_sidecar_state_fails_without_mutating_session() {
 // ---------------------------------------------------------------------------
 // Ignored original-data tests
 // ---------------------------------------------------------------------------
-

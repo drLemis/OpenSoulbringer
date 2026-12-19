@@ -1,14 +1,8 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::collections::BTreeMap;
+use opensoulbringer::config::validate_root;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use opensoulbringer::config::{
-    CheckState, InstallFlavor, normalize_root, read_flags_reference, read_soul_opt_reference,
-    validate_root,
-};
+use std::path::PathBuf;
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]

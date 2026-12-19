@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::common::{Fixture, render_scene, session_with_demo, write_synthetic_terrain_assets};
 use opensoulbringer::app::camera::{
     CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, camera_movement_basis,
@@ -8,10 +6,10 @@ use opensoulbringer::app::camera::{
 use opensoulbringer::app::terrain::{
     CameraDecision, CameraPreference, CameraSource, TerrainView, select_camera,
 };
-use opensoulbringer::render3d::{Camera, default_camera, quantize_rgb565_buffer};
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use opensoulbringer::render3d::{Camera, default_camera};
+use opensoulbringer::renderer::{RenderConfig, Renderer};
 use opensoulbringer::save::CameraSection;
-use opensoulbringer::session::{GameSession, PendingWaitSnapshot, SessionConfig};
+use opensoulbringer::session::{GameSession, PendingWaitSnapshot};
 
 const TEST_CAM_DAT: &str = "640,640,1400,640,640,100,pos01\r\n900,900,1500,900,900,100,pos02\r\n";
 
@@ -56,6 +54,7 @@ fn preset(session: &GameSession, name: &str) -> Camera {
         .1
 }
 
+#[allow(dead_code)]
 fn assert_camera_close(actual: Camera, expected: Camera) {
     for (a, e) in actual.eye.iter().zip(expected.eye.iter()) {
         assert!(
@@ -79,6 +78,7 @@ fn assert_camera_close(actual: Camera, expected: Camera) {
     assert!((actual.pitch - expected.pitch).abs() < 1e-4);
 }
 
+#[allow(dead_code)]
 fn render_with_decision(
     renderer: &mut Renderer,
     view: &mut TerrainView,
@@ -465,4 +465,3 @@ fn gamma_control_round_trips_through_neutral() {
     assert!((gamma.adjust(20) - 1.8).abs() < 1e-5);
     assert!((gamma.adjust(-100) - 0.6).abs() < 1e-5);
 }
-

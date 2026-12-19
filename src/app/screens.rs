@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::EffectiveSettings;
-use crate::entity::{ep_level_threshold, MAX_CHARACTER_LEVEL};
+use crate::entity::{MAX_CHARACTER_LEVEL, ep_level_threshold};
 use crate::inventory::{EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
@@ -25,16 +25,15 @@ use crate::session::{GameOverRequest, GameSession};
 use crate::text::{
     BACK_BUTTON_RECT, CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView,
     CreditsScreenView, GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView,
-    INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS,
-    INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
-    JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
-    MessagePopupView, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT,
-    OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
+    INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS, INVENTORY_VISIBLE_ROWS,
+    InventoryActionButtonView, InventoryRowView, InventoryScreenView, JOURNAL_VISIBLE_ENTRIES,
+    JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT, MessagePopupView, OVERLAY_CLOSE_RECT,
+    OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
     PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
     SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
     character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
-    game_over_item_rect, inventory_action_button_rect,
-    inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
+    game_over_item_rect, inventory_action_button_rect, inventory_row_rect, journal_entry_rect,
+    options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 
 use super::common::AppContext;
@@ -699,8 +698,7 @@ impl OptionsState {
     }
 
     fn control_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..OptionsControlId::ALL.len())
-            .find(|&index| options_line_rect(index).contains(x, y))
+        (0..OptionsControlId::ALL.len()).find(|&index| options_line_rect(index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
@@ -738,14 +736,12 @@ pub fn options_screen_view(state: &OptionsState) -> OptionsScreenView {
     let lines = OptionsControlId::ALL
         .iter()
         .enumerate()
-        .map(|(index, control)| {
-            OptionsLineView {
-                heading: false,
-                label: control.label().to_owned(),
-                value: state.values.value_text(*control),
-                selected: index == selected,
-                hovered: state.hovered == Some(index),
-            }
+        .map(|(index, control)| OptionsLineView {
+            heading: false,
+            label: control.label().to_owned(),
+            value: state.values.value_text(*control),
+            selected: index == selected,
+            hovered: state.hovered == Some(index),
         })
         .collect();
     OptionsScreenView {
@@ -1884,9 +1880,7 @@ pub fn character_panel_state_from_session(session: &GameSession) -> CharacterPan
     panel.experience = player.ep;
     panel.next_level_experience = next_level_experience;
     panel.seculorum = None;
-    panel.set_status(
-        (points > 0).then(|| format!("{points} advancement point(s) available")),
-    );
+    panel.set_status((points > 0).then(|| format!("{points} advancement point(s) available")));
     panel
 }
 
@@ -1934,8 +1928,9 @@ pub fn character_screen_view_from_state(state: &CharacterPanelState) -> Characte
         gold: state.gold,
         seculorum_text,
         status_line: state.status_line.clone(),
-        footer: "Left/Right or -/+: refund/spend  Up/Down: stat  Esc/Space: leave (locks spent points)"
-            .to_owned(),
+        footer:
+            "Left/Right or -/+: refund/spend  Up/Down: stat  Esc/Space: leave (locks spent points)"
+                .to_owned(),
     }
 }
 
@@ -2884,7 +2879,9 @@ impl ScreenStack {
                         state.set_status(Some("No advancement points available".to_owned()));
                     }
                 }
-                ScreenInput::Digit(digit) if (1..=CHARACTER_STAT_ROW_COUNT as u8).contains(&digit) => {
+                ScreenInput::Digit(digit)
+                    if (1..=CHARACTER_STAT_ROW_COUNT as u8).contains(&digit) =>
+                {
                     state.select_index(usize::from(digit - 1));
                 }
                 _ => {}

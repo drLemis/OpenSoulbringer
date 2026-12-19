@@ -1,13 +1,6 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use opensoulbringer::ai::{
-    AI_SURFACE_CATEGORY_REMAP, AI_SURFACE_RAW_CATEGORY, ActorSpawn, AiConfig, AiEngine,
-    AiMapSource, AiSurface, CharacterRef, Controller, ControllerKind, EngageTarget, GridCoord,
-    NavCell, NavGrid, PathEnd, PathError, PathProvider, PathfindError, PathfindTyy, PathfindTyz,
-    WorldPoint, clear_special_cell_flag, load_pathfind_tyy, load_pathfind_tyz,
-    remap_surface_category,
-};
+use opensoulbringer::ai::{AiSurface, NavGrid, PathfindTyy, PathfindTyz};
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]

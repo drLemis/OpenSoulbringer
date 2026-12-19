@@ -45,15 +45,15 @@ use super::Render3dError;
 use super::camera::{Camera, NEAR_W, Projection, Z_SCALE};
 use super::pages::decode_b16_page_rgba;
 use super::skeleton::{
-    CharacterMotion, HUMAN_POINT_COUNT, Proportions, SkeletonRig, apply_breath as
-    apply_breath_modifier, breath_factor, compute_local_corners_exact,
+    CharacterMotion, HUMAN_POINT_COUNT, Proportions, SkeletonRig,
+    apply_breath as apply_breath_modifier, breath_factor, compute_local_corners_exact,
     transform_capture_point,
 };
 use super::terrain::{ShadeOptions, clamp_depth, shade_color};
 
 pub use super::skeleton::{
-    Cc0Capture, Cc0Record, HUMAN_LIMBS, LEFT_ARM_POINTS, MpbCapture, RIGHT_ARM_POINTS,
-    RftCapture, TrkCapture, UPPER_BODY_POINTS,
+    Cc0Capture, Cc0Record, HUMAN_LIMBS, LEFT_ARM_POINTS, MpbCapture, RIGHT_ARM_POINTS, RftCapture,
+    TrkCapture, UPPER_BODY_POINTS,
 };
 
 /// Original `.ty7` frame-selection constant `PI_CONST` (`0x03676df0`).
@@ -427,8 +427,7 @@ impl CharacterProfile {
             .unwrap_or_else(|| CharacterSkeleton::rest().points);
         let proportions = self.proportions();
         proportions.apply(&mut points, self.ctype());
-        if pose.clip_kind == crate::animation::AnimationClipKind::Idle && pose.frame_count > 1
-        {
+        if pose.clip_kind == crate::animation::AnimationClipKind::Idle && pose.frame_count > 1 {
             let progress = pose.frame_index as f32 / pose.frame_count.max(1) as f32;
             apply_breath_modifier(&mut points, breath_factor(progress * 360.0));
         }
@@ -859,7 +858,11 @@ impl CharacterSkeleton {
     }
 
     /// Local `(P3, P2)` endpoints for `part` using `rig`.
-    pub fn part_bone_with_rig(&self, rig: &SkeletonRig, part: &str) -> Option<([f32; 3], [f32; 3])> {
+    pub fn part_bone_with_rig(
+        &self,
+        rig: &SkeletonRig,
+        part: &str,
+    ) -> Option<([f32; 3], [f32; 3])> {
         let limb = rig.limb(part)?;
         let a = *self.points.get(limb.points[0])?;
         let b = *self.points.get(limb.points[1])?;
@@ -1283,8 +1286,7 @@ impl SpriteCache {
             {
                 return Ok(false);
             }
-            corner_vertices[index] =
-                Vertex::new(sx, sy, z.clamp(0.0, 1.0), u, v, color);
+            corner_vertices[index] = Vertex::new(sx, sy, z.clamp(0.0, 1.0), u, v, color);
         }
         for index in [0usize, 1, 2, 0, 2, 3] {
             vertices.push(corner_vertices[index]);

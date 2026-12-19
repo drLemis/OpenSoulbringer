@@ -315,7 +315,7 @@ fn audio_ffmpeg_decoder_exit_reports_status_and_stderr() {
     #[cfg(windows)]
     let exit_program = "where.exe";
     #[cfg(not(windows))]
-    let exit_program = "/bin/false";
+    let exit_program = "false";
 
     let mut video =
         FfmpegVideoSource::open_with_program(&path, exit_program).expect("metadata opens lazily");

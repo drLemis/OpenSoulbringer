@@ -457,9 +457,9 @@ impl Mixer {
 
     /// Output milliseconds of cutscene audio mixed since it started.
     pub fn cutscene_position_ms(&self) -> Option<u64> {
-        self.cutscene.as_ref().map(|voice| {
-            (voice.next_frame as u128 * 1000 / u128::from(OUTPUT_SAMPLE_RATE)) as u64
-        })
+        self.cutscene
+            .as_ref()
+            .map(|voice| (voice.next_frame as u128 * 1000 / u128::from(OUTPUT_SAMPLE_RATE)) as u64)
     }
 
     /// Stop every voice and reset positions and fades. Volumes are kept.

@@ -1414,8 +1414,7 @@ impl GameSession {
     /// game-over prompt. A script `GameOver` command clears its epilogue flag
     /// when consumed so it cannot re-trigger every tick.
     pub fn take_game_over_request(&mut self) -> Option<GameOverRequest> {
-        if !self.player_death_pending && self.player_is_dead() && !self.player_death_acknowledged
-        {
+        if !self.player_death_pending && self.player_is_dead() && !self.player_death_acknowledged {
             self.player_death_pending = true;
         }
         if self.player_death_pending {
@@ -1531,8 +1530,13 @@ impl GameSession {
         // 1. Input / dialogue waits / choice state.
         let was_dialogue_speaking = self.dialogue.is_speaking();
         self.dialogue.tick();
-        if was_dialogue_speaking && !self.dialogue.is_speaking() && self.audio.engine().is_speaking() {
-            self.audio.engine_mut().stop_voice(VoiceStopReason::StopCommand);
+        if was_dialogue_speaking
+            && !self.dialogue.is_speaking()
+            && self.audio.engine().is_speaking()
+        {
+            self.audio
+                .engine_mut()
+                .stop_voice(VoiceStopReason::StopCommand);
         }
         if let Some(PendingWait::Ticks { remaining }) = self.pending_wait.as_mut() {
             if *remaining > 0 {
@@ -3069,9 +3073,7 @@ fn statements_clear_weather(statements: &[Statement]) -> bool {
             ..
         } => {
             statements_clear_weather(then_branch)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(statements_clear_weather)
+                || else_branch.as_deref().is_some_and(statements_clear_weather)
         }
         Statement::While { body, .. } => statements_clear_weather(body),
         Statement::Switch { cases, default, .. } => {

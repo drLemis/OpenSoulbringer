@@ -1,11 +1,4 @@
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
-
-use crate::common::{
-    Fixture, binary, render_scene, run_replay, session_with_demo, stderr, terrain_fixture,
-    write_synthetic_terrain_assets,
-};
+use crate::common::{Fixture, render_scene, session_with_demo, terrain_fixture};
 use opensoulbringer::animation::AnimationClipKind;
 use opensoulbringer::app::cli::PlayArgs;
 use opensoulbringer::app::input::{BindingMap, InputAction};
@@ -19,13 +12,13 @@ use opensoulbringer::app::terrain::{
 use opensoulbringer::combat::{AttackPhase, CombatEvent};
 use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::{
-    CharacterAnimationPose, CharacterPages, CharacterProfile, CharacterSkeleton, Projection,
-    ScreenMapping, compose_character_sprites_animated, default_camera, quantize_rgb565_buffer,
+    CharacterAnimationPose, CharacterProfile, CharacterSkeleton, Projection, ScreenMapping,
+    compose_character_sprites_animated, default_camera,
 };
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
+use opensoulbringer::renderer::{RenderConfig, Renderer};
 use opensoulbringer::session::{
     GameSession, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
-    PlayerInteractOutcome, SessionConfig,
+    PlayerInteractOutcome,
 };
 use winit::keyboard::KeyCode;
 
@@ -188,7 +181,7 @@ fn prepare_following_centers_player_and_updates_on_threshold() {
 #[test]
 fn follow_camera_rotation_rebuilds_scene_without_player_movement() {
     let fixture = terrain_fixture();
-    let mut session = session_with_demo(&fixture.root);
+    let session = session_with_demo(&fixture.root);
     let (width, height) = (640u32, 480u32);
     let mut renderer = Renderer::new(&RenderConfig::headless(width, height)).expect("renderer");
     let mut view = TerrainView::prepare_following(
@@ -553,10 +546,14 @@ fn follow_scene_character_animation_frames_and_clip_snapshots_change() {
     // Remaining clips are checked through animation snapshots and quads;
     // full-frame determinism is covered by the shared replay/render tests.
     let assert_clip_advances = |session: &mut GameSession, name: &str, kind: AnimationClipKind| {
-        let before = session.character_animation(name).expect("animation snapshot");
+        let before = session
+            .character_animation(name)
+            .expect("animation snapshot");
         assert_eq!(before.kind, kind);
         session.tick();
-        let after = session.character_animation(name).expect("animation snapshot");
+        let after = session
+            .character_animation(name)
+            .expect("animation snapshot");
         assert_eq!(after.kind, kind);
         assert_ne!(
             (after.kind, after.frame_index),
@@ -971,4 +968,3 @@ fn follow_projection_helpers_match_projection_center() {
     assert!((helper[1] - direct.sy).abs() < 1e-4);
     assert!(project_world_position(camera, (640, 480), [182.0, 5000.0, 5000.0]).is_none());
 }
-

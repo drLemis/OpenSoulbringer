@@ -24,7 +24,11 @@ pub enum WsfxAction {
         mode: WsfxMode,
     },
     /// Stop a previously looping record after the player leaves its area.
-    Stop { row: usize, name: String, mode: WsfxMode },
+    Stop {
+        row: usize,
+        name: String,
+        mode: WsfxMode,
+    },
 }
 
 impl WsfxAction {

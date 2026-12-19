@@ -1153,8 +1153,7 @@ impl<B: SoundBackend> AudioEngine<B> {
                 stream.fading_out = true;
             }
         }
-        self.backend
-            .music_fade(&stream.name, from, to, duration_ms);
+        self.backend.music_fade(&stream.name, from, to, duration_ms);
         let stream_name = stream.name.clone();
         self.push_event(AudioEventKind::MusicFadeStarted {
             name: stream_name,
@@ -1346,7 +1345,11 @@ impl<B: SoundBackend> AudioEngine<B> {
 
         // Cutscene timeline. Use mixed cutscene audio as the clock authority
         // when it drifts beyond the tolerance; otherwise follow wall dt.
-        let cutscene_dt = if self.cutscene.as_ref().is_some_and(|player| !player.is_done()) {
+        let cutscene_dt = if self
+            .cutscene
+            .as_ref()
+            .is_some_and(|player| !player.is_done())
+        {
             match self.backend.cutscene_audio_position_ms() {
                 Some(audio_ms) => {
                     let elapsed = self
@@ -1354,12 +1357,7 @@ impl<B: SoundBackend> AudioEngine<B> {
                         .as_ref()
                         .map(|player| player.snapshot().elapsed_ms)
                         .unwrap_or(0);
-                    sync_cutscene_tick_dt(
-                        elapsed,
-                        dt_ms,
-                        audio_ms,
-                        CUTSCENE_SYNC_TOLERANCE_MS,
-                    )
+                    sync_cutscene_tick_dt(elapsed, dt_ms, audio_ms, CUTSCENE_SYNC_TOLERANCE_MS)
                 }
                 None => dt_ms,
             }
@@ -1465,11 +1463,7 @@ impl<B: SoundBackend> AudioEngine<B> {
         Ok(())
     }
 
-    fn begin_cutscene_player(
-        &mut self,
-        path: Option<std::path::PathBuf>,
-        player: CutscenePlayer,
-    ) {
+    fn begin_cutscene_player(&mut self, path: Option<std::path::PathBuf>, player: CutscenePlayer) {
         self.stop_cutscene_audio(CutsceneAudioStopReason::Replaced);
         self.cutscene_audio_suspended = false;
         self.cutscene_audio_error = None;
@@ -1496,8 +1490,7 @@ impl<B: SoundBackend> AudioEngine<B> {
     ) {
         if let Some(source) = source_override {
             self.cutscene_audio_request = Some(request.clone());
-            self.backend
-                .cutscene_audio_start(&request, Some(source));
+            self.backend.cutscene_audio_start(&request, Some(source));
             self.cutscene_audio_active = true;
             self.cutscene_audio_error = None;
             return;

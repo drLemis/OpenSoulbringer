@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::PathBuf;
-
 use crate::common::Fixture;
 use opensoulbringer::ai::ControllerLabel;
 use opensoulbringer::combat::{AttackCommand, CombatEvent, RewardHook};
@@ -95,7 +92,7 @@ fn ai_attack_bridge_damages_target_notifies_ai_and_rewards() {
         ticks += 1;
     }
     assert!(
-        ticks >= 1 && ticks <= 10,
+        (1..=10).contains(&ticks),
         "attack landed after {ticks} ticks"
     );
     assert_eq!(character_hp(&session, "TARGET"), 70);
@@ -618,4 +615,3 @@ END
     assert_eq!(session.flag("gg_check_after"), Some(0));
     assert_eq!(session.script_errors().len(), 0);
 }
-

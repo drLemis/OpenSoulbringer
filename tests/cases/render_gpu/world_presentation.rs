@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::common::{
     Fixture, area_record, follow_view, render_scene, session_with_demo, terrain_fixture,
-    write_synthetic_terrain_assets,
 };
 use opensoulbringer::app::presentation::{
     cart_visual_states, door_visual_states, draw_world_presentation_markers,
@@ -13,10 +11,8 @@ use opensoulbringer::app::terrain::{
     CameraPreference, TerrainView, follow_camera_for_session, project_world_position,
 };
 use opensoulbringer::entity::{DoorComponent, DoorSpawn, DoorState, WorldPosition};
-use opensoulbringer::render3d::{default_camera, quantize_rgb565_buffer};
-use opensoulbringer::renderer::{
-    Color, Rect, RenderConfig, Renderer, RgbaFrame, output_to_ui_point,
-};
+use opensoulbringer::render3d::default_camera;
+use opensoulbringer::renderer::{Color, Rect, RenderConfig, Renderer, output_to_ui_point};
 use opensoulbringer::session::{GameSession, ScriptToggles, SessionConfig};
 
 const CRATE_OB: &str = "\
@@ -407,7 +403,10 @@ fn rain_liquid_fire_and_effects_change_scene_frames() {
         .expect("AddBigFire");
     let presentation = fire_session.presentation();
     assert_eq!(presentation.big_fires.len(), 1);
-    assert_eq!((presentation.big_fires[0].x, presentation.big_fires[0].y), (300, 300));
+    assert_eq!(
+        (presentation.big_fires[0].x, presentation.big_fires[0].y),
+        (300, 300)
+    );
 
     let mut fx_session = session_with_demo(&fixture.root);
     fx_session

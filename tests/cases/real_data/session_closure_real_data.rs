@@ -131,7 +131,7 @@ fn original_eriv_ferry_vig_completes_with_presentation_audio_and_quest_state() {
         "ErivFerryVig must complete without script errors"
     );
 
-    assert!(session.dialogue().widescreen() == false);
+    assert!(!session.dialogue().widescreen());
     assert!(session.flag("gd_ALLIS_LOCKED_DOOR").is_some());
     assert_eq!(session.presentation().fade.level, 0);
     assert!(session.presentation().camera.cut_count >= 3);
@@ -235,7 +235,7 @@ fn original_eriv_talk_to_allis_gift_flow_and_choice_loop() {
         &[],
         "TalkToAllis gift flow must complete without errors"
     );
-    assert_eq!(session.presentation().sword.drawn, false);
+    assert!(!session.presentation().sword.drawn);
     assert_eq!(session.presentation().sword.remembered, Some(false));
     assert!(session.quest_log().get("ql001").is_none());
     assert!(session.quest_log().get("ql002").is_some());

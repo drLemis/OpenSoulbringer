@@ -517,7 +517,7 @@ fn audio_intro_gating_and_paths_handle_missing_or_invalid_files() {
         .err()
         .expect("invalid intro");
     assert!(err.path.is_some());
-    assert_eq!(err.message.contains("not a Bink 1 file"), true);
+    assert!(err.message.contains("not a Bink 1 file"));
 
     let mut engine = AudioEngine::new(AudioEngineConfig::default());
     let err = engine
@@ -742,7 +742,7 @@ impl SoundBackend for RetainingBackend {
         request: &CutsceneAudioStartRequest,
         source: Option<Box<dyn CutsceneAudioSource>>,
     ) {
-        let _ = self.recorded.cutscene_audio_start(request, None);
+        self.recorded.cutscene_audio_start(request, None);
         self.source = source;
     }
     fn cutscene_audio_stop(&mut self, reason: CutsceneAudioStopReason) {
@@ -757,13 +757,26 @@ impl SoundBackend for RetainingBackend {
 #[test]
 fn audio_cutscene_audio_sync_state_focus_and_cleanup() {
     // Drift corrections use the audio clock only outside the tolerance.
-    assert_eq!(sync_cutscene_tick_dt(0, 40, 40, CUTSCENE_SYNC_TOLERANCE_MS), 40);
-    assert_eq!(sync_cutscene_tick_dt(1000, 40, 500, CUTSCENE_SYNC_TOLERANCE_MS), 0);
-    assert_eq!(sync_cutscene_tick_dt(1000, 40, 1500, CUTSCENE_SYNC_TOLERANCE_MS), 120);
-    assert_eq!(sync_cutscene_tick_dt(1000, 0, 5000, CUTSCENE_SYNC_TOLERANCE_MS), 0);
+    assert_eq!(
+        sync_cutscene_tick_dt(0, 40, 40, CUTSCENE_SYNC_TOLERANCE_MS),
+        40
+    );
+    assert_eq!(
+        sync_cutscene_tick_dt(1000, 40, 500, CUTSCENE_SYNC_TOLERANCE_MS),
+        0
+    );
+    assert_eq!(
+        sync_cutscene_tick_dt(1000, 40, 1500, CUTSCENE_SYNC_TOLERANCE_MS),
+        120
+    );
+    assert_eq!(
+        sync_cutscene_tick_dt(1000, 0, 5000, CUTSCENE_SYNC_TOLERANCE_MS),
+        0
+    );
 
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut engine = AudioEngine::with_backend(AudioEngineConfig::default(), RetainingBackend::new());
+    let mut engine =
+        AudioEngine::with_backend(AudioEngineConfig::default(), RetainingBackend::new());
     engine.start_cutscene_with_audio_source(
         StubSource::new(synthetic_metadata(4, 4, 3)),
         StubAudioSource::new(44_100, 2, 4410, dropped.clone()),
@@ -785,13 +798,15 @@ fn audio_cutscene_audio_sync_state_focus_and_cleanup() {
     assert!(engine.backend().source.is_none());
     assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
 
-    // Deterministic Null lifecycle: open records start, focus suspends with
-    // cleanup, resume records the skipped offset, and skip stops audio.
-    let dir = TempDir::new("cutscene-audio-null");
-    let path = dir.path().join("intro.bik");
-    fs::write(&path, synthetic_bink_bytes()).expect("write synthetic bink");
+    // Deterministic Null lifecycle: start records audio start, focus suspends
+    // with cleanup, resume records the skipped offset, and skip stops audio.
+    // Stub video and audio sources keep this independent of FFmpeg discovery.
+    let null_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut null_engine = AudioEngine::new(AudioEngineConfig::default());
-    null_engine.open_cutscene(&path).expect("open synthetic intro");
+    null_engine.start_cutscene_with_audio_source(
+        StubSource::new(synthetic_metadata(4, 4, 4)),
+        StubAudioSource::new(44_100, 2, 4410, null_dropped),
+    );
     assert!(null_engine.cutscene_audio_active());
     null_engine.advance(40);
     null_engine.suspend_cutscene_audio();
@@ -823,4 +838,3 @@ fn audio_cutscene_audio_sync_state_focus_and_cleanup() {
         }
     )));
 }
-

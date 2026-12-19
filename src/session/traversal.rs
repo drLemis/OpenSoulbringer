@@ -717,8 +717,7 @@ impl GameSession {
                 // `interpolated_position` returns ground order `(x, y, z)`.
                 let position = component.interpolated_position(ratio);
                 let angle = component.interpolated_angle(ratio);
-                if let Some(collider) = world.collider_for_object(component.object_index as usize)
-                {
+                if let Some(collider) = world.collider_for_object(component.object_index as usize) {
                     if collider.blocked_by_segment_with_pose(
                         start,
                         end,
@@ -877,8 +876,7 @@ impl GameSession {
             for component in door.components.iter().filter(|c| c.is_present()) {
                 let position = component.interpolated_position(ratio);
                 let angle = component.interpolated_angle(ratio);
-                if let Some(collider) = world.collider_for_object(component.object_index as usize)
-                {
+                if let Some(collider) = world.collider_for_object(component.object_index as usize) {
                     if collider.blocked_by_segment_with_pose(
                         point,
                         end,
@@ -902,12 +900,7 @@ impl GameSession {
     /// Closed-pose door contact at `(x, y)`: `(overlaps_closed_leaf,
     /// push_out_angle)`. The push angle points from the door leaf toward the
     /// side of the landing point (for example exterior for an outward door).
-    fn closed_door_contact(
-        &self,
-        world: &WorldMap,
-        x: i32,
-        y: i32,
-    ) -> (bool, Option<f32>) {
+    fn closed_door_contact(&self, world: &WorldMap, x: i32, y: i32) -> (bool, Option<f32>) {
         let point = [x as f32, y as f32];
         let radius = crate::combat::CHARACTER_COLLISION_RADIUS;
         let level = world.entry().level.as_str();
@@ -1028,10 +1021,11 @@ fn is_door_pair_destination(world: &WorldMap, name: &str) -> bool {
     else {
         return false;
     };
-    point
-        .linked_id
-        .as_deref()
-        .is_some_and(|linked| linked.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("m_")))
+    point.linked_id.as_deref().is_some_and(|linked| {
+        linked
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("m_"))
+    })
 }
 
 fn angle_distance(left: f32, right: f32) -> f32 {

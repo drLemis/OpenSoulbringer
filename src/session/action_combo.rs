@@ -12,13 +12,13 @@ use std::fmt;
 
 use crate::app::input::InputAction;
 use crate::app::parity::{
-    ActionMarker, ActionSidebarState, ComboAction, ComboDefinition, ComboEditorState, DamageMarker,
-    MagicElement, SidebarAction, SidebarCategory, SidebarObject, ACTION_SLOT_COUNT,
-    COMBO_BUTTON_COUNT, MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS,
+    ACTION_SLOT_COUNT, ActionMarker, ActionSidebarState, COMBO_BUTTON_COUNT, ComboAction,
+    ComboDefinition, ComboEditorState, DamageMarker, MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS,
+    MagicElement, SidebarAction, SidebarCategory, SidebarObject,
 };
 use crate::entity::{Character, CharacterId, WorldPosition};
 use crate::inventory::{
-    ActionKind, ActionRecord, ItemClass, ItemDef, ItemId, ITEM_USE_OBJECT_IDS, item_use_spec,
+    ActionKind, ActionRecord, ITEM_USE_OBJECT_IDS, ItemClass, ItemDef, ItemId, item_use_spec,
 };
 
 use super::{GameSession, PlayerAttackOutcome};
@@ -233,7 +233,8 @@ impl ActiveCombo {
         if index + 1 < self.actions.len() {
             Some(index + 1)
         } else {
-            self.loop_start.filter(|anchor| *anchor < self.actions.len())
+            self.loop_start
+                .filter(|anchor| *anchor < self.actions.len())
         }
     }
 }
@@ -286,12 +287,7 @@ fn action_markers_for_record(
                 .spell_label
                 .as_deref()
                 .and_then(element_from_text)
-                .or_else(|| {
-                    record
-                        .object_id
-                        .as_deref()
-                        .and_then(element_from_text)
-                })
+                .or_else(|| record.object_id.as_deref().and_then(element_from_text))
             {
                 markers.push(ActionMarker::Element(element));
             }
@@ -324,7 +320,10 @@ fn action_enabled(character: Option<&Character>, record: &ActionRecord) -> bool 
     record.usable_with(combat_skill, magic_skill, character.secondary[0])
 }
 
-fn action_label(record: &ActionRecord, item_spec: Option<&crate::inventory::ItemUseSpec>) -> String {
+fn action_label(
+    record: &ActionRecord,
+    item_spec: Option<&crate::inventory::ItemUseSpec>,
+) -> String {
     if record.label.trim().is_empty() {
         item_spec
             .map(|spec| spec.object_id.to_owned())
@@ -432,7 +431,10 @@ impl GameSession {
                 .records_for_object(&def.id)
                 .into_iter()
                 .filter(|record| {
-                    matches!(record.kind(), ActionKind::AbilitySpell | ActionKind::Utility)
+                    matches!(
+                        record.kind(),
+                        ActionKind::AbilitySpell | ActionKind::Utility
+                    )
                 })
                 .collect();
             if records.is_empty() {
@@ -626,24 +628,22 @@ impl GameSession {
         self.cancel_combo_if_active(ComboStopReason::NewAction);
         let resolved = self.resolve_sidebar_action_backing(action);
         match resolved {
-            Some(SidebarBacking::ItemUse { object_id }) => {
-                match self.use_item("P", &object_id) {
-                    Ok(Some(outcome)) => SidebarSlotOutcome::UsedItem {
-                        name: action.name.clone(),
-                        object_id,
-                        applied: outcome.applied,
-                        consumed_units: outcome.consumed_units,
-                    },
-                    Ok(None) => SidebarSlotOutcome::Failed {
-                        name: action.name.clone(),
-                        message: "item is not available".to_owned(),
-                    },
-                    Err(error) => SidebarSlotOutcome::Failed {
-                        name: action.name.clone(),
-                        message: error.to_string(),
-                    },
-                }
-            }
+            Some(SidebarBacking::ItemUse { object_id }) => match self.use_item("P", &object_id) {
+                Ok(Some(outcome)) => SidebarSlotOutcome::UsedItem {
+                    name: action.name.clone(),
+                    object_id,
+                    applied: outcome.applied,
+                    consumed_units: outcome.consumed_units,
+                },
+                Ok(None) => SidebarSlotOutcome::Failed {
+                    name: action.name.clone(),
+                    message: "item is not available".to_owned(),
+                },
+                Err(error) => SidebarSlotOutcome::Failed {
+                    name: action.name.clone(),
+                    message: error.to_string(),
+                },
+            },
             Some(SidebarBacking::Attack { action_id }) => {
                 self.set_player_selected_action(Some(action_id));
                 let outcome = self.perform_player_attack(None, Some(action_id));
@@ -876,7 +876,12 @@ impl GameSession {
         true
     }
 
-    fn record_combo_stop(&mut self, combo_index: usize, combo_name: String, reason: ComboStopReason) {
+    fn record_combo_stop(
+        &mut self,
+        combo_index: usize,
+        combo_name: String,
+        reason: ComboStopReason,
+    ) {
         self.combo_stop_sequence = self.combo_stop_sequence.saturating_add(1);
         self.last_combo_stop = Some(ComboStopRecord {
             sequence: self.combo_stop_sequence,
@@ -1102,7 +1107,11 @@ impl GameSession {
         None
     }
 
-    fn execute_combo_action(&mut self, action: &ComboAction, active: &ActiveCombo) -> ComboStepResult {
+    fn execute_combo_action(
+        &mut self,
+        action: &ComboAction,
+        active: &ActiveCombo,
+    ) -> ComboStepResult {
         let resolved = if let Some(action_id) = action.action_id {
             if is_item_use_action_id(action_id) {
                 let object_id = action
@@ -1127,7 +1136,8 @@ impl GameSession {
         } else if let Some(object_id) = action.object_id.as_deref() {
             if let Some(spec_id) = crate::inventory::action_id_for_object_id(object_id) {
                 Some((i32::from(spec_id), Some(object_id.to_owned())))
-            } else if let Some(record) = self.actions().weapon_actions_for_object(object_id).first() {
+            } else if let Some(record) = self.actions().weapon_actions_for_object(object_id).first()
+            {
                 Some((record.id, Some(object_id.to_owned())))
             } else {
                 None

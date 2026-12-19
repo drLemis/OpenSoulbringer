@@ -187,6 +187,12 @@ impl Fixture {
     }
 }
 
+impl Default for Fixture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -473,34 +479,13 @@ impl Fixture {
     pub fn write_synthetic_mcap(&self) {
         self.write_text("mcap/ctypes.txt", "male\n");
         self.write_text("mcap/MALE/SET.TY8", SYNTHETIC_SET_TY8);
-        self.write(
-            "mcap/MALE/NORM/startl.cc0",
-            &synthetic_cc0(4, 0),
-        );
-        self.write(
-            "mcap/MALE/NORM/walkl.mpb",
-            &synthetic_mpb(6, 1),
-        );
-        self.write(
-            "mcap/MALE/NORM/walkl.trk",
-            &synthetic_trk(6),
-        );
-        self.write(
-            "mcap/MALE/RUN/walkl.cc0",
-            &synthetic_cc0(6, 2),
-        );
-        self.write(
-            "mcap/MALE/COMB1/AHR2.cc0",
-            &synthetic_cc0(5, 3),
-        );
-        self.write(
-            "mcap/MALE/NORM/fall1.cc0",
-            &synthetic_cc0(5, 4),
-        );
-        self.write(
-            "mcap/SPECIAL/Mgc2.cc0",
-            &synthetic_cc0(4, 5),
-        );
+        self.write("mcap/MALE/NORM/startl.cc0", &synthetic_cc0(4, 0));
+        self.write("mcap/MALE/NORM/walkl.mpb", &synthetic_mpb(6, 1));
+        self.write("mcap/MALE/NORM/walkl.trk", &synthetic_trk(6));
+        self.write("mcap/MALE/RUN/walkl.cc0", &synthetic_cc0(6, 2));
+        self.write("mcap/MALE/COMB1/AHR2.cc0", &synthetic_cc0(5, 3));
+        self.write("mcap/MALE/NORM/fall1.cc0", &synthetic_cc0(5, 4));
+        self.write("mcap/SPECIAL/Mgc2.cc0", &synthetic_cc0(4, 5));
         self.write_text(
             "data/vigmcap.dat",
             "cM_RING_BELL2\t\tMgc2\ncM_TALK_AGREE1\t\tMgc2\n",
@@ -510,10 +495,7 @@ impl Fixture {
     /// Write the synthetic `SPECIAL/MS2Ka1.cc0` neutral standing capture used
     /// by idle tests. Its pose is upright (vertical neck/head, flat feet).
     pub fn write_synthetic_standing_capture(&self) {
-        self.write(
-            "mcap/SPECIAL/MS2Ka1.cc0",
-            &synthetic_standing_cc0(4),
-        );
+        self.write("mcap/SPECIAL/MS2Ka1.cc0", &synthetic_standing_cc0(4));
     }
 }
 
@@ -603,8 +585,7 @@ fn synthetic_point(index: usize, frame: u32, variant: u32) -> [f32; 3] {
     [
         i * 3.0 + v * 11.0 + f * (0.75 + (index % 4) as f32 * 0.25),
         y,
-        ((index % 7) as f32 - 3.0) * 12.0
-            + f * ((((index * 5) % 11) as f32) - 5.0) * 1.5,
+        ((index % 7) as f32 - 3.0) * 12.0 + f * ((((index * 5) % 11) as f32) - 5.0) * 1.5,
     ]
 }
 
@@ -657,8 +638,8 @@ fn synthetic_standing_cc0(frame_count: u32) -> Vec<u8> {
 fn synthetic_standing_point(index: usize, frame: u32) -> [f32; 3] {
     // Capture-local `(forward, up, right)`: upright torso and head, flat feet,
     // arms hanging at the sides. Adjacent frames vary slightly for clip tests.
-    let side = if index % 2 == 0 { 1.0 } else { -1.0 };
-    let bob = if frame % 2 == 0 { 0.0 } else { 0.5 };
+    let side = if index.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let bob = if frame.is_multiple_of(2) { 0.0 } else { 0.5 };
     match index {
         0 => [0.0, 280.0 + bob, 0.0],
         3 => [0.0, 240.0 + bob, 0.0],
@@ -766,9 +747,10 @@ pub fn terrain_fixture() -> Fixture {
 }
 
 pub fn session_with_demo(root: &Path) -> opensoulbringer::session::GameSession {
-    let mut session =
-        opensoulbringer::session::GameSession::new(opensoulbringer::session::SessionConfig::new(root))
-            .expect("session");
+    let mut session = opensoulbringer::session::GameSession::new(
+        opensoulbringer::session::SessionConfig::new(root),
+    )
+    .expect("session");
     session.load_map("demo").expect("load demo map");
     session
 }
@@ -803,7 +785,10 @@ pub fn follow_view(
 ) -> opensoulbringer::app::terrain::TerrainView {
     let world = session.map().expect("world");
     opensoulbringer::app::terrain::TerrainView::prepare_following(
-        renderer, &fixture.root, world, session,
+        renderer,
+        &fixture.root,
+        world,
+        session,
     )
     .expect("prepare follow view")
 }
@@ -814,9 +799,11 @@ pub fn render_scene(
     session: &opensoulbringer::session::GameSession,
 ) -> Vec<u8> {
     renderer.begin_frame().expect("begin frame");
-    renderer.clear(opensoulbringer::renderer::Color::BLACK)
+    renderer
+        .clear(opensoulbringer::renderer::Color::BLACK)
         .expect("clear frame");
-    view.draw_scene(renderer, session, None).expect("draw scene");
+    view.draw_scene(renderer, session, None)
+        .expect("draw scene");
     let frame = renderer.end_frame().expect("end frame");
     let quantized = opensoulbringer::render3d::quantize_rgb565_buffer(frame.pixels());
     opensoulbringer::renderer::RgbaFrame::new(frame.width(), frame.height(), quantized)

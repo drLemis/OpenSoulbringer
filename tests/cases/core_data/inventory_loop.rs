@@ -601,4 +601,3 @@ fn equipped_armor_weapon_and_ring_change_live_combat_numbers() {
         "armor should reduce incoming damage: unarmored={unarmored_loss} armored={armored_loss}"
     );
 }
-

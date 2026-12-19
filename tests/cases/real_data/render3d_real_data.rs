@@ -44,7 +44,9 @@ fn load_eriv() -> (PathBuf, WorldMap) {
 ///
 /// Refined in wave 2 against the level page container (`levels/eriv/bins.bin`,
 /// slots `0..=33`) plus `.ob` object landmarks (hut roof, crates, barrel).
+#[allow(dead_code)]
 pub const REFERENCE_CAPTURE_EYE: [f32; 3] = opensoulbringer::render3d::CAPTURE_CAMERA_EYE;
+#[allow(dead_code)]
 pub const REFERENCE_CAPTURE_TARGET: [f32; 3] = opensoulbringer::render3d::CAPTURE_CAMERA_TARGET;
 
 fn capture_camera() -> Camera {
@@ -54,7 +56,9 @@ fn capture_camera() -> Camera {
 fn nonblack_pixels(frame: &RgbaFrame) -> usize {
     frame
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
         .count()
 }
@@ -157,17 +161,15 @@ fn eriv_cameras_match_research_projection() {
     let mut max_y = f32::NEG_INFINITY;
     for cy in 1..=33u32 {
         for cx in 62..=94u32 {
-            if let Some(cell) = world.cell(cx, cy) {
-                if let Some(p) =
+            if let Some(cell) = world.cell(cx, cy)
+                && let Some(p) =
                     projection.project(cx as f32 * 256.0, cy as f32 * 256.0, cell.height as f32)
-                {
-                    if p.w > 10.0 {
-                        min_x = min_x.min(p.sx);
-                        max_x = max_x.max(p.sx);
-                        min_y = min_y.min(p.sy);
-                        max_y = max_y.max(p.sy);
-                    }
-                }
+                && p.w > 10.0
+            {
+                min_x = min_x.min(p.sx);
+                max_x = max_x.max(p.sx);
+                min_y = min_y.min(p.sy);
+                max_y = max_y.max(p.sy);
             }
         }
     }
@@ -495,12 +497,12 @@ fn tpalace_l_shaped_cells_emit_clipped_polygons() {
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn source_capture_files_and_exact_local_corners_validate() {
+    use opensoulbringer::animation::AnimationClipKind;
     use opensoulbringer::render3d::camera::Camera;
     use opensoulbringer::render3d::skeleton::{Cc0Capture, MpbCapture, RftCapture, TrkCapture};
     use opensoulbringer::render3d::sprites::{
         CharacterAnimationPose, CharacterProfile, compose_character_sprites_animated,
     };
-    use opensoulbringer::animation::AnimationClipKind;
 
     let root = game_root();
     let hammer = root.join("levels").join("eriv").join("ER1").join("Hammer");
@@ -516,8 +518,14 @@ fn source_capture_files_and_exact_local_corners_validate() {
     let motion = profile.motion.as_ref().expect("Hammer mcap motion");
     assert_eq!(motion.ctype, 0);
     assert_eq!(motion.rig.limbs.len(), 14);
-    assert_eq!(motion.rig.limb("head").expect("head limb").points, [0, 3, 2]);
-    assert_eq!(motion.rig.limb("body").expect("body limb").points, [3, 4, 1]);
+    assert_eq!(
+        motion.rig.limb("head").expect("head limb").points,
+        [0, 3, 2]
+    );
+    assert_eq!(
+        motion.rig.limb("body").expect("body limb").points,
+        [3, 4, 1]
+    );
 
     // Exact local corners from 0x00552640 for BODY record 0.
     let body = profile.part("body").expect("body part");
@@ -595,23 +603,21 @@ fn source_capture_files_and_exact_local_corners_validate() {
     assert!((point[1] - 22.6001).abs() < 0.02);
     assert!((point[2] + 145.0556).abs() < 0.02);
 
-    let mgc = Cc0Capture::parse(
-        &fs::read(mcap.join("SPECIAL").join("Mgc2.cc0")).expect("Mgc2.cc0"),
-    )
-    .expect("parse Mgc2");
+    let mgc =
+        Cc0Capture::parse(&fs::read(mcap.join("SPECIAL").join("Mgc2.cc0")).expect("Mgc2.cc0"))
+            .expect("parse Mgc2");
     assert_eq!(mgc.frame_count, 568);
     mgc.sample_point(0, 0, &mut point);
     assert!((point[0] - 11.9800).abs() < 0.01);
-    assert!((point[1] - 285.3370).abs() < 0.01);
+    assert!((point[1] - 285.337).abs() < 0.01);
 
     // Hammer idle samples the neutral upright standing capture
     // SPECIAL/MS2Ka1.cc0 frame 0 (not the forward-leaning startl walk-start
     // frame) and applies shoulderwidthoffset 0.26 to it (P5/P6 expanded to
     // 1.52x their separation), while leaving P0 unchanged.
-    let standing = Cc0Capture::parse(
-        &fs::read(mcap.join("SPECIAL").join("MS2Ka1.cc0")).expect("MS2Ka1.cc0"),
-    )
-    .expect("parse MS2Ka1");
+    let standing =
+        Cc0Capture::parse(&fs::read(mcap.join("SPECIAL").join("MS2Ka1.cc0")).expect("MS2Ka1.cc0"))
+            .expect("parse MS2Ka1");
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
     let skeleton = profile.sample_skeleton(&idle);
     let mut raw_points = [[0.0f32; 3]; 35];
@@ -622,10 +628,11 @@ fn source_capture_files_and_exact_local_corners_validate() {
     assert!((skeleton.points[0][1] - 285.51).abs() < 0.05);
     let raw_span = raw_points[6][2] - raw_points[5][2];
     let span = skeleton.points[6][2] - skeleton.points[5][2];
-    assert!((span - raw_span * 1.52).abs() < 0.05, "{span} vs {raw_span}");
-    let lean_deg = |a: [f32; 3], b: [f32; 3]| {
-        (a[0] - b[0]).atan2(a[1] - b[1]).to_degrees()
-    };
+    assert!(
+        (span - raw_span * 1.52).abs() < 0.05,
+        "{span} vs {raw_span}"
+    );
+    let lean_deg = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).atan2(a[1] - b[1]).to_degrees();
     let torso_lean = lean_deg(skeleton.points[3], skeleton.points[4]);
     let head_lean = lean_deg(skeleton.points[0], skeleton.points[3]);
     assert!(
@@ -658,7 +665,7 @@ fn source_capture_files_and_exact_local_corners_validate() {
     // Point 0 is unaffected by shoulderwidthoffset, so the sampled frame must
     // match SPECIAL/Mgc2.cc0 frame 0 directly.
     assert!((ring_skeleton.points[0][0] - 11.9800).abs() < 0.02);
-    assert!((ring_skeleton.points[0][1] - 285.3370).abs() < 0.02);
+    assert!((ring_skeleton.points[0][1] - 285.337).abs() < 0.02);
 
     // Every clip changes the real Hammer skeleton and renders 12 quads.
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
@@ -706,10 +713,10 @@ fn source_capture_files_and_exact_local_corners_validate() {
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn eriv_profiles_render_at_reference_scale_and_bounds() {
     use opensoulbringer::render3d::camera::{Projection, ScreenMapping};
+    use opensoulbringer::render3d::capture_camera;
     use opensoulbringer::render3d::sprites::{
         CharacterAnimationPose, CharacterProfile, compose_character_sprites_animated,
     };
-    use opensoulbringer::render3d::capture_camera;
 
     let (root, world) = load_eriv();
     let camera = capture_camera();
@@ -768,12 +775,15 @@ fn eriv_profiles_render_at_reference_scale_and_bounds() {
     let head_lean = (idle_skeleton.points[0][0] - idle_skeleton.points[3][0])
         .atan2(idle_skeleton.points[0][1] - idle_skeleton.points[3][1])
         .to_degrees();
-    assert!(torso_lean.abs() < 2.0, "PCStage1 idle torso lean {torso_lean}");
+    assert!(
+        torso_lean.abs() < 2.0,
+        "PCStage1 idle torso lean {torso_lean}"
+    );
     assert!(head_lean.abs() < 2.0, "PCStage1 idle head lean {head_lean}");
-    assert!(min_y >= 226.0 && min_y <= 238.0, "top {min_y}");
-    assert!(max_y >= 286.0 && max_y <= 300.0, "bottom {max_y}");
-    assert!(min_x >= 247.0 && min_x <= 261.0, "left {min_x}");
-    assert!(max_x >= 274.0 && max_x <= 288.0, "right {max_x}");
+    assert!((226.0..=238.0).contains(&min_y), "top {min_y}");
+    assert!((286.0..=300.0).contains(&max_y), "bottom {max_y}");
+    assert!((247.0..=261.0).contains(&min_x), "left {min_x}");
+    assert!((274.0..=288.0).contains(&max_x), "right {max_x}");
 
     for profile_name in ["AllisHam", "Brigand1", "FarmerM", "Hammer"] {
         let dir = root
@@ -796,8 +806,7 @@ fn eriv_profiles_render_at_reference_scale_and_bounds() {
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn original_eriv_indoor_areas_and_interior_levels_suppress_snow() {
     let root = game_root();
-    let mut session =
-        GameSession::new(SessionConfig::new(&root).with_seed(1)).expect("session");
+    let mut session = GameSession::new(SessionConfig::new(&root).with_seed(1)).expect("session");
     session.load_map("eriv").expect("load eriv");
     let outdoor = weather_visual_state(&session);
     assert!(outdoor.snow_enabled, "eriv outdoors must keep snow");

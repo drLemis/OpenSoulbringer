@@ -4,8 +4,6 @@
 //!   $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
 //!   cargo test --test world_interaction -- --ignored --nocapture
 
-use std::fs;
-
 use crate::common::Fixture;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
@@ -128,6 +126,7 @@ fn lock_demo_door_with_key(session: &mut GameSession) {
     }
 }
 
+#[allow(dead_code)]
 fn game_root() -> std::path::PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
         .map(std::path::PathBuf::from)
@@ -136,6 +135,7 @@ fn game_root() -> std::path::PathBuf {
         })
 }
 
+#[allow(dead_code)]
 fn find_object<'a>(session: &'a GameSession, name: &str) -> &'a opensoulbringer::entity::Object {
     session
         .entities()

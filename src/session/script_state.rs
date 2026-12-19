@@ -99,10 +99,7 @@ impl MacroStore {
         for combo in combos {
             let mut entry = MacroEntry {
                 name: Some(combo.name.clone()),
-                field_a: combo
-                    .loop_start
-                    .map(|index| index as u32 + 1)
-                    .unwrap_or(0),
+                field_a: combo.loop_start.map(|index| index as u32 + 1).unwrap_or(0),
                 field_b: combo.actions.len().min(15) as u32,
                 dwords: [u32::MAX; 15],
                 bytes: [0; 15],
@@ -110,10 +107,7 @@ impl MacroStore {
             };
             entry.bytes[0] = COMBO_ENTRY_MARKER;
             for (slot, action) in combo.actions.iter().take(15).enumerate() {
-                entry.dwords[slot] = action
-                    .action_id
-                    .map(|id| id as u32)
-                    .unwrap_or(u32::MAX);
+                entry.dwords[slot] = action.action_id.map(|id| id as u32).unwrap_or(u32::MAX);
             }
             self.entries.push(entry);
         }

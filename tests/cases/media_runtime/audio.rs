@@ -169,7 +169,7 @@ fn audio_flags_parser_defaults_missing_and_malformed_audio_gates_to_zero() {
     assert!(!flags.sfx_enabled());
     assert!(flags.music_enabled());
     assert!(flags.audio_initialized());
-    assert!(should_play_intro(&flags, false) == false);
+    assert!(!should_play_intro(&flags, false));
 
     let frontend = FlagsFile::parse_str("FRONTEND=1\n");
     assert!(should_play_intro(&frontend, false));
@@ -636,10 +636,22 @@ fn audio_assets_resolve_case_insensitively_and_load_lang_dat() {
     assert!(!is_safe_asset_name("../x.wav"));
     assert!(!is_safe_asset_name(""));
 
-    // MUSIC fallback directory.
-    fs::create_dir_all(root.join("data/wavs/MUSIC")).expect("dirs");
-    fs::write(root.join("data/wavs/MUSIC/UpperOnly.wav"), b"x").expect("music");
-    assert!(assets.resolve_music_file("upperonly.wav").is_some());
+    // MUSIC fallback directory on a case-sensitive filesystem.
+    let fallback_dir = TempDir::new("assets-music-fallback");
+    let fallback_root = fallback_dir.path();
+    fs::create_dir_all(fallback_root.join("data/wavs/MUSIC")).expect("dirs");
+    fs::write(fallback_root.join("data/wavs/MUSIC/UpperOnly.wav"), b"x").expect("music");
+    let fallback_assets = AudioAssets::new(fallback_root);
+    assert!(
+        fallback_assets
+            .resolve_music_file("upperonly.wav")
+            .is_some()
+    );
+    assert!(
+        fallback_assets
+            .resolve_music_file("UPPERONLY.WAV")
+            .is_some()
+    );
 }
 
 #[test]
@@ -882,12 +894,11 @@ fn audio_samples_off_blocks_new_game_sfx_but_not_music_or_voice() {
     );
 
     assert_eq!(engine.set_samples_off(false), ActionOutcome::Done);
-    assert_eq!(
+    assert!(
         engine
             .play_sfx("allowed.wav", SfxPlayOptions::listener())
             .slot()
-            .is_some(),
-        true
+            .is_some()
     );
 }
 
@@ -1117,7 +1128,7 @@ fn audio_attach_entries_trigger_by_target_and_respect_capacity() {
     );
     assert_eq!(engine.attached_len(), 3);
     let snapshot = engine.snapshot();
-    assert_eq!(snapshot.attached[0].looped, true);
+    assert!(snapshot.attached[0].looped);
     assert_eq!(snapshot.attached[1].percent, 25);
     assert_eq!(snapshot.attached[2].target, SfxTarget::CurrentCell);
 
@@ -1216,7 +1227,7 @@ fn audio_music_play_loop_finish_and_backend_events() {
     assert!(!music.looped);
     assert_eq!(music.duration_ms, Some(200));
     assert_close(music.volume, 1.0, "music volume");
-    assert_eq!(engine.snapshot().speaking, false);
+    assert!(!engine.snapshot().speaking);
 
     let kinds = engine
         .events()
@@ -1872,15 +1883,14 @@ fn audio_music_voice_and_predicate_commands() {
             .expect("looped music"),
         CommandOutcome::Done
     );
-    assert_eq!(
+    assert!(
         engine
             .snapshot()
             .music
             .expect("music")
             .pending
             .expect("pending")
-            .looped,
-        true
+            .looped
     );
     engine.advance(600);
     assert_eq!(engine.snapshot().music.expect("music2").name, "theme2.wav");
@@ -1950,13 +1960,12 @@ fn audio_music_voice_and_predicate_commands() {
             .to_string()
             .contains("expects 1 or 2")
     );
-    assert_eq!(
+    assert!(
         engine
             .handle_command("Say", "a b c")
             .expect_err("say extra args")
             .to_string()
-            .contains("expects 1 or 2"),
-        true
+            .contains("expects 1 or 2")
     );
 
     assert_eq!(

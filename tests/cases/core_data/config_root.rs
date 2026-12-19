@@ -428,4 +428,3 @@ fn optional_checks_and_reference_reads_are_read_only() {
 
     assert_eq!(before, snapshot_tree(&root));
 }
-

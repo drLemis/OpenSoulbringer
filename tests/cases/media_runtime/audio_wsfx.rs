@@ -1,4 +1,4 @@
-use crate::common::{area_record, Fixture};
+use crate::common::{Fixture, area_record};
 use opensoulbringer::audio::{AudioEventKind, MusicStopReason, SfxTarget};
 use opensoulbringer::session::{GameSession, SessionConfig};
 
@@ -57,7 +57,14 @@ fn session_wsfx_schedules_areas_attached_and_missing_assets() {
             "rand.wav outside demo 2 1 55\n",
         ),
     );
-    for name in ["emit.wav", "amb.wav", "spotemit.wav", "rand.wav", "attach.wav", "cell.wav"] {
+    for name in [
+        "emit.wav",
+        "amb.wav",
+        "spotemit.wav",
+        "rand.wav",
+        "attach.wav",
+        "cell.wav",
+    ] {
         write_wav(&fixture, &format!("data/wavs/{name}"));
     }
 
@@ -80,7 +87,12 @@ fn session_wsfx_schedules_areas_attached_and_missing_assets() {
             .any(|slot| slot.name == "amb.wav" && slot.looped && slot.percent == 60),
         "ambient loop starts on area entry"
     );
-    assert!(!snapshot.sfx_slots.iter().any(|slot| slot.name == "missing.wav"));
+    assert!(
+        !snapshot
+            .sfx_slots
+            .iter()
+            .any(|slot| slot.name == "missing.wav")
+    );
     assert!(
         session
             .audio()
@@ -104,8 +116,18 @@ fn session_wsfx_schedules_areas_attached_and_missing_assets() {
             .expect("place spot_in")
     );
     let snapshot = session.audio_snapshot();
-    assert!(snapshot.sfx_slots.iter().any(|slot| slot.name == "attach.wav"));
-    assert!(snapshot.sfx_slots.iter().any(|slot| slot.name == "spotemit.wav"));
+    assert!(
+        snapshot
+            .sfx_slots
+            .iter()
+            .any(|slot| slot.name == "attach.wav")
+    );
+    assert!(
+        snapshot
+            .sfx_slots
+            .iter()
+            .any(|slot| slot.name == "spotemit.wav")
+    );
     assert!(
         !snapshot.sfx_slots.iter().any(|slot| slot.name == "amb.wav"),
         "ambient loop stops after leaving its area"
@@ -165,7 +187,10 @@ fn session_music_fade_and_dialogue_skip_forward_clean_stop_events() {
     write_wav(&fixture, "data/wavs/music/next.wav");
     let mut session =
         GameSession::new(SessionConfig::new(&fixture.root).with_seed(7)).expect("session");
-    assert_eq!(session.audio_mut().play_music("theme.wav"), opensoulbringer::audio::ActionOutcome::Done);
+    assert_eq!(
+        session.audio_mut().play_music("theme.wav"),
+        opensoulbringer::audio::ActionOutcome::Done
+    );
     assert_eq!(
         session.audio_mut().play_looped_music("next.wav"),
         opensoulbringer::audio::ActionOutcome::Done
@@ -185,8 +210,14 @@ fn session_music_fade_and_dialogue_skip_forward_clean_stop_events() {
         }
     )));
 
-    session.dialogue_mut().say("as0001", None).expect("start dialogue");
-    assert!(session.audio_mut().say("as0001", Some(500)) == opensoulbringer::audio::VoiceCommandOutcome::WaitForVoice);
+    session
+        .dialogue_mut()
+        .say("as0001", None)
+        .expect("start dialogue");
+    assert!(
+        session.audio_mut().say("as0001", Some(500))
+            == opensoulbringer::audio::VoiceCommandOutcome::WaitForVoice
+    );
     assert!(session.skip_speech());
     session.tick();
     assert!(!session.audio().is_speaking());

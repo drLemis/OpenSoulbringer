@@ -9,12 +9,12 @@ mod app_settings;
 mod cli;
 #[path = "cases/ui_text_cli/inspect_cli.rs"]
 mod inspect_cli;
+#[path = "cases/ui_text_cli/launcher.rs"]
+mod launcher;
 #[path = "cases/ui_text_cli/launcher_cli.rs"]
 mod launcher_cli;
 #[path = "cases/ui_text_cli/launcher_setup.rs"]
 mod launcher_setup;
-#[path = "cases/ui_text_cli/launcher.rs"]
-mod launcher;
 #[path = "cases/ui_text_cli/manual_input.rs"]
 mod manual_input;
 #[path = "cases/ui_text_cli/manual_parity.rs"]

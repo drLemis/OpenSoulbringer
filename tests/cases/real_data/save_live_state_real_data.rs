@@ -1,20 +1,10 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
+use opensoulbringer::entity::WorldPosition;
+use opensoulbringer::save::live_state_path;
+use opensoulbringer::session::{GameSession, SessionConfig};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use crate::common::Fixture;
-use opensoulbringer::entity::{
-    AiBehaviorMode, Alignment, CharacterSpawn, WalkMode as EntityWalkMode, WorldPosition,
-};
-use opensoulbringer::save::{
-    DoorKeyEntry, LIVE_STATE_FILE_NAME, LiveState, SaveError, WriteOptions, backup_file_path,
-    decode_door_keys_payload, encode_door_keys_payload, live_state_path, write_save_files_to_dir,
-};
-use opensoulbringer::session::{
-    GameSession, PendingWaitSnapshot, PlayerAttackOutcome, SessionConfig, SessionError,
-};
+use std::path::PathBuf;
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")

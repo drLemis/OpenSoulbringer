@@ -119,7 +119,7 @@ fn world_loads_synthetic_map_and_parses_all_files() {
     assert!(world.walkable(0, 0));
     assert!(!world.walkable(1, 1));
     assert!(!world.walkable(5, 0));
-    assert!(world.walkable_at(300, 400) == false);
+    assert!(!world.walkable_at(300, 400));
     assert!(world.walkable_at(10, 10));
 
     assert_eq!(
@@ -476,7 +476,7 @@ fn errors_are_clear_for_missing_and_bad_files() {
     );
 
     let fixture = Fixture::new();
-    fixture.overwrite("levels/demo/demo.map", &vec![0u8; 100]);
+    fixture.overwrite("levels/demo/demo.map", &[0u8; 100]);
     let err = WorldMap::load_identifier(&fixture.root, "demo", Some(&load_nwobj(&fixture.root)))
         .expect_err("truncated map");
     assert!(matches!(err, WorldError::InvalidMapData { .. }));

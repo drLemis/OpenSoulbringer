@@ -95,7 +95,9 @@ fn fixture() -> Fixture {
             0,
             "Fire",
         ),
-        action_line(900, "bow", "shoot", "MSL", 0, 1, "MSP_BOW1", 400, 8, 0, "Arrows"),
+        action_line(
+            900, "bow", "shoot", "MSL", 0, 1, "MSP_BOW1", 400, 8, 0, "Arrows",
+        ),
     ];
     for offset in 0..6 {
         let id = 512 + offset;
@@ -241,8 +243,14 @@ fn sidebar_populates_six_categories_limits_and_invokes_selected_actions() {
         vec!["ptn_heal_l", "mscroll_fireball"]
     );
     assert_eq!(categories[&SidebarCategory::RangedWeapons][0].name, "bow");
-    assert_eq!(categories[&SidebarCategory::Miscellaneous][0].name, "allis_key");
-    assert_eq!(categories[&SidebarCategory::MagicBooks][0].name, "trinkets_book");
+    assert_eq!(
+        categories[&SidebarCategory::Miscellaneous][0].name,
+        "allis_key"
+    );
+    assert_eq!(
+        categories[&SidebarCategory::MagicBooks][0].name,
+        "trinkets_book"
+    );
 
     // Six weapon records in actions.dat collapse to the manual maximum of 5.
     let knife = &categories[&SidebarCategory::MeleeWeapons][0];
@@ -254,11 +262,18 @@ fn sidebar_populates_six_categories_limits_and_invokes_selected_actions() {
     );
     let bow = &categories[&SidebarCategory::RangedWeapons][0].actions()[0];
     assert!(bow.markers.contains(&ActionMarker::Targeted));
-    assert!(bow.markers.contains(&ActionMarker::Damage(DamageMarker::Pierce)));
+    assert!(
+        bow.markers
+            .contains(&ActionMarker::Damage(DamageMarker::Pierce))
+    );
     let spell = &categories[&SidebarCategory::MagicBooks][0].actions()[0];
     assert_eq!(spell.action_id, Some(297));
     assert!(spell.markers.contains(&ActionMarker::Targeted));
-    assert!(spell.markers.contains(&ActionMarker::Element(MagicElement::Fire)));
+    assert!(
+        spell
+            .markers
+            .contains(&ActionMarker::Element(MagicElement::Fire))
+    );
     assert!(spell.enabled);
 
     // Deterministic category selection, highlight, and object cycling.
@@ -268,7 +283,10 @@ fn sidebar_populates_six_categories_limits_and_invokes_selected_actions() {
         SidebarCategory::MeleeWeapons
     );
     assert_eq!(
-        session.action_sidebar().current_object().map(|o| o.name.as_str()),
+        session
+            .action_sidebar()
+            .current_object()
+            .map(|o| o.name.as_str()),
         Some("knife")
     );
     assert!(session.select_sidebar_action_index(1));
@@ -279,22 +297,34 @@ fn sidebar_populates_six_categories_limits_and_invokes_selected_actions() {
 
     session.select_sidebar_category(InputAction::SelectFood);
     assert_eq!(
-        session.action_sidebar().current_object().map(|o| o.name.as_str()),
+        session
+            .action_sidebar()
+            .current_object()
+            .map(|o| o.name.as_str()),
         Some("apple")
     );
     assert!(session.cycle_sidebar_object(1));
     assert_eq!(
-        session.action_sidebar().current_object().map(|o| o.name.as_str()),
+        session
+            .action_sidebar()
+            .current_object()
+            .map(|o| o.name.as_str()),
         Some("bread")
     );
     assert!(session.cycle_sidebar_object(1));
     assert_eq!(
-        session.action_sidebar().current_object().map(|o| o.name.as_str()),
+        session
+            .action_sidebar()
+            .current_object()
+            .map(|o| o.name.as_str()),
         Some("apple")
     );
     assert!(session.cycle_sidebar_object(-1));
     assert_eq!(
-        session.action_sidebar().current_object().map(|o| o.name.as_str()),
+        session
+            .action_sidebar()
+            .current_object()
+            .map(|o| o.name.as_str()),
         Some("bread")
     );
 
@@ -393,7 +423,10 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
     for action in &combo.actions {
         assert_eq!(action.action_id, Some(512));
         assert_eq!(action.object_id.as_deref(), Some("knife"));
-        assert_eq!(action.markers, vec![ActionMarker::Damage(DamageMarker::Cut)]);
+        assert_eq!(
+            action.markers,
+            vec![ActionMarker::Damage(DamageMarker::Cut)]
+        );
     }
     // Combo rows are mirrored into marked MacroStore entries.
     assert!(
@@ -407,7 +440,10 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
     );
 
     // Outside combat the combo button refuses to start.
-    assert_eq!(session.activate_combo_button(0), ComboButtonOutcome::NotInCombat);
+    assert_eq!(
+        session.activate_combo_button(0),
+        ComboButtonOutcome::NotInCombat
+    );
     assert_eq!(session.combo_editor().current_combo().actions.len(), 2);
 
     expect_selected(session.target_select("BRIGAND"), "BRIGAND");
@@ -428,10 +464,7 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
             .filter(|event| {
                 matches!(
                     event,
-                    CombatEvent::ActionAttackStarted {
-                        action_id: 512,
-                        ..
-                    }
+                    CombatEvent::ActionAttackStarted { action_id: 512, .. }
                 )
             })
             .count();
@@ -439,14 +472,20 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
             break;
         }
     }
-    assert!(starts >= 3, "loop did not wrap to the first action ({starts})");
+    assert!(
+        starts >= 3,
+        "loop did not wrap to the first action ({starts})"
+    );
     assert!(session.active_combo().is_some(), "loop keeps running");
     let hp_mid = session
         .entities()
         .find_character(brigand)
         .expect("BRIGAND")
         .hp;
-    assert!(hp_mid < 300 && hp_mid > 0, "target should still be alive: {hp_mid}");
+    assert!(
+        hp_mid < 300 && hp_mid > 0,
+        "target should still be alive: {hp_mid}"
+    );
 
     // Target death stops the loop.
     session
@@ -466,10 +505,7 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
         .filter(|event| {
             matches!(
                 event,
-                CombatEvent::ActionAttackStarted {
-                    action_id: 512,
-                    ..
-                }
+                CombatEvent::ActionAttackStarted { action_id: 512, .. }
             )
         })
         .count();
@@ -482,10 +518,7 @@ fn quickstart_brigand_basher_combo_builds_loops_executes_and_stops_on_death() {
         .filter(|event| {
             matches!(
                 event,
-                CombatEvent::ActionAttackStarted {
-                    action_id: 512,
-                    ..
-                }
+                CombatEvent::ActionAttackStarted { action_id: 512, .. }
             )
         })
         .count();
@@ -614,7 +647,8 @@ fn combo_editor_and_hud_views_reflect_live_sidebar_and_combos() {
         .expect("loop");
     session.persist_combo_editor();
     for index in 1..10 {
-        let combo = opensoulbringer::app::parity::ComboDefinition::new(format!("Combo{}", index + 1));
+        let combo =
+            opensoulbringer::app::parity::ComboDefinition::new(format!("Combo{}", index + 1));
         session.combo_editor_mut().add_combo(combo);
     }
     session.persist_combo_editor();

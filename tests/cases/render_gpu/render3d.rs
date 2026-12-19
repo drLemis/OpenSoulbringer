@@ -260,10 +260,7 @@ fn hidden_cell_flag_skips_terrain_and_special_geometry() {
     assert!(hidden_world.walkable(hidden_x as u32, hidden_y as u32));
     assert!(
         hidden_world
-            .height_at(
-                hidden_x as i32 * 256 + 128,
-                hidden_y as i32 * 256 + 128
-            )
+            .height_at(hidden_x as i32 * 256 + 128, hidden_y as i32 * 256 + 128)
             .is_some()
     );
 
@@ -677,7 +674,10 @@ fn ty7_parser_frame_selection_and_character_layout() {
 
 fn four_view_head_profile() -> CharacterProfile {
     let mut text = String::from("renders=0004\r\nflags=0000\r\n");
-    for (index, rotation) in [0.0f32, PI / 2.0, PI, 3.0 * PI / 2.0].into_iter().enumerate() {
+    for (index, rotation) in [0.0f32, PI / 2.0, PI, 3.0 * PI / 2.0]
+        .into_iter()
+        .enumerate()
+    {
         let tpage = 40 + index as u32;
         let u0 = 10.0 + index as f32 * 40.0;
         let u1 = u0 + 30.0;
@@ -728,40 +728,22 @@ fn ty7_rotation_selects_front_back_and_profile_views() {
             angle_close(selection, expected_rotation),
             "facing {facing}: selection {selection} != {expected_rotation}"
         );
-        let quads = compose_character_quads(
-            &profile,
-            &skeleton,
-            position,
-            facing,
-            camera,
-            (640, 480),
-        );
+        let quads =
+            compose_character_quads(&profile, &skeleton, position, facing, camera, (640, 480));
         assert_eq!(quads.len(), 1);
         assert_eq!(quads[0].part, "head");
         assert_eq!(quads[0].page_slot, page_slot, "facing {facing}");
         assert_eq!(
             quads,
-            compose_character_quads(
-                &profile,
-                &skeleton,
-                position,
-                facing,
-                camera,
-                (640, 480),
-            ),
+            compose_character_quads(&profile, &skeleton, position, facing, camera, (640, 480),),
             "head orientation frame must be deterministic"
         );
 
         // The animated composition path (rest capture skeleton, no mcap)
         // selects the same rotation view.
         let pose = CharacterAnimationPose::idle(facing, 1.9635);
-        let animated = compose_character_sprites_animated(
-            &profile,
-            &pose,
-            position,
-            camera,
-            (640, 480),
-        );
+        let animated =
+            compose_character_sprites_animated(&profile, &pose, position, camera, (640, 480));
         assert_eq!(animated.len(), 1);
         assert_eq!(animated[0].page_slot, page_slot, "animated facing {facing}");
     }
@@ -806,7 +788,9 @@ fn skeleton_facing_rotates_capture_axes_and_head_bone() {
     points[0] = [10.0, 100.0, 20.0];
     let skeleton = CharacterSkeleton::from_points(points);
     let rig = SkeletonRig::humanoid();
-    let (p3, p2) = skeleton.part_bone_with_rig(&rig, "head").expect("head bone");
+    let (p3, p2) = skeleton
+        .part_bone_with_rig(&rig, "head")
+        .expect("head bone");
     assert_eq!(p3, [0.0, 0.0, 0.0]);
     assert_eq!(p2, [10.0, 100.0, 20.0]);
     let (world_p3, world_p2) = skeleton
@@ -982,8 +966,16 @@ fn idle_uses_source_standing_capture_not_forward_leaning_start() {
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
     assert_eq!(idle.clip_kind, AnimationClipKind::Idle);
     let skeleton = profile.sample_skeleton(&idle);
-    assert!((skeleton.points[0][1] - 280.0).abs() < 1e-3, "{:?}", skeleton.points[0]);
-    assert!((skeleton.points[3][1] - 240.0).abs() < 1e-3, "{:?}", skeleton.points[3]);
+    assert!(
+        (skeleton.points[0][1] - 280.0).abs() < 1e-3,
+        "{:?}",
+        skeleton.points[0]
+    );
+    assert!(
+        (skeleton.points[3][1] - 240.0).abs() < 1e-3,
+        "{:?}",
+        skeleton.points[3]
+    );
     assert!(skeleton.points[0][0].abs() < 1e-4);
     assert!(skeleton.points[3][0].abs() < 1e-4);
 
@@ -999,7 +991,11 @@ fn idle_uses_source_standing_capture_not_forward_leaning_start() {
     let fallback_fixture = Fixture::new();
     let fallback_profile = write_source_humanoid_profile(&fallback_fixture);
     let fallback = fallback_profile.sample_skeleton(&idle);
-    assert!((fallback.points[0][1] - 300.0).abs() < 1e-3, "{:?}", fallback.points[0]);
+    assert!(
+        (fallback.points[0][1] - 300.0).abs() < 1e-3,
+        "{:?}",
+        fallback.points[0]
+    );
     assert_ne!(fallback, skeleton);
 }
 
@@ -1009,14 +1005,8 @@ fn upright_idle_skeleton_projects_upright_body_and_head_quads() {
     let profile = write_source_humanoid_profile(&fixture);
     let skeleton = CharacterSkeleton::rest();
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
-    let quads = compose_character_quads(
-        &profile,
-        &skeleton,
-        [0.0, 0.0, 0.0],
-        PI,
-        camera,
-        (640, 480),
-    );
+    let quads =
+        compose_character_quads(&profile, &skeleton, [0.0, 0.0, 0.0], PI, camera, (640, 480));
     let tilt_deg = |part: &str| {
         let quad = quads.iter().find(|quad| quad.part == part).expect(part);
         let top = [
@@ -1027,7 +1017,10 @@ fn upright_idle_skeleton_projects_upright_body_and_head_quads() {
             (quad.screen[2][0] + quad.screen[3][0]) * 0.5,
             (quad.screen[2][1] + quad.screen[3][1]) * 0.5,
         ];
-        (top[0] - bottom[0]).atan2(bottom[1] - top[1]).to_degrees().abs()
+        (top[0] - bottom[0])
+            .atan2(bottom[1] - top[1])
+            .to_degrees()
+            .abs()
     };
     assert!(tilt_deg("body") < 1.0, "body tilt {}", tilt_deg("body"));
     assert!(tilt_deg("head") < 2.0, "head tilt {}", tilt_deg("head"));
@@ -1038,20 +1031,20 @@ fn upright_idle_skeleton_projects_upright_body_and_head_quads() {
     leaned_points[3][0] = 14.0;
     leaned_points[0][0] = 22.0;
     let leaned = CharacterSkeleton::from_points(leaned_points);
-    let leaned_quads = compose_character_quads(
-        &profile,
-        &leaned,
-        [0.0, 0.0, 0.0],
-        PI,
-        camera,
-        (640, 480),
-    );
-    let leaned_quad = leaned_quads.iter().find(|quad| quad.part == "body").expect("body");
+    let leaned_quads =
+        compose_character_quads(&profile, &leaned, [0.0, 0.0, 0.0], PI, camera, (640, 480));
+    let leaned_quad = leaned_quads
+        .iter()
+        .find(|quad| quad.part == "body")
+        .expect("body");
     let top_x = (leaned_quad.screen[0][0] + leaned_quad.screen[1][0]) * 0.5;
     let bottom_x = (leaned_quad.screen[2][0] + leaned_quad.screen[3][0]) * 0.5;
     let top_y = (leaned_quad.screen[0][1] + leaned_quad.screen[1][1]) * 0.5;
     let bottom_y = (leaned_quad.screen[2][1] + leaned_quad.screen[3][1]) * 0.5;
-    let leaned_tilt = (top_x - bottom_x).atan2(bottom_y - top_y).to_degrees().abs();
+    let leaned_tilt = (top_x - bottom_x)
+        .atan2(bottom_y - top_y)
+        .to_degrees()
+        .abs();
     assert!(leaned_tilt > 5.0, "leaned body tilt {leaned_tilt}");
 }
 
@@ -1231,8 +1224,8 @@ fn character_quads_halve_when_camera_distance_doubles_and_near_clip_rejects_part
 fn write_source_humanoid_profile(fixture: &Fixture) -> CharacterProfile {
     fixture.write_synthetic_mcap();
     for part in [
-        "HEAD", "BODY", "ULEG", "LLEG", "FOOT", "RULEG", "RLLEG", "RFOOT", "UARM", "LARM",
-        "RUARM", "RLARM",
+        "HEAD", "BODY", "ULEG", "LLEG", "FOOT", "RULEG", "RLLEG", "RFOOT", "UARM", "LARM", "RUARM",
+        "RLARM",
     ] {
         fixture.write_text(
             &format!("levels/demo/DP1/Brigand1/{part}.ty7"),
@@ -1249,7 +1242,10 @@ fn animation_pose_skeleton_walk_attack_and_capture_are_deterministic() {
 
     let fixture = Fixture::new();
     let profile = write_source_humanoid_profile(&fixture);
-    assert!(profile.motion.is_some(), "synthetic mcap must be discovered");
+    assert!(
+        profile.motion.is_some(),
+        "synthetic mcap must be discovered"
+    );
     let rig = profile.rig();
     assert_eq!(rig.limbs.len(), 14);
 
@@ -1263,7 +1259,10 @@ fn animation_pose_skeleton_walk_attack_and_capture_are_deterministic() {
     let skeleton_a = profile.sample_skeleton(&walk_a);
     let skeleton_b = profile.sample_skeleton(&walk_b);
     assert_eq!(skeleton_a, profile.sample_skeleton(&walk_a));
-    assert_ne!(skeleton_a, skeleton_b, "walk frames sample different capture frames");
+    assert_ne!(
+        skeleton_a, skeleton_b,
+        "walk frames sample different capture frames"
+    );
     assert_ne!(skeleton_a, CharacterSkeleton::rest());
     let (p3, p2) = skeleton_a
         .part_bone_with_rig(&rig, "uleg")
@@ -1277,7 +1276,10 @@ fn animation_pose_skeleton_walk_attack_and_capture_are_deterministic() {
     let attack_start = profile.sample_skeleton(&attack);
     attack.frame_index = 2;
     let attack_mid = profile.sample_skeleton(&attack);
-    assert_ne!(attack_mid, attack_start, "attack midpoint changes capture pose");
+    assert_ne!(
+        attack_mid, attack_start,
+        "attack midpoint changes capture pose"
+    );
     attack.frame_index = 3;
     let attack_end = profile.sample_skeleton(&attack);
     assert_ne!(attack_end, attack_start);
@@ -1337,7 +1339,10 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
                 camera,
                 (640, 480),
             );
-            assert!(!composed.is_empty(), "{kind:?} frame {frame_index} produced quads");
+            assert!(
+                !composed.is_empty(),
+                "{kind:?} frame {frame_index} produced quads"
+            );
             assert_eq!(
                 skeleton,
                 profile.sample_skeleton(&pose),
@@ -1386,7 +1391,10 @@ fn animation_clips_change_skeleton_and_composed_quads_across_frames() {
     walk.frame_count = 6;
     let mut run = walk.clone();
     run.clip_kind = AnimationClipKind::Run;
-    assert_ne!(profile.sample_skeleton(&walk), profile.sample_skeleton(&run));
+    assert_ne!(
+        profile.sample_skeleton(&walk),
+        profile.sample_skeleton(&run)
+    );
     assert_ne!(
         compose_character_sprites_animated(&profile, &walk, [0.0, 0.0, 0.0], camera, (640, 480)),
         compose_character_sprites_animated(&profile, &run, [0.0, 0.0, 0.0], camera, (640, 480))
@@ -1402,7 +1410,10 @@ fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
     let rig = profile.rig();
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
-    assert_eq!(profile.sample_skeleton(&idle), profile.sample_skeleton(&idle));
+    assert_eq!(
+        profile.sample_skeleton(&idle),
+        profile.sample_skeleton(&idle)
+    );
     assert_ne!(profile.sample_skeleton(&idle), CharacterSkeleton::rest());
 
     let mut walk = idle.clone();
@@ -1450,9 +1461,7 @@ fn animation_pose_uses_skeleton_bones_not_procedural_part_offsets() {
 
 #[test]
 fn proportions_and_breath_modifiers_match_source_formulas() {
-    use opensoulbringer::render3d::skeleton::{
-        Proportions, apply_breath, breath_factor,
-    };
+    use opensoulbringer::render3d::skeleton::{Proportions, apply_breath, breath_factor};
 
     let mut points = CharacterSkeleton::rest().points;
     let base = points;
@@ -1509,9 +1518,7 @@ fn proportions_and_breath_modifiers_match_source_formulas() {
     .apply(&mut upper, 0);
     let anchor = base[4];
     let target = base[0];
-    assert!(
-        (upper[0][1] - (anchor[1] + 1.2 * (target[1] - anchor[1]))).abs() < 1e-4
-    );
+    assert!((upper[0][1] - (anchor[1] + 1.2 * (target[1] - anchor[1]))).abs() < 1e-4);
     assert_eq!(upper[13], base[13]);
 
     // Breathing factor matches 0x10033f40 exactly at key triangle ticks.
@@ -1523,7 +1530,10 @@ fn proportions_and_breath_modifiers_match_source_formulas() {
     apply_breath(&mut breathing, 1.01);
     assert!((breathing[3][0] - (before[3][0] * 1.01 + before[4][0] * -0.01)).abs() < 1e-3);
     assert_eq!(breathing[4], before[4], "pelvis is the breathing anchor");
-    assert_eq!(breathing[11], before[11], "breathing table leaves legs fixed");
+    assert_eq!(
+        breathing[11], before[11],
+        "breathing table leaves legs fixed"
+    );
 }
 
 fn test_sprite_quad(
@@ -1562,25 +1572,14 @@ fn character_shading_uses_retail_ramp_and_minus_128_skips_character() {
     let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
     let mut pose = CharacterAnimationPose::idle(0.0, 1.9635);
     pose.shade = 64;
-    let shaded = compose_character_sprites_animated(
-        &profile,
-        &pose,
-        [0.0, 0.0, 0.0],
-        camera,
-        (640, 480),
-    );
+    let shaded =
+        compose_character_sprites_animated(&profile, &pose, [0.0, 0.0, 0.0], camera, (640, 480));
     assert!(!shaded.is_empty());
     assert!(shaded.iter().all(|quad| quad.shade == 64));
     pose.shade = -128;
     assert!(
-        compose_character_sprites_animated(
-            &profile,
-            &pose,
-            [0.0, 0.0, 0.0],
-            camera,
-            (640, 480)
-        )
-        .is_empty(),
+        compose_character_sprites_animated(&profile, &pose, [0.0, 0.0, 0.0], camera, (640, 480))
+            .is_empty(),
         "the original renderer drops the whole character at shade -128"
     );
 
@@ -1596,7 +1595,11 @@ fn character_shading_uses_retail_ramp_and_minus_128_skips_character() {
     shaded.shade = -64;
     renderer.begin_frame().expect("begin frame");
     renderer.clear(Color::BLACK).expect("clear");
-    assert!(cache.draw_quad(&mut renderer, &shaded).expect("shaded draw"));
+    assert!(
+        cache
+            .draw_quad(&mut renderer, &shaded)
+            .expect("shaded draw")
+    );
     let frame = renderer.end_frame().expect("end frame");
     let pixel = frame.pixel(260, 210).expect("center pixel");
     let expected = shade_color(-64, ShadeOptions::retail()).to_rgba();
@@ -1795,9 +1798,7 @@ fn snow_overlay_covers_full_output_proportionally_at_multiple_sizes() {
                 }
                 bounds = Some(match bounds {
                     None => (x, y, x, y),
-                    Some((bx0, by0, bx1, by1)) => {
-                        (bx0.min(x), by0.min(y), bx1.max(x), by1.max(y))
-                    }
+                    Some((bx0, by0, bx1, by1)) => (bx0.min(x), by0.min(y), bx1.max(x), by1.max(y)),
                 });
             }
         }
@@ -1837,11 +1838,7 @@ fn snow_overlay_covers_full_output_proportionally_at_multiple_sizes() {
         renderer.begin_frame().expect("begin frame");
         renderer.clear(Color::BLACK).expect("clear frame");
         draw_snow_overlay(renderer, options).expect("draw snow overlay");
-        renderer
-            .end_frame()
-            .expect("end frame")
-            .pixels()
-            .to_vec()
+        renderer.end_frame().expect("end frame").pixels().to_vec()
     };
     let frame_a = render_snow(&mut renderer, &snow);
     let frame_b = render_snow(&mut renderer, &snow);

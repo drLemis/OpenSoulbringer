@@ -1,16 +1,9 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::fs;
-use std::path::PathBuf;
-use crate::common::Fixture;
-use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::dialogue::Profile;
-use opensoulbringer::entity::{
-    CharacterDefinition, CharacterId, CharacterSpawn, EP_LEVEL_THRESHOLDS, EntityStore,
-    ObjectSpawn, WorldPosition, ep_level_threshold,
-};
+use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::session::{GameSession, SessionConfig};
+use std::path::PathBuf;
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")

@@ -66,7 +66,11 @@ impl StreamingResampler {
         }
         for frame in samples.chunks_exact(self.channels) {
             let left = frame[0];
-            let right = if self.channels > 1 { frame[1] } else { frame[0] };
+            let right = if self.channels > 1 {
+                frame[1]
+            } else {
+                frame[0]
+            };
             self.pending.push_back([left, right]);
         }
         self.produce(out);
@@ -189,7 +193,9 @@ impl PcmStreamQueue {
         if state.stopped || stop.load(Ordering::Relaxed) {
             return false;
         }
-        state.samples.extend(samples.iter().copied().take(frames * 2));
+        state
+            .samples
+            .extend(samples.iter().copied().take(frames * 2));
         state.written_frames = state.written_frames.saturating_add(frames as u64);
         self.space.notify_all();
         true
@@ -204,9 +210,7 @@ impl PcmStreamQueue {
             if late > 0 {
                 state.samples.drain(..late * 2);
                 state.base_frame = state.base_frame.saturating_add(late as u64);
-                state.late_frames_dropped = state
-                    .late_frames_dropped
-                    .saturating_add(late as u64);
+                state.late_frames_dropped = state.late_frames_dropped.saturating_add(late as u64);
                 self.space.notify_all();
             }
         }

@@ -1836,15 +1836,12 @@ impl TerrainView {
                 }
             };
             pose.shade = match world {
-                Some(world) => character_world_shade(
-                    world,
-                    self.camera,
-                    position,
-                    character.unknown_a8,
-                    true,
-                ),
-                None => ((((character.unknown_a8 >> 8) & 0xff) as u8 as i8) as i32)
-                    .clamp(-128, 127),
+                Some(world) => {
+                    character_world_shade(world, self.camera, position, character.unknown_a8, true)
+                }
+                None => {
+                    ((((character.unknown_a8 >> 8) & 0xff) as u8 as i8) as i32).clamp(-128, 127)
+                }
             };
             let quads = {
                 let Some(Ok(profile)) = self.follow_profile_cache.get(&location.dir) else {

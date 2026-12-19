@@ -1,12 +1,10 @@
 //! Phase 7 P7.2 deterministic replay event, screen, and menu-capture tests.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
 
 use crate::common::{
-    Fixture, binary, build_test_font, png_dimensions, run_replay, stderr, utf16le_bom,
-    write_inputs,
+    Fixture, build_test_font, png_dimensions, run_replay, stderr, utf16le_bom, write_inputs,
 };
 use opensoulbringer::app::replay_input::{ReplayEvent, ReplayScript, ScreenName};
 use opensoulbringer::app::screens::{
@@ -15,7 +13,7 @@ use opensoulbringer::app::screens::{
 use opensoulbringer::config::CliOverrides;
 use opensoulbringer::inventory::{EQUIP_SLOT_HEAD, ItemId};
 use opensoulbringer::session::{GameSession, SessionConfig};
-use opensoulbringer::text::{FNT_RECORD_MARKER, FNT_RECORD_TAIL, PAGE_FILE_BYTES, PALETTE_BYTES};
+use opensoulbringer::text::{PAGE_FILE_BYTES, PALETTE_BYTES};
 use serde_json::Value;
 
 fn write_obj_line(
@@ -328,7 +326,6 @@ fn screen_transitions_and_session_item_apis_are_deterministic() {
         "equip changes equipment state"
     );
 }
-
 
 #[test]
 fn menu_and_gameplay_screen_replay_events_obey_tick_boundaries() {
@@ -786,7 +783,11 @@ fn manual_save_and_load_screens_require_confirmation_and_type_custom_name() {
             "--quiet",
         ],
     );
-    assert!(output.status.success(), "base save failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "base save failed: {}",
+        stderr(&output)
+    );
 
     let load_inputs = write_inputs(
         &fixture,
@@ -814,7 +815,11 @@ fn manual_save_and_load_screens_require_confirmation_and_type_custom_name() {
             "--quiet",
         ],
     );
-    assert!(output.status.success(), "manual load failed: {}", stderr(&output));
+    assert!(
+        output.status.success(),
+        "manual load failed: {}",
+        stderr(&output)
+    );
     let declined = read_json(&load_out.join("checkpoint_2.json"));
     assert_eq!(declined["screens"]["open_screens"][0], "load");
     assert_eq!(declined["screens"]["in_game"], false);

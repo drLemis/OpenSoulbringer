@@ -1,35 +1,17 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
-use crate::common::{
-    Fixture, binary, render_scene, run_replay, session_with_demo, stderr, terrain_fixture,
-    write_synthetic_terrain_assets,
-};
+use crate::common::render_scene;
 use opensoulbringer::animation::AnimationClipKind;
-use opensoulbringer::app::cli::PlayArgs;
-use opensoulbringer::app::input::{BindingMap, InputAction};
-use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
 use opensoulbringer::app::terrain::{
-    CameraPreference, CameraSource, CharacterProfileIndex, FOLLOW_CHARACTER_ELEVATION, TerrainView,
-    follow_camera, follow_camera_for_position, follow_camera_for_session,
-    follow_position_for_session, project_world_position, resolve_profile_for_character,
-    select_camera,
+    CharacterProfileIndex, FOLLOW_CHARACTER_ELEVATION, TerrainView, follow_position_for_session,
+    resolve_profile_for_character,
 };
-use opensoulbringer::combat::{AttackPhase, CombatEvent};
-use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
+use opensoulbringer::entity::WorldPosition;
 use opensoulbringer::render3d::{
-    CharacterAnimationPose, CharacterPages, CharacterProfile, CharacterSkeleton, Projection,
-    ScreenMapping, compose_character_sprites_animated, default_camera, quantize_rgb565_buffer,
+    CharacterAnimationPose, CharacterPages, CharacterProfile, compose_character_sprites_animated,
 };
-use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
-use opensoulbringer::session::{
-    GameSession, PLAYER_ATTACK_RANGE, PLAYER_INTERACT_RANGE, PlayerAttackOutcome,
-    PlayerInteractOutcome, SessionConfig,
-};
-use winit::keyboard::KeyCode;
+use opensoulbringer::renderer::{RenderConfig, Renderer};
+use opensoulbringer::session::{GameSession, SessionConfig};
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]

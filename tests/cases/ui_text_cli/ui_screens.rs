@@ -23,12 +23,11 @@ use opensoulbringer::renderer::{Color, RenderConfig, Renderer};
 use opensoulbringer::save::SaveDat;
 use opensoulbringer::session::{GameSession, SessionConfig};
 use opensoulbringer::text::{
-    BACK_BUTTON_RECT, FNT_RECORD_MARKER, FNT_RECORD_TAIL, MESSAGE_OK_RECT, OVERWRITE_NO_RECT,
-    OVERWRITE_YES_RECT, PAGE_FILE_BYTES, PALETTE_BYTES, PAUSE_QUIT_YES_RECT, TextUiAssets,
-    draw_character_screen, draw_credits_screen, draw_game_over_screen, draw_inventory_screen,
-    draw_journal_screen, draw_message_popup, draw_options_screen, draw_pause_screen,
-    draw_screen_background, draw_slot_list_screen, inventory_row_rect, journal_entry_rect,
-    options_line_rect, pause_menu_item_rect, slot_row_rect,
+    BACK_BUTTON_RECT, MESSAGE_OK_RECT, OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, PAGE_FILE_BYTES,
+    PALETTE_BYTES, PAUSE_QUIT_YES_RECT, TextUiAssets, draw_character_screen, draw_credits_screen,
+    draw_game_over_screen, draw_inventory_screen, draw_journal_screen, draw_message_popup,
+    draw_options_screen, draw_pause_screen, draw_screen_background, draw_slot_list_screen,
+    inventory_row_rect, journal_entry_rect, options_line_rect, pause_menu_item_rect, slot_row_rect,
 };
 use winit::keyboard::KeyCode;
 
@@ -402,11 +401,20 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
         };
         assert!(!state.overwrite.as_ref().unwrap().yes_selected);
     }
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert!(matches!(stack.top(), Some(Screen::LoadGame(state)) if state.overwrite.is_none()));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::None);
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(
         stack.handle_input(ScreenInput::Yes),
         ScreenOutcome::LoadSlot(0)
@@ -421,13 +429,19 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
     save_state.move_selection(-1);
     assert_eq!(save_state.selected, 0);
     stack.push(Screen::SaveGame(save_state));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     let Some(Screen::SaveGame(state)) = stack.top() else {
         panic!("save name entry");
     };
     assert!(state.name_entry.is_some());
     // Blank name stays in entry.
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert!(stack.top().is_some_and(
         |screen| matches!(screen, Screen::SaveGame(state) if state.name_entry.is_some())
     ));
@@ -443,7 +457,10 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
         assert_eq!(view.name_entry.as_ref().unwrap().name, "Tower Ru2");
     }
     // Submitting opens Yes/No save confirmation; No cancels without outcome.
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     {
         let Some(Screen::SaveGame(state)) = stack.top() else {
             panic!("save confirm");
@@ -452,16 +469,25 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
         assert_eq!(state.pending_name.as_deref(), Some("Tower Ru2"));
     }
     assert_eq!(stack.handle_input(ScreenInput::Left), ScreenOutcome::None);
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     let Some(Screen::SaveGame(state)) = stack.top() else {
         panic!("save screen");
     };
     assert!(state.overwrite.is_none());
     assert!(state.pending_name.is_none());
     // Enter again, type Final, confirm Yes -> SaveSlot with pending name.
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert!(stack.type_name_text("Final"));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(
         stack.handle_input(ScreenInput::Confirm),
         ScreenOutcome::SaveSlot(0)
@@ -476,7 +502,10 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
     );
     assert!(stack.name_entry_active());
     assert!(stack.type_name_text("Pointer"));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(
         stack.pointer_click(OVERWRITE_NO_RECT.x + 2.0, OVERWRITE_NO_RECT.y + 2.0),
         ScreenOutcome::None
@@ -486,7 +515,10 @@ fn slot_list_navigation_hit_testing_and_confirmation_flow() {
         ScreenOutcome::None
     );
     assert!(stack.type_name_text("Pointer"));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(
         stack.pointer_click(OVERWRITE_YES_RECT.x + 2.0, OVERWRITE_YES_RECT.y + 2.0),
         ScreenOutcome::SaveSlot(1)
@@ -545,10 +577,7 @@ item_tooltips = true
         option_value(&options, "Text Display").as_deref(),
         Some("Medium")
     );
-    assert_eq!(
-        option_value(&options, "Always Run").as_deref(),
-        Some("Off")
-    );
+    assert_eq!(option_value(&options, "Always Run").as_deref(), Some("Off"));
     assert_eq!(option_value(&options, "Music").as_deref(), Some("25%"));
     assert_eq!(option_value(&options, "Sfx").as_deref(), Some("100%"));
     assert_eq!(option_value(&options, "Speech").as_deref(), Some("75%"));
@@ -571,8 +600,14 @@ item_tooltips = true
     }
     let mut edited = before_edit.clone();
     assert!(all.apply_to_effective(&mut edited));
-    assert_eq!(edited.options.blood, opensoulbringer::config::BloodSetting::Gore);
-    assert_eq!(edited.options.effects, opensoulbringer::config::EffectsSetting::High);
+    assert_eq!(
+        edited.options.blood,
+        opensoulbringer::config::BloodSetting::Gore
+    );
+    assert_eq!(
+        edited.options.effects,
+        opensoulbringer::config::EffectsSetting::High
+    );
     assert!(!edited.options.tooltips);
     assert_eq!(
         edited.options.text_display,
@@ -752,7 +787,7 @@ fn load_and_save_slots_use_save_dat_validation_and_keep_session_on_error() {
     assert_eq!(slot0.name, "Test Slot");
     assert_eq!(slot0.timestamp, 1_700_000_000);
     assert_eq!(slot0.area, "demo");
-    assert_eq!(slot0.details_text().contains("2023-11-14 22:13 UTC"), true);
+    assert!(slot0.details_text().contains("2023-11-14 22:13 UTC"));
     assert!(slot0.details_text().contains("demo"));
     assert!(matches!(load_slots[1].status, SlotStatus::Empty));
     assert!(!load_slots[1].occupied);
@@ -991,7 +1026,9 @@ fn inventory_and_journal_views_are_read_only_and_render_deterministically() {
     assert!(
         load_frame
             .pixels()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[0] > 40 || p[1] > 40)
     );
 

@@ -546,10 +546,9 @@ impl WorldMap {
             if from_cell.has_spt == 0 {
                 return true;
             }
-            let (Some(from_h), Some(to_h)) = (
-                self.height_at(from.0, from.1),
-                self.height_at(to.0, to.1),
-            ) else {
+            let (Some(from_h), Some(to_h)) =
+                (self.height_at(from.0, from.1), self.height_at(to.0, to.1))
+            else {
                 return false;
             };
             return to_h.saturating_sub(from_h) <= MAX_ACTOR_STEP_HEIGHT;
@@ -564,10 +563,9 @@ impl WorldMap {
             return false;
         }
         if from_cell.has_spt != 0 || to_cell.has_spt != 0 {
-            let (Some(from_h), Some(to_h)) = (
-                self.height_at(from.0, from.1),
-                self.height_at(to.0, to.1),
-            ) else {
+            let (Some(from_h), Some(to_h)) =
+                (self.height_at(from.0, from.1), self.height_at(to.0, to.1))
+            else {
                 return false;
             };
             if to_h.saturating_sub(from_h) > MAX_ACTOR_STEP_HEIGHT {
