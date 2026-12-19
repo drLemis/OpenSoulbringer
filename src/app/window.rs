@@ -56,6 +56,7 @@ use super::common::{
     draw_session_overlays_with_options, draw_teleport_names_overlay, frame_limit_interval,
     hud_visible_from_session, load_ui_assets_for_language, present_options_from_display,
     present_rgba_frame, render_session_frame, resolve_intro_path,
+    world_markers_visible_from_session,
 };
 use super::hud_click::dispatch_hud_click;
 use super::input::{
@@ -4044,22 +4045,27 @@ fn draw_game_frame(
         view.origin_y += options.camera_pan.1;
         draw_world_snapshot_view(renderer, &snapshot, world_resources, view)
             .map_err(|error| error.to_string())?;
-        if let Some((fx, fy)) = focus {
-            let (sx, sy) = view.world_to_frame(fx, fy);
-            renderer
-                .draw_screen_rect(
-                    Rect::new(sx - 4.0, sy - 4.0, 8.0, 8.0),
-                    Color::rgba(255, 238, 176, 255),
-                )
-                .map_err(|error| error.to_string())?;
-            renderer
-                .draw_screen_rect(
-                    Rect::new(sx - 1.5, sy - 1.5, 3.0, 3.0),
-                    Color::rgb(30, 60, 200),
-                )
-                .map_err(|error| error.to_string())?;
+        if world_markers_visible_from_session(session) {
+            if let Some((fx, fy)) = focus {
+                let (sx, sy) = view.world_to_frame(fx, fy);
+                renderer
+                    .draw_screen_rect(
+                        Rect::new(sx - 4.0, sy - 4.0, 8.0, 8.0),
+                        Color::rgba(255, 238, 176, 255),
+                    )
+                    .map_err(|error| error.to_string())?;
+                renderer
+                    .draw_screen_rect(
+                        Rect::new(sx - 1.5, sy - 1.5, 3.0, 3.0),
+                        Color::rgb(30, 60, 200),
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
         }
-        if let Some(target) = session.world_target() {
+        if let Some(target) = session
+            .world_target()
+            .filter(|_| world_markers_visible_from_session(session))
+        {
             let position = target.position();
             let (tx, ty) = view.world_to_frame(f32::from(position.x), f32::from(position.y));
             let highlight = match target.kind() {

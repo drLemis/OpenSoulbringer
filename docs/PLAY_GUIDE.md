@@ -156,7 +156,8 @@ The interact control (`E`) selects the nearest interactable target within 1200
 world units and acts on it. Targets include living characters, loose items,
 containers, and doors. A nearby object or door does not block talking to a
 character; the nearest target wins, with deterministic tie-breaks by kind and
-ID. The selection marker is drawn on the current target in the world view.
+ID. The selection marker is drawn on the current target in the world view
+during normal gameplay and is hidden during cutscenes and dialogue.
 
 - Near a character, `E` posts the interaction topic `i<CHARACTER_ID>`. For
   example, `E` near Allis posts `iALLIS`. The dialogue starts on the next
@@ -414,7 +415,8 @@ polling without script errors.
 - Follow mode draws each living character from its resolved `.ty7` profile
   with facing, elevation, and animation clip/frame pose. A profile or part
   that is missing or fails to load uses a colored fallback marker and logs a
-  warning. Exact original part transforms and animation frames remain
+  warning outside cutscenes and dialogue; cutscene/dialogue frames suppress
+  the marker. Exact original part transforms and animation frames remain
   approximations.
 - The windowed inventory supports use, equip, unequip, drop, examine, filter,
   and mouse action buttons. It does not show item icon sprites (it shows the

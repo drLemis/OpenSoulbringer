@@ -47,7 +47,10 @@ Manual keys and policies (`src/app/input.rs` and `src/app/window.rs`):
   nearest character inside `TARGET_SCREEN_RADIUS`. A left click selects the
   hovered character and starts an attack.
 - The window draws a red corner bracket around the selected target and a gold
-  bracket around the hovered target. The status line shows the target name,
+  bracket around the hovered target during normal gameplay. Both brackets and
+  the world-target selection marker are suppressed while cutscenes, dialogue,
+  `PlayerControl off`, or scripted player control lock presentation, and
+  return when normal gameplay resumes. The status line shows the target name,
   HP, and range or blocker state.
 
 ## 2. Unified melee range, arc, and line of sight

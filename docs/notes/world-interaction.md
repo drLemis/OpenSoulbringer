@@ -94,7 +94,12 @@ pixel-parity work was done beyond a minimal selection marker.
 - `Q` (`UseKey`): unlock nearest locked door with a held key.
 - `B` (`Drop`): drop first backpack item.
 - The follow scene and orthographic preview draw a small selection marker for
-  `session.world_target()`.
+  `session.world_target()` in normal gameplay. The marker, hover/selection
+  brackets, fallback character markers, fallback door/cart markers, and the
+  light-radius helper are hidden while a cutscene, dialogue, `PlayerControl
+  off`, or scripted player control owns presentation (`world_markers_visible_from_session`).
+- Replay refreshes the transient world target each tick like the windowed loop
+  so follow-camera replay frames exercise the same marker visibility rules.
 
 ## Tests
 

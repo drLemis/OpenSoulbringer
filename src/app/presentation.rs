@@ -20,6 +20,8 @@ use crate::renderer::{
 use crate::session::{GameSession, SwapRecord, WeatherState};
 use crate::world::{ObjectPlacement, WorldMap};
 
+use super::common::world_markers_visible_from_session;
+
 /// Legacy snow particle count when no weather command touched the map.
 pub const LEGACY_SNOW_COUNT: usize = 110;
 
@@ -914,6 +916,9 @@ fn draw_light_radius_marker(
     camera: Camera,
     size: (u32, u32),
 ) -> Result<(), String> {
+    if !world_markers_visible_from_session(session) {
+        return Ok(());
+    }
     let radii = &session.presentation().light_radii;
     let Some(value) = radii
         .inside_value
@@ -965,20 +970,22 @@ pub fn draw_world_presentation_markers(
     door_markers: &[DoorMarker],
     cart_markers: &[CartMarker],
 ) -> Result<(), String> {
-    for marker in door_markers {
-        let Some(anchor) = project_point(camera, size, marker.position) else {
-            continue;
-        };
-        if anchor_visible(size, anchor) {
-            draw_door_marker(renderer, canvas_anchor(anchor, size), marker)?;
+    if world_markers_visible_from_session(session) {
+        for marker in door_markers {
+            let Some(anchor) = project_point(camera, size, marker.position) else {
+                continue;
+            };
+            if anchor_visible(size, anchor) {
+                draw_door_marker(renderer, canvas_anchor(anchor, size), marker)?;
+            }
         }
-    }
-    for marker in cart_markers {
-        let Some(anchor) = project_point(camera, size, marker.position) else {
-            continue;
-        };
-        if anchor_visible(size, anchor) {
-            draw_cart_marker(renderer, canvas_anchor(anchor, size), marker)?;
+        for marker in cart_markers {
+            let Some(anchor) = project_point(camera, size, marker.position) else {
+                continue;
+            };
+            if anchor_visible(size, anchor) {
+                draw_cart_marker(renderer, canvas_anchor(anchor, size), marker)?;
+            }
         }
     }
     draw_fire_markers(renderer, session, world, camera, size, tick)?;

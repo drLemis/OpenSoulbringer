@@ -5,6 +5,8 @@ pub mod common;
 mod app_terrain;
 #[path = "cases/render_gpu/camera_arbiter.rs"]
 mod camera_arbiter;
+#[path = "cases/render_gpu/cutscene_overlays.rs"]
+mod cutscene_overlays;
 #[path = "cases/render_gpu/d3d7.rs"]
 mod d3d7;
 #[path = "cases/render_gpu/fade_transitions.rs"]
