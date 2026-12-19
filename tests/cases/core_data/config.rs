@@ -65,7 +65,7 @@ fn resolve_with_config(temp: &TempDir, config_path: &Path, cli: CliOverrides) ->
         env.config = None;
     }
     let mut cli = cli;
-    if cli.config.is_none() && cli.portable == false {
+    if cli.config.is_none() && !cli.portable {
         cli.config = Some(config_path.to_path_buf());
     }
     ResolveRequest { cli, env }
@@ -115,7 +115,10 @@ fn defaults_match_original_behavior() {
     assert_eq!(config.qol.inventory_sort, InventorySort::Original);
     assert!(!config.qol.inventory_filter);
     assert!(!config.qol.item_tooltips);
-    assert_eq!(config.options.blood, opensoulbringer::config::BloodSetting::Normal);
+    assert_eq!(
+        config.options.blood,
+        opensoulbringer::config::BloodSetting::Normal
+    );
     assert_eq!(
         config.options.effects,
         opensoulbringer::config::EffectsSetting::Normal
@@ -286,7 +289,7 @@ fn missing_schema_version_is_v1_and_rewrite_keeps_version_backup() {
     assert_eq!(fs::read_to_string(&v1_backup).unwrap(), original);
     let rewritten = fs::read_to_string(&path).unwrap();
     assert!(rewritten.contains("schema_version = 1"));
-    assert_eq!(report.backup.is_some(), true);
+    assert!(report.backup.is_some());
 
     let reloaded = Config::load_file(&path).expect("reload rewritten config");
     assert!(!reloaded.missing_schema_version);
@@ -616,11 +619,7 @@ fn parity_registry_and_guard_derived_from_metadata() {
         ("options.blood", "gore", "options.blood=gore"),
         ("options.effects", "low", "options.effects=low"),
         ("options.tooltips", "false", "options.tooltips=false"),
-        (
-            "options.text_display",
-            "slow",
-            "options.text_display=slow",
-        ),
+        ("options.text_display", "slow", "options.text_display=slow"),
         ("options.always_run", "true", "options.always_run=true"),
         ("language.current", "french", "language.current=french"),
     ];

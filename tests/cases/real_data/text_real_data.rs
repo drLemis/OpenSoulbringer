@@ -366,7 +366,9 @@ fn real_assets_render_main_menu_hud_and_dialogue_to_temp_pngs() {
     assert_eq!((menu_frame.width(), menu_frame.height()), (640, 480));
     let non_black = menu_frame
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[0] > 8 || pixel[1] > 8 || pixel[2] > 8)
         .count();
     assert!(non_black > 100_000, "main menu tile frame has content");

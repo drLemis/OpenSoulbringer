@@ -252,10 +252,10 @@ fn run() -> Result<(), String> {
     let _ = winding_cull;
     let (frame, stats) = render_full_frame(&data_root, &world, camera, &options)
         .map_err(|err| format!("full render failed: {err}"))?;
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     frame
         .save_png(&output)

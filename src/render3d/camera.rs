@@ -137,12 +137,18 @@ impl Camera {
 
     /// Add to yaw (radians). Returns new camera with updated yaw.
     pub fn add_yaw(&self, delta: f32) -> Self {
-        Self { yaw: self.yaw + delta, ..*self }
+        Self {
+            yaw: self.yaw + delta,
+            ..*self
+        }
     }
 
     /// Add to pitch (radians). Returns new camera with updated pitch.
     pub fn add_pitch(&self, delta: f32) -> Self {
-        Self { pitch: (self.pitch + delta).clamp(-1.5, 1.5), ..*self }
+        Self {
+            pitch: (self.pitch + delta).clamp(-1.5, 1.5),
+            ..*self
+        }
     }
 
     /// Build a camera from the 80-byte `CAM` section of `s_main.sav`.

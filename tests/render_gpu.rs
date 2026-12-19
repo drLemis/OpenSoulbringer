@@ -17,10 +17,10 @@ mod hud_feedback;
 mod playable_follow;
 #[path = "cases/render_gpu/render3d.rs"]
 mod render3d;
-#[path = "cases/render_gpu/renderer_extensions.rs"]
-mod renderer_extensions;
 #[path = "cases/render_gpu/renderer.rs"]
 mod renderer;
+#[path = "cases/render_gpu/renderer_extensions.rs"]
+mod renderer_extensions;
 #[path = "cases/render_gpu/ui_scaling.rs"]
 mod ui_scaling;
 #[path = "cases/render_gpu/water.rs"]

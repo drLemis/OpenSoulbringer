@@ -295,7 +295,7 @@ fn session_poison_sickness_cure_acid_and_stack_consumption() {
             .character_inventory("P")
             .unwrap()
             .backpack
-            .count_item(&session.items(), session.item_db(), "herb_bheal")
+            .count_item(session.items(), session.item_db(), "herb_bheal")
             .unwrap(),
         0
     );
@@ -404,7 +404,7 @@ fn session_bombs_spells_wands_messages_and_key_hooks() {
         .character_inventory("P")
         .unwrap()
         .backpack
-        .find_by_id(&session.items(), session.item_db(), "wand_fireball")
+        .find_by_id(session.items(), session.item_db(), "wand_fireball")
         .unwrap()
         .expect("wand");
     assert_eq!(session.items().get_active(wand_id).unwrap().charges, 4);

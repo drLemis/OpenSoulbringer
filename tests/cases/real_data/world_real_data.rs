@@ -105,7 +105,7 @@ fn eriv_loads_expected_cells_counts_and_start() {
     assert_eq!(stones[0].item_type, "sack");
     assert_eq!(stones[0].contents.len(), 3);
     assert_eq!(world.placements_by_id("erm3sk").len(), 1);
-    assert_eq!(world.placements_by_id("erm3sk")[0].initial_reveal, true);
+    assert!(world.placements_by_id("erm3sk")[0].initial_reveal);
 }
 
 #[test]

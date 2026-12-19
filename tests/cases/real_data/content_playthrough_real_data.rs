@@ -5,26 +5,12 @@
 //!   $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
 //!   cargo test --test content_playthrough_real_data -- --ignored --nocapture --test-threads=1
 
-use std::collections::{BTreeMap, BTreeSet};
+use opensoulbringer::config::sha256_hex;
+use opensoulbringer::session::{GameSession, GameSnapshot, SessionConfig};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use opensoulbringer::audio::{
-    AudioAssets, KNOWN_MISSING_MUSIC_FILES, KNOWN_MISSING_WAV_FILES, WavTable, WsfxTable,
-};
-use opensoulbringer::config::sha256_hex;
-use opensoulbringer::data::bink::read_metadata;
-use opensoulbringer::dialogue::{ProfileRegistry, load_stage1_dictionary};
-use opensoulbringer::render3d::ObModel;
-use opensoulbringer::render3d::pages::TextureCache;
-use opensoulbringer::render3d::sprites::{CharacterProfile, Ty7Part};
-use opensoulbringer::script::commands;
-use opensoulbringer::script::parser::{
-    Argument, BlockKind, Command, Script, Statement, parse_script_named,
-};
-use opensoulbringer::session::{GameSession, GameSnapshot, ScriptToggles, SessionConfig};
-use opensoulbringer::text::{FontSet, GlyphPages};
-use opensoulbringer::world::WorldTilePages;
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -124,25 +110,23 @@ fn write_discrete_state(snapshot: &GameSnapshot, out: &mut String, include_volat
         snapshot.inventory.item_pool_error
     )
     .unwrap();
-    for slot in &snapshot.inventory.item_pool.slots {
-        if let Some(item) = slot {
-            writeln!(
-                out,
-                "item pool_index={:?} object_id={:?} name={:?} tag={:?} stack={} charges={} durability={} flags={} identified={} examined={} children={:?}",
-                item.pool_index,
-                item.object_id,
-                item.name,
-                item.tag,
-                item.stack_count,
-                item.charges,
-                item.durability,
-                item.flags_raw,
-                item.identified,
-                item.examined,
-                item.children
-            )
-            .unwrap();
-        }
+    for item in snapshot.inventory.item_pool.slots.iter().flatten() {
+        writeln!(
+            out,
+            "item pool_index={:?} object_id={:?} name={:?} tag={:?} stack={} charges={} durability={} flags={} identified={} examined={} children={:?}",
+            item.pool_index,
+            item.object_id,
+            item.name,
+            item.tag,
+            item.stack_count,
+            item.charges,
+            item.durability,
+            item.flags_raw,
+            item.identified,
+            item.examined,
+            item.children
+        )
+        .unwrap();
     }
     for character in &snapshot.inventory.characters {
         let backpack_used = character

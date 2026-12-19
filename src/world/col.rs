@@ -470,8 +470,7 @@ impl ObjectCollider {
                     let right = max_x + pad;
                     let bottom = min_y - pad;
                     let top = max_y + pad;
-                    if local[0] < left || local[0] > right || local[1] < bottom || local[1] > top
-                    {
+                    if local[0] < left || local[0] > right || local[1] < bottom || local[1] > top {
                         continue;
                     }
                     let distances = [
@@ -501,7 +500,10 @@ impl ObjectCollider {
                     };
                     for index in 0..points.len() {
                         let a = [points[index].0, points[index].1];
-                        let b = [points[(index + 1) % points.len()].0, points[(index + 1) % points.len()].1];
+                        let b = [
+                            points[(index + 1) % points.len()].0,
+                            points[(index + 1) % points.len()].1,
+                        ];
                         let squared = point_segment_distance_squared(local, a, b);
                         let edge_dx = b[0] - a[0];
                         let edge_dy = b[1] - a[1];

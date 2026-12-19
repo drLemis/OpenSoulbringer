@@ -310,4 +310,3 @@ fn audio_selected_backend_uses_asset_resolver_for_sfx_without_device() {
     assert_eq!(start.name, "tone.wav");
     assert!(engine.snapshot().sfx_slots[0].duration_ms.is_some());
 }
-

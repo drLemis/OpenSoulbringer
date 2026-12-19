@@ -1,11 +1,7 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use opensoulbringer::audio::*;
+use std::path::PathBuf;
 
 #[test]
 #[ignore = "requires SOULBRINGER_GAME_DIR pointing at the original game root and ffmpeg"]

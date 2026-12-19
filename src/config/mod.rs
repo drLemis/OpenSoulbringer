@@ -32,8 +32,8 @@ pub mod snapshot;
 pub use error::ConfigError;
 pub use paths::{
     ConfigEnv, ConfigPathSource, ResolvedConfigPath, default_config_root, default_log_root,
-    launch_metadata_path, lexical_absolute, resolve_config_path, sha256_file_or_empty,
-    sha256_hex, write_atomic_bytes,
+    launch_metadata_path, lexical_absolute, resolve_config_path, sha256_file_or_empty, sha256_hex,
+    write_atomic_bytes,
 };
 pub use registry::{OptionMeta, ParityImpact, option_meta, option_registry, options_in_section};
 pub use root::{
@@ -2004,20 +2004,12 @@ pub fn apply_set(
             effective.qol.item_tooltips = parse_set_bool(key, value)?;
         }
         "options.blood" => {
-            effective.options.blood = parse_set_enum(
-                key,
-                value,
-                "gore, normal, off",
-                BloodSetting::parse_name,
-            )?;
+            effective.options.blood =
+                parse_set_enum(key, value, "gore, normal, off", BloodSetting::parse_name)?;
         }
         "options.effects" => {
-            effective.options.effects = parse_set_enum(
-                key,
-                value,
-                "high, normal, low",
-                EffectsSetting::parse_name,
-            )?;
+            effective.options.effects =
+                parse_set_enum(key, value, "high, normal, low", EffectsSetting::parse_name)?;
         }
         "options.tooltips" => {
             effective.options.tooltips = parse_set_bool(key, value)?;
@@ -2364,9 +2356,7 @@ fn commit_sections_profile(
         }
     }
     if previous.options != edited.options {
-        let target = profile
-            .options
-            .get_or_insert_with(OptionsOverride::default);
+        let target = profile.options.get_or_insert_with(OptionsOverride::default);
         if previous.options.blood != edited.options.blood {
             target.blood = Some(edited.options.blood);
         }

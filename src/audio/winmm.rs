@@ -19,9 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use super::assets::AudioAssets;
-use super::cutscene::{
-    CutsceneAudioSource, CutsceneAudioStartRequest, CutsceneAudioStopReason,
-};
+use super::cutscene::{CutsceneAudioSource, CutsceneAudioStartRequest, CutsceneAudioStopReason};
 use super::error::{AudioError, AudioResult};
 use super::events::{
     AudioVolumes, BackendEvent, MusicStartRequest, MusicStopReason, NullSoundBackend,

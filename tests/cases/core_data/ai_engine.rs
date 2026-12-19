@@ -334,10 +334,7 @@ fn ai_follow_approaches_to_distance_and_clears_on_target_death() {
         .unwrap()
         .position
         .distance(engine.actor(leader).unwrap().position);
-    assert!(
-        distance <= 200.5 && distance >= 0.0,
-        "distance was {distance}"
-    );
+    assert!((0.0..=200.5).contains(&distance), "distance was {distance}");
     assert_eq!(
         engine.actor(follower).unwrap().active_label(),
         ControllerLabel::Follow
@@ -639,7 +636,7 @@ fn engage_path_failure_completes_and_clears_state() {
     match &actor.active_controller().unwrap().kind {
         ControllerKind::Engage(engage) => {
             assert!(engage.path_failed_flag);
-            assert!(engage.movement.path_failed == false);
+            assert!(!engage.movement.path_failed);
         }
         other => panic!("expected engage, got {other:?}"),
     }

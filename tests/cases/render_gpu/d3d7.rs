@@ -351,8 +351,6 @@ fn d3d7_primitive_deferred_direct_indexed_and_order_variants() {
     set_black_clear(&mut adapter);
     begin(&mut adapter);
 
-
-
     // AddPrim/CommitPrim triangle fan.
     {
         let fan = adapter.add_prim(2, 0, 6, 4, 0x49).expect("add fan");

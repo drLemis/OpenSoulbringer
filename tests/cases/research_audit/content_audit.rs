@@ -5,26 +5,23 @@
 //!   $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
 //!   cargo test --test content_playthrough_real_data -- --ignored --nocapture --test-threads=1
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
 use opensoulbringer::audio::{
     AudioAssets, KNOWN_MISSING_MUSIC_FILES, KNOWN_MISSING_WAV_FILES, WavTable, WsfxTable,
 };
-use opensoulbringer::config::sha256_hex;
 use opensoulbringer::data::bink::read_metadata;
 use opensoulbringer::dialogue::{ProfileRegistry, load_stage1_dictionary};
 use opensoulbringer::render3d::ObModel;
 use opensoulbringer::render3d::pages::TextureCache;
 use opensoulbringer::render3d::sprites::{CharacterProfile, Ty7Part};
-use opensoulbringer::script::commands;
 use opensoulbringer::script::parser::{
     Argument, BlockKind, Command, Script, Statement, parse_script_named,
 };
-use opensoulbringer::session::{GameSession, GameSnapshot, ScriptToggles, SessionConfig};
+use opensoulbringer::session::{GameSession, ScriptToggles, SessionConfig};
 use opensoulbringer::text::{FontSet, GlyphPages};
 use opensoulbringer::world::WorldTilePages;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -533,7 +530,7 @@ fn original_asset_reference_audit() {
             match CharacterProfile::load(&dir) {
                 Ok(profile) => {
                     total_ty7_parts += profile.parts.len();
-                    let has_ty7 = profile.parts.len() > 0;
+                    let has_ty7 = !profile.parts.is_empty();
                     if has_ty7 {
                         total_ty7_files += fs::read_dir(&dir)
                             .map(|entries| {

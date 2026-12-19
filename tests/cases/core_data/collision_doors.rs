@@ -1,6 +1,6 @@
 //! Collision, roof/wall walkability, and door blocking regression tests.
 
-use crate::common::{spt_record, Fixture};
+use crate::common::{Fixture, spt_record};
 use opensoulbringer::ai::{GridCoord, NavGrid, PathProvider};
 use opensoulbringer::app::presentation::{door_visual_states, effective_object_placements};
 use opensoulbringer::entity::{DoorComponent, DoorState, WorldPosition};
@@ -388,8 +388,14 @@ fn door_exit_teleport_steps_forward_clear_of_closed_leaf_and_restores_input() {
     let (((x, y), locked_move_blocked, restored_move), lock_states) = run();
     // Center (900, 640) + 48-unit forward step exits the leaf to the east.
     assert_eq!((x, y), (948, 640));
-    assert!(locked_move_blocked, "transition lock suppresses player movement");
-    assert!(lock_states[0].0 && lock_states[0].1, "transition lock starts active");
+    assert!(
+        locked_move_blocked,
+        "transition lock suppresses player movement"
+    );
+    assert!(
+        lock_states[0].0 && lock_states[0].1,
+        "transition lock starts active"
+    );
     assert!(
         lock_states[1..].iter().any(|(locked, _)| *locked),
         "player stays locked briefly through the transition"
@@ -399,7 +405,10 @@ fn door_exit_teleport_steps_forward_clear_of_closed_leaf_and_restores_input() {
         Some((false, false)),
         "input control returns after the transition lock"
     );
-    assert!(restored_move, "player movement resumes after the transition lock");
+    assert!(
+        restored_move,
+        "player movement resumes after the transition lock"
+    );
     assert_eq!(
         run().1,
         lock_states,

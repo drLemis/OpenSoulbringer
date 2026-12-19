@@ -1323,9 +1323,7 @@ impl GameSession {
                     {
                         continue;
                     }
-                    blockers.push(CollisionProxy::circle(
-                        next_id, 0, 0, position, radius, 0,
-                    ));
+                    blockers.push(CollisionProxy::circle(next_id, 0, 0, position, radius, 0));
                     next_id = next_id.wrapping_add(1).max(1);
                 }
             }
@@ -1398,9 +1396,7 @@ impl GameSession {
                         {
                             continue;
                         }
-                        blockers.push(CollisionProxy::circle(
-                            next_id, 0, 0, point, radius, 0,
-                        ));
+                        blockers.push(CollisionProxy::circle(next_id, 0, 0, point, radius, 0));
                         next_id = next_id.wrapping_add(1).max(1);
                     }
                 } else if position[0].is_finite() && position[1].is_finite() {

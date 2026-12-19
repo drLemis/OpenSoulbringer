@@ -976,7 +976,7 @@ fn entity_reveal_spawns_visible_map_objects_and_delete_world_removes_them() {
         (crate_object.x, crate_object.y, crate_object.z),
         (1280, 768, 100)
     );
-    assert_eq!(store.object_placements()[1].placed, true);
+    assert!(store.object_placements()[1].placed);
 
     assert_eq!(
         store
@@ -987,8 +987,8 @@ fn entity_reveal_spawns_visible_map_objects_and_delete_world_removes_them() {
             spawned: vec![ObjectId(2), ObjectId(3)]
         }
     );
-    assert_eq!(store.object_placements()[0].visible, true);
-    assert_eq!(store.object_placements()[0].placed, true);
+    assert!(store.object_placements()[0].visible);
+    assert!(store.object_placements()[0].placed);
     let parent = store.object(ObjectId(2)).expect("parent");
     assert_eq!(parent.name, "tiger1");
     assert_eq!(parent.item_type, "gem");
@@ -1068,7 +1068,7 @@ fn entity_reveal_spawns_visible_map_objects_and_delete_world_removes_them() {
     );
 
     // The other-map placement remains unplaced.
-    assert_eq!(store.object_placements()[2].placed, false);
+    assert!(!store.object_placements()[2].placed);
     assert!(ctx.messages.iter().any(|message| matches!(
         message,
         EntityMessage::ObjectsRevealed { item_type, id, spawned }
@@ -1808,9 +1808,9 @@ fn entity_nwobj_placement_conversion_and_errors() {
     assert_eq!(def.id, "crate1");
     assert_eq!(def.map, "tpalace");
     assert_eq!((def.x, def.y, def.z_offset), (17_881, 21_524, 200));
-    assert_eq!(def.initially_visible, false);
-    assert_eq!(def.visible, false);
-    assert_eq!(def.placed, false);
+    assert!(!def.initially_visible);
+    assert!(!def.visible);
+    assert!(!def.placed);
     assert_eq!(def.contents.len(), 1);
     assert_eq!(def.contents[0].id, "tpal9");
     assert_eq!(def.contents[0].count, 2);
@@ -1898,7 +1898,7 @@ fn entity_snapshot_is_stable_ordered_and_deterministic() {
     assert_eq!(snap_a.definitions.len(), 2);
     assert_eq!(snap_a.pending_characters.len(), 1);
     assert_eq!(snap_a.object_placements.len(), 1);
-    assert_eq!(snap_a.object_placements[0].placed, true);
+    assert!(snap_a.object_placements[0].placed);
     assert_eq!(snap_a.characters.len(), 2);
     assert!(
         snap_a

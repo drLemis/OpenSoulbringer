@@ -16,12 +16,7 @@ use opensoulbringer::render3d::quantize_rgb565_buffer;
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::session::GameSession;
 
-fn spawn_character(
-    session: &mut GameSession,
-    name: &str,
-    x: u16,
-    y: u16,
-) -> CharacterId {
+fn spawn_character(session: &mut GameSession, name: &str, x: u16, y: u16) -> CharacterId {
     let mut spawn = CharacterSpawn::new(name, name.to_ascii_lowercase());
     spawn.position = WorldPosition::new(x, y, 0);
     spawn.facing = 0.0;
@@ -69,7 +64,8 @@ fn render_scene_with_indicators(
 ) -> Vec<u8> {
     renderer.begin_frame().expect("begin frame");
     renderer.clear(Color::BLACK).expect("clear frame");
-    view.draw_scene(renderer, session, None).expect("draw scene");
+    view.draw_scene(renderer, session, None)
+        .expect("draw scene");
     view.draw_target_indicators(renderer, session, hovered, selected)
         .expect("draw target indicators");
     let frame = renderer.end_frame().expect("end frame");
@@ -169,7 +165,10 @@ fn cutscene_and_dialogue_suppress_world_target_marker_but_gameplay_keeps_it() {
     let control_off = render_scene(&mut renderer, &mut view, &session);
     assert!(!world_markers_visible_from_session(&session));
     session.clear_world_interaction_state();
-    assert_eq!(control_off, render_scene(&mut renderer, &mut view, &session));
+    assert_eq!(
+        control_off,
+        render_scene(&mut renderer, &mut view, &session)
+    );
     session
         .execute_action("PlayerControl", &["on"])
         .expect("PlayerControl on");
@@ -211,13 +210,8 @@ fn cutscene_and_dialogue_suppress_hover_and_selected_target_brackets() {
     session
         .execute_action("Widescreen", &["FALSE"])
         .expect("Widescreen FALSE");
-    let gameplay = render_scene_with_indicators(
-        &mut renderer,
-        &mut view,
-        &session,
-        Some(npc),
-        Some(npc),
-    );
+    let gameplay =
+        render_scene_with_indicators(&mut renderer, &mut view, &session, Some(npc), Some(npc));
     // render_scene applies RGB565 quantization: gold -> (255,239,181),
     // warm red -> (239,97,74).
     assert!(
@@ -238,13 +232,7 @@ fn cutscene_and_dialogue_suppress_hover_and_selected_target_brackets() {
     );
     session.skip_speech();
     assert_eq!(
-        render_scene_with_indicators(
-            &mut renderer,
-            &mut view,
-            &session,
-            Some(npc),
-            Some(npc)
-        ),
+        render_scene_with_indicators(&mut renderer, &mut view, &session, Some(npc), Some(npc)),
         gameplay,
         "target brackets return after dialogue"
     );
@@ -359,10 +347,7 @@ fn replay_follow_frames_suppress_the_world_target_marker_during_cutscene() {
 
     // Add a SETUP cutscene flag to the same synthetic map; the replay target
     // refresh still finds the nearby object, but the marker must not draw.
-    fixture.write_text(
-        "data/script/demo.s",
-        "SETUP\n\tWidescreen TRUE\nEND\n",
-    );
+    fixture.write_text("data/script/demo.s", "SETUP\n\tWidescreen TRUE\nEND\n");
     let cutscene_dir = fixture.path("replay_cutscene");
     let output = run_replay(
         &fixture,

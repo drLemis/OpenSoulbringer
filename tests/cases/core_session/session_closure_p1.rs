@@ -1,8 +1,6 @@
 use crate::common::Fixture;
 use opensoulbringer::entity::{Alignment, CharacterSpawn, WorldPosition};
-use opensoulbringer::session::{
-    GameSession, PendingWaitSnapshot, SessionConfig, SessionError, SessionEvent,
-};
+use opensoulbringer::session::{GameSession, PendingWaitSnapshot, SessionConfig, SessionError};
 
 fn make_session(fixture: &Fixture, seed: u64) -> GameSession {
     GameSession::new(SessionConfig::new(&fixture.root).with_seed(seed)).expect("session")
@@ -254,8 +252,6 @@ fn p1_g1_quest_progression_profiles_and_messages_are_typed() {
         .execute_action("Message", &["shown", "1"])
         .expect("shown message");
     assert_eq!(session.presentation().hud_messages.len(), 1);
-
-
 }
 
 #[test]
@@ -410,9 +406,23 @@ fn p1_g6_ui_panels_message_pump_epilogue_and_credits_state() {
             &["HAMM_SHOP", "100", "65", "HAMMER", "BUYSELL"],
         )
         .expect("ShopPanel");
-    let shop = session.presentation().shop_panel.as_ref().expect("shop panel");
-    assert_eq!((shop.shop.as_str(), shop.factor_a, shop.factor_b), ("HAMM_SHOP", 100, 65));
-    assert_eq!(session.presentation().ui_panel.as_ref().map(|p| p.kind.as_str()), Some("shoppanel"));
+    let shop = session
+        .presentation()
+        .shop_panel
+        .as_ref()
+        .expect("shop panel");
+    assert_eq!(
+        (shop.shop.as_str(), shop.factor_a, shop.factor_b),
+        ("HAMM_SHOP", 100, 65)
+    );
+    assert_eq!(
+        session
+            .presentation()
+            .ui_panel
+            .as_ref()
+            .map(|p| p.kind.as_str()),
+        Some("shoppanel")
+    );
 
     session
         .execute_action("SpellPanel", &["DREAMS"])
@@ -503,8 +513,6 @@ fn p1_g6_ui_panels_message_pump_epilogue_and_credits_state() {
     assert!(session.presentation().epilogue.credit_lines.is_empty());
     session.execute_action("gameover", &[]).expect("gameover");
     assert!(session.presentation().epilogue.game_over_requested);
-
-
 }
 
 #[test]

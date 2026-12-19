@@ -67,21 +67,20 @@ use super::input::{
 use super::inventory_view::InventoryViewOptions;
 use super::parity::{
     ComboAction, ComboDefinition, CursorClickAction, CursorContext, CursorState, HoverTarget,
-    OptionsValues, PanelScreen, PrimaryClickIntent, RunState, ScreenShortcut,
-    primary_click_intent, screen_shortcut_for_actions,
+    OptionsValues, PanelScreen, PrimaryClickIntent, RunState, ScreenShortcut, primary_click_intent,
+    screen_shortcut_for_actions,
 };
 use super::play_model::WindowMapModel;
 use super::screens::{
-    CreditsState, GameOverState, InventoryScreenAction, InventoryState,
-    JournalState, OptionsState, PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome,
-    ScreenStack, SlotListPurpose, SlotListState, character_panel_state_from_session,
-    character_screen_view_from_state, credits_screen_view, drop_selected_inventory_item,
-    equip_selected_inventory_item, game_over_view, examine_selected_inventory_item,
-    inventory_entry_count, inventory_view_from_session,
-    journal_view_from_session, list_save_slots, load_save_slot, message_popup_view,
-    options_screen_view, pause_screen_view, refresh_inventory_state, save_menu_slot,
-    screen_input_for_actions, slot_list_screen_view, unequip_selected_inventory_item,
-    use_selected_inventory_item,
+    CreditsState, GameOverState, InventoryScreenAction, InventoryState, JournalState, OptionsState,
+    PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose,
+    SlotListState, character_panel_state_from_session, character_screen_view_from_state,
+    credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
+    examine_selected_inventory_item, game_over_view, inventory_entry_count,
+    inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
+    message_popup_view, options_screen_view, pause_screen_view, refresh_inventory_state,
+    save_menu_slot, screen_input_for_actions, slot_list_screen_view,
+    unequip_selected_inventory_item, use_selected_inventory_item,
 };
 use super::terrain::{
     CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, hud_state_from_session,
@@ -1615,8 +1614,7 @@ impl GameWindowApp {
             return;
         }
         if let Err(error) = self.apply_options_values(&after) {
-            self.screens
-                .push_message("Error saving options!", error);
+            self.screens.push_message("Error saving options!", error);
         }
     }
 
@@ -1758,13 +1756,7 @@ impl GameWindowApp {
 
     fn save_slot_from_screen(&mut self, slot: i32) {
         let name = self.screens.take_pending_save_name();
-        match save_menu_slot(
-            &self.ctx,
-            &mut self.session,
-            slot,
-            name.as_deref(),
-            None,
-        ) {
+        match save_menu_slot(&self.ctx, &mut self.session, slot, name.as_deref(), None) {
             Ok(dir) => {
                 let slots = list_save_slots(&self.ctx, SlotListPurpose::SaveGame);
                 if let Some(Screen::SaveGame(state)) = self.screens.top_mut() {
@@ -2211,9 +2203,7 @@ impl GameWindowApp {
             None if delta >= 0 => 0,
             None => len - 1,
         };
-        self.session
-            .combo_editor_mut()
-            .select_action(Some(next));
+        self.session.combo_editor_mut().select_action(Some(next));
     }
 
     fn combo_editor_add_current_action(&mut self) {
@@ -2228,9 +2218,7 @@ impl GameWindowApp {
         let combo_action: ComboAction = action.to_combo_action();
         match self.session.combo_editor_mut().add_action(combo_action) {
             Ok(index) => {
-                self.session
-                    .combo_editor_mut()
-                    .select_action(Some(index));
+                self.session.combo_editor_mut().select_action(Some(index));
                 self.persist_combo_editor();
             }
             Err(error) => self.set_feedback(format!("Cannot add action: {error}")),
@@ -2497,20 +2485,18 @@ impl GameWindowApp {
             return;
         }
         let actions = self.bindings.actions_for_key(code);
-        let slot_override = if self.in_game
-            && self.screens.is_empty()
-            && !self.player_input_locked()
-        {
-            actions.iter().find_map(|action| match action {
-                InputAction::ActivateActionSlot(slot) => {
-                    let slot = usize::from(*slot);
-                    self.action_slot_should_take_priority(slot).then_some(slot)
-                }
-                _ => None,
-            })
-        } else {
-            None
-        };
+        let slot_override =
+            if self.in_game && self.screens.is_empty() && !self.player_input_locked() {
+                actions.iter().find_map(|action| match action {
+                    InputAction::ActivateActionSlot(slot) => {
+                        let slot = usize::from(*slot);
+                        self.action_slot_should_take_priority(slot).then_some(slot)
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            };
         let target_action = actions.iter().copied().find(|action| {
             matches!(
                 action,
@@ -3236,10 +3222,7 @@ impl GameWindowApp {
     }
 
     fn step_game_tick(&mut self) {
-        if !self.in_game
-            || !self.screens.is_empty()
-            || self.session.combo_editor().open()
-        {
+        if !self.in_game || !self.screens.is_empty() || self.session.combo_editor().open() {
             return;
         }
         let dead_player = !self.session.player_is_alive();
@@ -3287,8 +3270,7 @@ impl GameWindowApp {
                             if let Some(moved) = self.player_ground_point() {
                                 let dx = destination[0] - moved[0];
                                 let dy = destination[1] - moved[1];
-                                if dx * dx + dy * dy
-                                    <= CLICK_ARRIVAL_RADIUS * CLICK_ARRIVAL_RADIUS
+                                if dx * dx + dy * dy <= CLICK_ARRIVAL_RADIUS * CLICK_ARRIVAL_RADIUS
                                 {
                                     self.click_destination = None;
                                     self.click_run = false;
@@ -3598,9 +3580,8 @@ impl ApplicationHandler for GameWindowApp {
                 ..
             } => {
                 if state == ElementState::Pressed {
-                    self.left_button_down = self.in_game
-                        && self.screens.is_empty()
-                        && !self.player_input_locked();
+                    self.left_button_down =
+                        self.in_game && self.screens.is_empty() && !self.player_input_locked();
                     self.handle_mouse_click(event_loop);
                 } else {
                     self.left_button_down = false;
@@ -4111,9 +4092,9 @@ fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), 
             (false, Rect::new(16.0, 16.0, 608.0, 448.0))
         }
         Screen::Pause(_) => (true, Rect::new(180.0, 96.0, 280.0, 300.0)),
-        Screen::Inventory(_)
-        | Screen::Character(_)
-        | Screen::Journal(_) => (true, Rect::new(24.0, 24.0, 592.0, 432.0)),
+        Screen::Inventory(_) | Screen::Character(_) | Screen::Journal(_) => {
+            (true, Rect::new(24.0, 24.0, 592.0, 432.0))
+        }
         Screen::GameOver(_) => (true, Rect::new(170.0, 104.0, 300.0, 272.0)),
         Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
     };
@@ -4144,10 +4125,7 @@ fn draw_game_frame(
     let mut render3d_hud = false;
     if let Some(terrain) = terrain {
         let (cursor, sparkle) = if options.screens.is_empty() {
-            (
-                Some([options.cursor.0, options.cursor.1]),
-                options.sparkle,
-            )
+            (Some([options.cursor.0, options.cursor.1]), options.sparkle)
         } else {
             (None, None)
         };
@@ -4531,7 +4509,10 @@ mod tests {
         );
         let run_step = player_keyboard_step(forward, None, true, false, false);
         assert_eq!(run_step, (0, -72));
-        assert!(run_step.1.abs() > 48, "run must be clearly faster than walk");
+        assert!(
+            run_step.1.abs() > 48,
+            "run must be clearly faster than walk"
+        );
         // Locked cutscene/dialogue/PlayerControl off and dead players cannot move.
         assert_eq!(
             player_keyboard_step(forward, None, false, true, false),

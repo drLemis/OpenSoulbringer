@@ -186,10 +186,10 @@ fn real_eriv_close_range_combat_animates_damages_retaliates_and_kills() {
             ) {
                 let dx = f32::from(brigand.position.x) - f32::from(player.position.x);
                 let dy = f32::from(brigand.position.y) - f32::from(player.position.y);
-                if dx != 0.0 || dy != 0.0 {
-                    if let Ok(player) = session.entities_mut().character_mut(player_id) {
-                        player.facing = dy.atan2(dx);
-                    }
+                if (dx != 0.0 || dy != 0.0)
+                    && let Ok(player) = session.entities_mut().character_mut(player_id)
+                {
+                    player.facing = dy.atan2(dx);
                 }
             }
             let _ = session.player_attack_current();

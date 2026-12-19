@@ -184,11 +184,7 @@ impl TextUiAssets {
         for texture in textures.values().copied() {
             let _ = renderer.release_texture(texture);
         }
-        for texture in portrait_cache
-            .into_inner()
-            .into_values()
-            .flatten()
-        {
+        for texture in portrait_cache.into_inner().into_values().flatten() {
             let _ = renderer.release_texture(texture);
         }
     }
@@ -214,11 +210,7 @@ impl TextUiAssets {
         texture
     }
 
-    fn load_portrait_texture(
-        &self,
-        renderer: &mut Renderer,
-        file: &str,
-    ) -> Option<TextureId> {
+    fn load_portrait_texture(&self, renderer: &mut Renderer, file: &str) -> Option<TextureId> {
         let file_name = Path::new(file).file_name()?.to_str()?;
         let ports_dir = self.data_dir.join("ports");
         let path = find_file_case_insensitive(&ports_dir, file_name).ok()?;
@@ -1063,9 +1055,7 @@ pub fn dialogue_screen_rects(assets: &TextUiAssets, view: &DialogueView) -> Dial
                 .iter()
                 .map(|choice| {
                     let metrics = measure_text(font, choice, &style, Some(wrap_width));
-                    let box_width = (metrics.width + 8.0)
-                        .min(layout.choice_row_width)
-                        .max(24.0);
+                    let box_width = (metrics.width + 8.0).min(layout.choice_row_width).max(24.0);
                     let box_height = (metrics.height + 1.0).max(layout.choice_row_height);
                     let rect = Rect::new(layout.choice_x, y, box_width, box_height);
                     y += box_height + (layout.choice_row_step - layout.choice_row_height);

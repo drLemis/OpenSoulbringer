@@ -2,8 +2,8 @@
 //! wrapper fields, and busy-guard formula.
 
 use opensoulbringer::ai::{
-    ActorSpawn, AiConfig, AiEngine, BoundingExtents, CharacterRef, CollisionContactCallback,
-    CollisionProxy, CollisionShape, ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, FOLLOW_RANGE_LONG,
+    ActorSpawn, AiConfig, AiEngine, CharacterRef, CollisionContactCallback, CollisionProxy,
+    CollisionShape, ENGAGE_BASE_ARRIVAL, ENGAGE_PATH_MARGIN, FOLLOW_RANGE_LONG,
     FOLLOW_RANGE_NORMAL, GridCoord, WANDER_MAX_REFILL_WAYPOINTS, WANDER_PATH_MARGIN, WorldPoint,
     collision_filters_allow, direct_segment_hit, dispatch_collision, has_facing_limiter,
     original_busy_guard, original_busy_guard_with_root, segment_intersects_extents,
@@ -161,15 +161,31 @@ fn controller_wrapper_fields_and_busy_guard_formula() {
     assert!(original_busy_guard_with_root(1, 0, 99));
     assert!(original_busy_guard_with_root(0, 1, 0));
     assert!(!original_busy_guard_with_root(1, 1, 1));
-    assert!(engine.set_busy_guard_fields_with_root(actor, 1, 0, 0).unwrap());
+    assert!(
+        engine
+            .set_busy_guard_fields_with_root(actor, 1, 0, 0)
+            .unwrap()
+    );
     let entry = engine.snapshot().actor(actor).unwrap().clone();
     assert!(entry.busy_guard);
     assert_eq!(
-        (entry.busy_guard_root, entry.busy_guard_114, entry.busy_guard_98),
+        (
+            entry.busy_guard_root,
+            entry.busy_guard_114,
+            entry.busy_guard_98
+        ),
         (1, 0, 0)
     );
-    assert!(!engine.set_busy_guard_fields_with_root(actor, 1, 1, 1).unwrap());
-    assert!(!engine.set_busy_guard_fields_with_root(actor, 0, 0, 0).unwrap());
+    assert!(
+        !engine
+            .set_busy_guard_fields_with_root(actor, 1, 1, 1)
+            .unwrap()
+    );
+    assert!(
+        !engine
+            .set_busy_guard_fields_with_root(actor, 0, 0, 0)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -249,7 +265,7 @@ fn direct_segment_collision_query_uses_filters_and_shapes() {
             WorldPoint::new(0.0, 0.0),
             WorldPoint::new(120.0, 0.0),
             &self_bad,
-            &[blocker.clone()]
+            std::slice::from_ref(&blocker)
         )
         .is_none()
     );

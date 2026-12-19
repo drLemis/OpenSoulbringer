@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::PathBuf;
 
 use opensoulbringer::session::{GameSession, SessionConfig};
@@ -97,6 +96,4 @@ fn original_save_loads_coherently() {
         session.character_inventory("P").expect("P inventory").gold,
         7
     );
-
-
 }

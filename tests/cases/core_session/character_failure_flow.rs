@@ -3,6 +3,7 @@
 
 use crate::common::Fixture;
 use opensoulbringer::animation::AnimationClipKind;
+use opensoulbringer::app::input::InputAction;
 use opensoulbringer::app::parity::{
     CharacterPanelState, CharacterStat, PanelScreen, ScreenShortcut, screen_shortcut_for_actions,
 };
@@ -10,15 +11,14 @@ use opensoulbringer::app::screens::{
     GameOverReason, GameOverState, Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack,
     character_panel_state_from_session, character_screen_view_from_state,
 };
-use opensoulbringer::app::input::InputAction;
 use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::entity::{
-    CharacterSpawn, CHARACTER_PANEL_STAT_SLOTS, WorldPosition, ep_level_threshold,
+    CHARACTER_PANEL_STAT_SLOTS, CharacterSpawn, WorldPosition, ep_level_threshold,
 };
 use opensoulbringer::session::{GameOverRequest, GameSession, PlayerAttackOutcome, SessionConfig};
 use opensoulbringer::text::{
-    OVERLAY_CLOSE_RECT, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
-    game_over_item_rect,
+    OVERLAY_CLOSE_RECT, character_stat_minus_rect, character_stat_plus_rect,
+    character_stat_row_rect, game_over_item_rect,
 };
 
 fn demo_session(fixture: &Fixture, seed: u64) -> GameSession {
@@ -91,7 +91,12 @@ fn character_panel_spends_points_locks_and_persists_stats() {
     assert_eq!(panel.stats, [0; 5]);
     assert_eq!(panel.hit_points, 100);
     assert_eq!(panel.max_hit_points, 100);
-    assert!(panel.status_line.as_deref().is_some_and(|line| line.contains("6")));
+    assert!(
+        panel
+            .status_line
+            .as_deref()
+            .is_some_and(|line| line.contains("6"))
+    );
 
     panel.select_stat(CharacterStat::Strength);
     assert!(panel.increment_selected());
@@ -120,24 +125,27 @@ fn character_panel_spends_points_locks_and_persists_stats() {
     assert_eq!(commit.locked_points, 3);
     assert_eq!(commit.carried_points, 3);
     assert_eq!(commit.stats[CharacterStat::Strength.index()], 2);
-    assert!(session
-        .apply_character_advancement(commit.stats, commit.carried_points)
-        .is_ok());
+    assert!(
+        session
+            .apply_character_advancement(commit.stats, commit.carried_points)
+            .is_ok()
+    );
     assert_eq!(session.skill_points(), 3);
 
     let player = session.entities().find_character_by_name("P").expect("P");
     assert_eq!(player.panel_stats(), commit.stats);
-    assert_eq!(
-        player.stats[panel_stat_index(CharacterStat::Strength)],
-        2
-    );
+    assert_eq!(player.stats[panel_stat_index(CharacterStat::Strength)], 2);
     assert_eq!(player.stats[panel_stat_index(CharacterStat::Speed)], 1);
 
     // Invalid commits are rejected without changing live state.
     let mut lowered = commit.stats;
     lowered[CharacterStat::Strength.index()] = 1;
     assert!(session.apply_character_advancement(lowered, 3).is_err());
-    assert!(session.apply_character_advancement(commit.stats, 5).is_err());
+    assert!(
+        session
+            .apply_character_advancement(commit.stats, 5)
+            .is_err()
+    );
     assert_eq!(session.skill_points(), 3);
     assert_eq!(
         session
@@ -187,7 +195,10 @@ fn character_screen_keyboard_pointer_and_commit_flow() {
     // Keyboard: Down selects Strength; Right/Confirm spends; Left refunds.
     assert_eq!(stack.handle_input(ScreenInput::Down), ScreenOutcome::None);
     assert_eq!(stack.handle_input(ScreenInput::Right), ScreenOutcome::None);
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::None);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::None
+    );
     assert_eq!(stack.handle_input(ScreenInput::Left), ScreenOutcome::None);
     let Some(Screen::Character(state)) = stack.top() else {
         panic!("character screen");
@@ -216,10 +227,7 @@ fn character_screen_keyboard_pointer_and_commit_flow() {
 
     let plus = character_stat_plus_rect(speed_index);
     stack.pointer_click(plus.x + 2.0, plus.y + 2.0);
-    let outcome = stack.pointer_click(
-        OVERLAY_CLOSE_RECT.x + 2.0,
-        OVERLAY_CLOSE_RECT.y + 2.0,
-    );
+    let outcome = stack.pointer_click(OVERLAY_CLOSE_RECT.x + 2.0, OVERLAY_CLOSE_RECT.y + 2.0);
     let ScreenOutcome::CharacterPanelClosed(commit) = outcome else {
         panic!("expected character commit, got {outcome:?}");
     };
@@ -230,7 +238,9 @@ fn character_screen_keyboard_pointer_and_commit_flow() {
     assert!(stack.is_empty());
 
     // Back also commits and leaves the panel.
-    stack.push(Screen::Character(CharacterPanelState::new("P").with_points(1)));
+    stack.push(Screen::Character(
+        CharacterPanelState::new("P").with_points(1),
+    ));
     assert!(matches!(
         stack.handle_input(ScreenInput::Back),
         ScreenOutcome::CharacterPanelClosed(_)
@@ -241,7 +251,9 @@ fn character_screen_keyboard_pointer_and_commit_flow() {
 #[test]
 fn game_over_prompt_keyboard_pointer_and_outcomes() {
     let mut stack = ScreenStack::new();
-    stack.push(Screen::GameOver(GameOverState::new(GameOverReason::PlayerDied)));
+    stack.push(Screen::GameOver(GameOverState::new(
+        GameOverReason::PlayerDied,
+    )));
 
     // Back does not silently dismiss the game-over prompt.
     assert_eq!(stack.handle_input(ScreenInput::Back), ScreenOutcome::None);
@@ -265,21 +277,33 @@ fn game_over_prompt_keyboard_pointer_and_outcomes() {
 
     // Retry pops the prompt and asks the caller to respawn/clear.
     stack.clear();
-    stack.push(Screen::GameOver(GameOverState::new(GameOverReason::PlayerDied)));
+    stack.push(Screen::GameOver(GameOverState::new(
+        GameOverReason::PlayerDied,
+    )));
     let retry_rect = game_over_item_rect(0);
     assert_eq!(
         stack.pointer_click(retry_rect.x + 2.0, retry_rect.y + 2.0),
         ScreenOutcome::PlayerRespawn
     );
     assert!(stack.is_empty());
-    stack.push(Screen::GameOver(GameOverState::new(GameOverReason::PlayerDied)));
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::PlayerRespawn);
+    stack.push(Screen::GameOver(GameOverState::new(
+        GameOverReason::PlayerDied,
+    )));
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::PlayerRespawn
+    );
     assert!(stack.is_empty());
 
     // Quit is the third prompt choice.
-    stack.push(Screen::GameOver(GameOverState::new(GameOverReason::ScriptGameOver)));
+    stack.push(Screen::GameOver(GameOverState::new(
+        GameOverReason::ScriptGameOver,
+    )));
     assert_eq!(stack.handle_input(ScreenInput::Up), ScreenOutcome::None);
-    assert_eq!(stack.handle_input(ScreenInput::Confirm), ScreenOutcome::QuitConfirmed);
+    assert_eq!(
+        stack.handle_input(ScreenInput::Confirm),
+        ScreenOutcome::QuitConfirmed
+    );
 }
 
 #[test]
@@ -307,11 +331,13 @@ fn dead_player_cannot_move_or_attack_and_retry_restores_safe_state() {
         .expect("hurt player");
     let hurt = session.character_animation("P").expect("player animation");
     assert_eq!(hurt.kind, AnimationClipKind::Hurt);
-    assert!(session
-        .presentation()
-        .hud_messages
-        .iter()
-        .any(|message| message.text.contains("Took 10 damage")));
+    assert!(
+        session
+            .presentation()
+            .hud_messages
+            .iter()
+            .any(|message| message.text.contains("Took 10 damage"))
+    );
 
     // Zero HP follows the player death path: death animation, locked input,
     // and one visible game-over request.
@@ -340,9 +366,15 @@ fn dead_player_cannot_move_or_attack_and_retry_restores_safe_state() {
             .position,
         before
     );
-    assert_eq!(session.player_attack_current(), PlayerAttackOutcome::PlayerDead);
+    assert_eq!(
+        session.player_attack_current(),
+        PlayerAttackOutcome::PlayerDead
+    );
 
-    assert_eq!(session.take_game_over_request(), Some(GameOverRequest::PlayerDied));
+    assert_eq!(
+        session.take_game_over_request(),
+        Some(GameOverRequest::PlayerDied)
+    );
     assert_eq!(session.take_game_over_request(), None);
 
     // Retry restores max HP, clears death animation and combat locks.
@@ -354,7 +386,10 @@ fn dead_player_cannot_move_or_attack_and_retry_restores_safe_state() {
     assert!(!revived.dead);
     assert_ne!(revived.kind, AnimationClipKind::Death);
     assert_eq!(session.take_game_over_request(), None);
-    assert!(session.move_player(0, -96), "respawned player can move again");
+    assert!(
+        session.move_player(0, -96),
+        "respawned player can move again"
+    );
 }
 
 #[test]
@@ -377,14 +412,18 @@ fn respawn_and_generic_death_player_zero_flags_are_observed() {
         .expect("P");
     assert!(player.is_alive());
     assert_eq!(player.hp, player.max_hp);
-    assert!(respawn_session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::PlayerRespawned { .. })));
-    assert!(!respawn_session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::PlayerDied { .. })));
+    assert!(
+        respawn_session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::PlayerRespawned { .. }))
+    );
+    assert!(
+        !respawn_session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::PlayerDied { .. }))
+    );
     assert_eq!(respawn_session.take_game_over_request(), None);
 
     let mut generic_session = demo_session(&fixture, 74);
@@ -399,14 +438,18 @@ fn respawn_and_generic_death_player_zero_flags_are_observed() {
         .execute_action("NormalDamage", &["P", "200"])
         .expect("generic death");
     assert!(generic_session.player_is_dead());
-    assert!(generic_session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::DeathAnimation { .. })));
-    assert!(!generic_session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::PlayerDied { .. })));
+    assert!(
+        generic_session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::DeathAnimation { .. }))
+    );
+    assert!(
+        !generic_session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::PlayerDied { .. }))
+    );
     assert_eq!(
         generic_session.take_game_over_request(),
         Some(GameOverRequest::PlayerDied)
@@ -422,7 +465,9 @@ fn enemy_death_animates_clears_target_and_script_game_over_is_consumed() {
     session
         .execute_action("NormalDamage", &["TARGET", "5"])
         .expect("hurt enemy");
-    let hurt = session.character_animation("TARGET").expect("enemy animation");
+    let hurt = session
+        .character_animation("TARGET")
+        .expect("enemy animation");
     assert_eq!(hurt.kind, AnimationClipKind::Hurt);
 
     let target_id = session
@@ -458,26 +503,36 @@ fn enemy_death_animates_clears_target_and_script_game_over_is_consumed() {
     assert!(target.is_dead());
     assert_eq!(session.combat_target(), None);
     assert_eq!(target.ai.target, None);
-    assert!(session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::DeathAnimation { .. })));
-    assert!(session
-        .recent_combat_events()
-        .iter()
-        .any(|event| matches!(event, CombatEvent::DamageApplied { died: true, .. })));
-    assert!(session
-        .presentation()
-        .hud_messages
-        .iter()
-        .any(|message| message.text.contains("TARGET defeated")));
-    let death = session.character_animation("TARGET").expect("enemy animation");
+    assert!(
+        session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::DeathAnimation { .. }))
+    );
+    assert!(
+        session
+            .recent_combat_events()
+            .iter()
+            .any(|event| matches!(event, CombatEvent::DamageApplied { died: true, .. }))
+    );
+    assert!(
+        session
+            .presentation()
+            .hud_messages
+            .iter()
+            .any(|message| message.text.contains("TARGET defeated"))
+    );
+    let death = session
+        .character_animation("TARGET")
+        .expect("enemy animation");
     assert_eq!(death.kind, AnimationClipKind::Death);
     assert!(death.dead);
     for _ in 0..12 {
         session.tick();
     }
-    let tail = session.character_animation("TARGET").expect("enemy animation");
+    let tail = session
+        .character_animation("TARGET")
+        .expect("enemy animation");
     assert!(tail.completed);
     assert_eq!(tail.frame_index, tail.frame_count - 1);
 

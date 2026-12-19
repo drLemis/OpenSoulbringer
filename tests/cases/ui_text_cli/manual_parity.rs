@@ -1,21 +1,17 @@
 //! Clean-room manual parity tests using synthetic data only.
 
-use opensoulbringer::app::input::{
-    ActionSupport, BindingMap, InputAction, TargetArrowCommand, TargetArrowPolicy, parse_key_name,
-};
+use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::parity::{
-    ACTION_SLOT_COUNT, ActionMarker, ActionSidebarState, ActionSidebarView, BloodSetting,
-    COMBO_BUTTON_COUNT, CharacterPanelState, CharacterStat, ComboAction, ComboDefinition,
-    ComboEditorState, ComboError, CursorClickAction, CursorContext, CursorController, CursorKind,
-    CursorState, DamageMarker, EffectsSetting, HoverTarget, JournalEntry, JournalPanelState,
-    MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS, MagicElement, OptionsControlId, OptionsControlKind,
-    OptionsPanelState, OptionsValues, PanelScreen, PrimaryClickIntent, RunState, SaveLoadFlowState,
-    SaveLoadMode, SaveLoadOutcome, SaveLoadPrompt, SaveLoadSlot, SaveLoadStage, ScreenShortcut,
-    SidebarAction, SidebarCategory, SidebarError, SidebarObject, TextDisplaySetting,
-    action_sidebar_view, character_panel_view, combo_editor_view, journal_panel_view,
-    options_panel_view, primary_click_intent, save_load_flow_view, screen_shortcut_for_actions,
+    ACTION_SLOT_COUNT, ActionMarker, ActionSidebarState, ActionSidebarView, COMBO_BUTTON_COUNT,
+    CharacterPanelState, CharacterStat, ComboAction, ComboDefinition, ComboEditorState, ComboError,
+    CursorClickAction, CursorContext, CursorController, CursorKind, CursorState, DamageMarker,
+    HoverTarget, JournalEntry, JournalPanelState, MAX_ACTIONS_PER_OBJECT, MAX_COMBO_ACTIONS,
+    MagicElement, PanelScreen, PrimaryClickIntent, RunState, SaveLoadFlowState, SaveLoadMode,
+    SaveLoadOutcome, SaveLoadPrompt, SaveLoadSlot, SaveLoadStage, ScreenShortcut, SidebarAction,
+    SidebarCategory, SidebarError, SidebarObject, action_sidebar_view, character_panel_view,
+    combo_editor_view, journal_panel_view, primary_click_intent, save_load_flow_view,
+    screen_shortcut_for_actions,
 };
-use opensoulbringer::config::AudioSection;
 use opensoulbringer::entity::MAX_CHARACTER_LEVEL;
 use opensoulbringer::inventory::ItemClass;
 use winit::keyboard::KeyCode;
@@ -91,7 +87,7 @@ fn character_panel_tracks_five_stats_points_and_level_cap() {
     assert_eq!(commit.stats[2], 5);
     assert!(!panel.is_open());
     assert!(!panel.increment(CharacterStat::Speed));
-    assert!(panel.decrement(CharacterStat::Speed) == false);
+    assert!(!panel.decrement(CharacterStat::Speed));
     panel.reopen_panel();
     assert!(panel.is_open());
     assert!(!panel.decrement(CharacterStat::Speed));
@@ -142,7 +138,7 @@ fn combo_editor_enforces_actions_loop_and_rename_rules() {
     assert_eq!(editor.loop_start(), Some(3));
     assert!(editor.toggle_loop_at(5).expect("toggle"));
     assert_eq!(editor.loop_start(), Some(5));
-    assert_eq!(editor.toggle_loop_at(5).expect("toggle off"), false);
+    assert!(!editor.toggle_loop_at(5).expect("toggle off"));
     assert_eq!(editor.loop_start(), None);
     editor.set_loop_start(Some(4)).expect("loop");
 

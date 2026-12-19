@@ -1,24 +1,7 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-use crate::common::Fixture;
-use opensoulbringer::app::input::{BindingMap, InputAction};
-use opensoulbringer::app::inventory_view::InventoryViewOptions;
-use opensoulbringer::app::screens::{
-    InventoryActionOutcome, InventoryScreenAction, InventoryState, Screen, ScreenInput,
-    ScreenStack, drop_selected_inventory_item, equip_selected_inventory_item,
-    examine_selected_inventory_item, inventory_entry_count, inventory_view_from_session,
-    refresh_inventory_state, screen_input_for_actions, unequip_selected_inventory_item,
-    use_selected_inventory_item,
-};
-use opensoulbringer::config::QolSection;
 use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
-use opensoulbringer::inventory::{
-    EQUIP_SLOT_BODY, EQUIP_SLOT_HEAD, EQUIP_SLOT_HELD, EQUIP_SLOT_RING_1, EQUIP_SLOT_RING_2,
-    ItemCategory,
-};
 use opensoulbringer::session::{GameSession, PlayerAttackOutcome, SessionConfig};
-use opensoulbringer::text::{INVENTORY_ACTION_BUTTON_COUNT, inventory_action_button_rect};
-use winit::keyboard::KeyCode;
 
 fn award(session: &mut GameSession, object_id: &str, name: &str) {
     session

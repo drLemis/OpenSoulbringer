@@ -88,7 +88,9 @@ fn decode_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
 
 fn count_non_black_pixels(pixels: &[u8]) -> usize {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
         .count()
 }

@@ -61,16 +61,17 @@ impl ScriptHost for DialogueHost {
             .map_err(|err| VmError::new(0, Some(command), err.to_string()))?;
 
         let lower = command.to_ascii_lowercase();
-        if lower == "say" || lower == "quicksay" || lower == "unimportantsay" {
-            if outcome != CommandOutcome::Dropped && self.dialogue.is_speaking() {
-                self.transcript.push(
-                    self.dialogue
-                        .view()
-                        .current_line
-                        .map(|line| line.id)
-                        .unwrap_or_default(),
-                );
-            }
+        if (lower == "say" || lower == "quicksay" || lower == "unimportantsay")
+            && outcome != CommandOutcome::Dropped
+            && self.dialogue.is_speaking()
+        {
+            self.transcript.push(
+                self.dialogue
+                    .view()
+                    .current_line
+                    .map(|line| line.id)
+                    .unwrap_or_default(),
+            );
         }
 
         match outcome {

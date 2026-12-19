@@ -1,8 +1,7 @@
 use std::fs;
 
 use crate::common::{
-    Fixture, binary, png_dimensions, replay_fixture as synthetic_fixture, run_replay, stderr,
-    write_inputs,
+    binary, png_dimensions, replay_fixture as synthetic_fixture, run_replay, stderr, write_inputs,
 };
 use opensoulbringer::config::sha256_hex;
 use opensoulbringer::session::{GameSession, SessionConfig};

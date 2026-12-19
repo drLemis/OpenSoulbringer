@@ -570,9 +570,9 @@ impl ReplayUi {
                     .push(Screen::Journal(JournalState::new(entry_count)));
             }
             ScreenName::Pause => self.screens.push(Screen::Pause(PauseState::new())),
-            ScreenName::GameOver => self.screens.push(Screen::GameOver(
-                GameOverState::new(GameOverReason::ScriptGameOver),
-            )),
+            ScreenName::GameOver => self.screens.push(Screen::GameOver(GameOverState::new(
+                GameOverReason::ScriptGameOver,
+            ))),
             ScreenName::Credits => {
                 let state = CreditsState::from_context(&ctx.resolved.effective, &ctx.game_root);
                 self.screens.push(Screen::Credits(state));

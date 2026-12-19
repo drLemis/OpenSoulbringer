@@ -1,20 +1,13 @@
-use std::path::{Path, PathBuf};
-
-use crate::common::{
-    Fixture, follow_view, render_scene, session_with_demo, terrain_fixture,
-    write_synthetic_palette, write_synthetic_pages,
-};
-use opensoulbringer::app::terrain::{CameraPreference, CameraSource, TerrainView};
-use opensoulbringer::render3d::camera::Projection;
-use opensoulbringer::render3d::pages::{TextureCache, PAGE_BYTES};
+use crate::common::{follow_view, render_scene, session_with_demo, terrain_fixture};
+use opensoulbringer::render3d::pages::{PAGE_BYTES, TextureCache};
 use opensoulbringer::render3d::{
-    build_water_grid, build_water_mesh, default_camera, liquid_record_phase,
-    quantize_rgb565_buffer, resolve_liquid_rectangles, synthetic_all_rect, water_anim_rate,
-    water_corner_height, water_frame_at, water_frame_uvs, water_time_at, water_vertex_color,
-    Camera, WaterGrid, WATER_DRAW_STATE, WATER_FILTER, WATER_PAGE,
+    WATER_DRAW_STATE, WATER_FILTER, WATER_PAGE, WaterGrid, build_water_grid, build_water_mesh,
+    default_camera, liquid_record_phase, resolve_liquid_rectangles, synthetic_all_rect,
+    water_anim_rate, water_corner_height, water_frame_at, water_frame_uvs, water_time_at,
+    water_vertex_color,
 };
-use opensoulbringer::renderer::{BlendState, Color, RenderConfig, Renderer, RgbaFrame};
-use opensoulbringer::session::{GameSession, LiquidState, SessionConfig};
+use opensoulbringer::renderer::{BlendState, Color, RenderConfig, Renderer};
+use opensoulbringer::session::LiquidState;
 use opensoulbringer::world::AreaRect;
 
 fn changed_pixels(before: &[u8], after: &[u8], width: usize) -> Vec<(usize, usize)> {
@@ -338,4 +331,3 @@ fn liquid_with_marks_draws_world_geometry_not_bottom_band() {
     );
     view.release(&mut renderer);
 }
-

@@ -18,9 +18,9 @@ use opensoulbringer::text::{
     DialogueRenderOptions, DialogueView, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FontAtlas, FontRole,
     FontSet, GlyphPage, GlyphPages, HudView, Localizer, MainMenuAction, MainMenuState,
     PAGE_FILE_BYTES, PALETTE_BYTES, Palette, QUAD_PIXEL_BIAS, TextAlign, TextError, TextStyle,
-    TextUiAssets, UI_HEIGHT, UI_LAYOUT, UI_WIDTH, UV_TEXEL_BIAS, dialogue_screen_rects, draw_layout,
-    draw_dialogue_screen_with_options, layout_text, localize, measure_line, measure_text,
-    measure_word, page_uv_biased, page_uv_unbiased, parse_fnt, render_dialogue_frame,
+    TextUiAssets, UI_HEIGHT, UI_LAYOUT, UI_WIDTH, UV_TEXEL_BIAS, dialogue_screen_rects,
+    draw_dialogue_screen_with_options, draw_layout, layout_text, localize, measure_line,
+    measure_text, measure_word, page_uv_biased, page_uv_unbiased, parse_fnt, render_dialogue_frame,
     render_hud_frame, render_main_menu_frame, uv_from_inclusive_pixels,
 };
 
@@ -906,7 +906,7 @@ fn main_menu_state_handles_hover_click_and_keyboard() {
     reset.reset();
     assert_eq!(reset.selected_index(), None);
     assert_eq!(reset.hovered_index(), None);
-    assert!(reset.cancel_quit() == false);
+    assert!(!reset.cancel_quit());
 }
 
 #[test]
@@ -959,7 +959,9 @@ fn text_ui_assets_load_synthetic_dir_and_render_frames_with_fallbacks() {
     assert_eq!((menu.width(), menu.height()), (640, 480));
     let non_dark = menu
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[0] > 40 || pixel[1] > 40 || pixel[2] > 40)
         .count();
     assert!(non_dark > 100, "fallback labels and borders drew pixels");
@@ -975,8 +977,8 @@ fn text_ui_assets_load_synthetic_dir_and_render_frames_with_fallbacks() {
         hovered.pointer_move(hover_rect.x + 4.0, hover_rect.y + 4.0),
         Some(1)
     );
-    let hovered_frame = render_main_menu_frame(&mut renderer, &assets, &hovered)
-        .expect("hovered menu frame");
+    let hovered_frame =
+        render_main_menu_frame(&mut renderer, &assets, &hovered).expect("hovered menu frame");
     assert_ne!(menu, hovered_frame, "pointer hover changes the frame");
     assert_ne!(selected_frame, hovered_frame);
 

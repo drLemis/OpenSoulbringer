@@ -197,4 +197,3 @@ fn ffmpeg_discovery_real_executable_predicate_checks_file_and_permissions() {
         .expect_err("directory is not executable");
     assert_eq!(error.path, directory);
 }
-

@@ -354,10 +354,7 @@ fn door_toggle_open_keys_and_window_input_are_coherent() {
     // inventory screen intentionally consumes E for equip.
     let bindings = BindingMap::original();
     assert!(bindings.is_bound(InputAction::Interact, KeyCode::KeyE));
-    assert_eq!(
-        screen_input_for_actions(&[InputAction::Interact]),
-        None
-    );
+    assert_eq!(screen_input_for_actions(&[InputAction::Interact]), None);
     assert_eq!(
         screen_input_for_actions(&bindings.actions_for_key(KeyCode::KeyE)),
         Some(ScreenInput::Equip)

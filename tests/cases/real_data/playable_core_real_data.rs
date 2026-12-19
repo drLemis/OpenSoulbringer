@@ -1,11 +1,9 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::path::PathBuf;
 use opensoulbringer::app::camera::camera_relative_movement;
 use opensoulbringer::render3d::Camera;
 use opensoulbringer::session::{GameSession, SessionConfig};
-use opensoulbringer::world::is_walkable_surface;
+use std::path::PathBuf;
 
 fn game_root() -> PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")
@@ -34,7 +32,17 @@ fn eriv_pier_cells_are_walkable_for_the_player() {
     let session = eriv_session();
     let world = session.map().expect("world");
     // The boat deck and the shape-9 pier ramp from the boat to the shore.
-    for (x, y) in [(78, 17), (77, 17), (76, 17), (75, 17), (74, 17), (73, 17), (72, 17), (71, 17), (70, 17)] {
+    for (x, y) in [
+        (78, 17),
+        (77, 17),
+        (76, 17),
+        (75, 17),
+        (74, 17),
+        (73, 17),
+        (72, 17),
+        (71, 17),
+        (70, 17),
+    ] {
         assert!(
             world.walkable_for_actor(x, y),
             "pier cell ({x},{y}) should be walkable for the player"
@@ -68,24 +76,36 @@ fn player_walks_off_the_boat_onto_the_pier_and_shore() {
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn windowed_preview_start_places_player_on_the_pier() {
     let mut session = eriv_session();
-    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    assert!(
+        session
+            .place_player_at_named_point("pP_TALK")
+            .expect("place")
+    );
     let (x, y, z) = player_position(&session);
     assert_eq!((x, y), (19_025, 4_471));
     assert_eq!(z, 256);
     // The same helper is a no-op for an unknown point.
-    assert!(!session.place_player_at_named_point("pNO_SUCH_POINT").expect("place"));
+    assert!(
+        !session
+            .place_player_at_named_point("pNO_SUCH_POINT")
+            .expect("place")
+    );
 }
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn camera_relative_movement_uses_rotated_yaw_on_real_eriv_pier() {
     let mut session = eriv_session();
-    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    assert!(
+        session
+            .place_player_at_named_point("pP_TALK")
+            .expect("place")
+    );
     let start = player_position(&session);
 
     // With the camera yawed 90 degrees, S moves west (-X) along the pier.
-    let camera = Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0])
-        .with_yaw(std::f32::consts::FRAC_PI_2);
+    let camera =
+        Camera::new([0.0, 2048.0, 2048.0], [0.0, 0.0, 0.0]).with_yaw(std::f32::consts::FRAC_PI_2);
     let (world_x, world_y) = camera_relative_movement((0.0, 1.0), camera);
     assert!((world_x + 1.0).abs() < 1e-4 && world_y.abs() < 1e-4);
     let step = (

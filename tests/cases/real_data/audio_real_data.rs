@@ -339,7 +339,7 @@ fn assert_frame_varied(rgba: &[u8], width: usize, height: usize, label: &str) {
     let mut colors = BTreeSet::new();
     let mut non_black = 0usize;
     let mut opaque = 0usize;
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         colors.insert((pixel[0], pixel[1], pixel[2]));
         if pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 {
             non_black += 1;
@@ -424,7 +424,9 @@ fn audio_real_intro_bik_ffmpeg_decodes_frames_png_and_audio() {
     assert_frame_varied(&frame600.rgba8, 320, 240, "frame 600");
     let diff_count = frame600
         .rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(frame0.chunks_exact(4))
         .filter(|(a, b)| a != b)
         .count();
@@ -473,7 +475,9 @@ fn audio_real_intro_bik_ffmpeg_decodes_frames_png_and_audio() {
     // Null-backend engine lifecycle matches the real intro timeline without
     // opening a device or spawning an audio decoder.
     let mut engine = AudioEngine::new(AudioEngineConfig::default());
-    engine.open_cutscene(&intro_path).expect("open intro via engine");
+    engine
+        .open_cutscene(&intro_path)
+        .expect("open intro via engine");
     assert!(engine.cutscene_audio_active());
     engine.advance(0);
     engine.skip_cutscene();

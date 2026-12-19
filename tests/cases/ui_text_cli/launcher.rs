@@ -309,7 +309,7 @@ fn prepare_launch_builds_command_and_writes_metadata_snapshot() {
     let config_path = temp.path().join("config.toml");
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\nprofile = \"default\"\n[data]\nroot = \"{}\"\n[qol]\ndialogue_log = true\n",
             toml_path(&root)
         ),
@@ -372,7 +372,7 @@ fn prepare_launch_errors_no_root_and_invalid_root() {
     fs::create_dir_all(&bad_root).unwrap();
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\n[data]\nroot = \"{}\"\n",
             toml_path(&bad_root)
         ),
@@ -442,7 +442,7 @@ fn launch_plan_spawn_writes_metadata_before_failing_spawn() {
     let config_path = temp.path().join("config.toml");
     write(
         &config_path,
-        &format!(
+        format!(
             "schema_version = 1\n[data]\nroot = \"{}\"\n",
             toml_path(&root)
         ),

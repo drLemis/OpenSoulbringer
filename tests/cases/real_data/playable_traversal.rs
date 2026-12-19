@@ -61,7 +61,7 @@ fn travel_to_map_eriv_to_faith_via_teleport() {
     // From maps.dat: none directly... but ER_ALLIS_HUT_IN is a teleport destination
     // Let me check: tele.dat has ER_ALLIS_HUT_IN with linked_id m_ER_ALLIS_HUT_OUT
     // This is a two-way teleport on the same map (eriv hut interior/exterior)
-    
+
     // Test travel to a known map - eriv to faith via north arch
     // tele.dat ER_NORTH_ARCH links to t_FS_EAST_ARCH
     // maps.dat faith entry_point = FS_east_arch
@@ -85,10 +85,11 @@ fn toggle_nearest_door_on_eriv() {
         .place_player_at_named_point("pP_TALK")
         .expect("place player");
     // Allis's door (dallis) should be within range
-    let outcome = session
-        .toggle_nearest_door(6000)
-        .expect("toggle door");
-    assert!(matches!(outcome.state, opensoulbringer::entity::DoorState::Open | opensoulbringer::entity::DoorState::Closed));
+    let outcome = session.toggle_nearest_door(6000).expect("toggle door");
+    assert!(matches!(
+        outcome.state,
+        opensoulbringer::entity::DoorState::Open | opensoulbringer::entity::DoorState::Closed
+    ));
     assert_eq!(outcome.name, "dallis");
     assert_eq!(outcome.map, "eriv");
 }
@@ -100,9 +101,7 @@ fn open_nearest_door_on_eriv() {
     session
         .place_player_at_named_point("pP_TALK")
         .expect("place player");
-    let outcome = session
-        .open_nearest_door(6000)
-        .expect("open door");
+    let outcome = session.open_nearest_door(6000).expect("open door");
     assert_eq!(outcome.state, opensoulbringer::entity::DoorState::Open);
     assert_eq!(outcome.name, "dallis");
 }
@@ -110,10 +109,13 @@ fn open_nearest_door_on_eriv() {
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn cart_positions_on_eriv() {
-    let mut session = eriv_session();
+    let session = eriv_session();
     let carts = session.cart_positions();
     // rtr.dat has cart entries
-    assert!(carts.is_empty(), "eriv has no carts (rtr.dat has no cart entries)");
+    assert!(
+        carts.is_empty(),
+        "eriv has no carts (rtr.dat has no cart entries)"
+    );
     for cart in carts {
         println!("Cart {}: pos={:?}", cart.id, cart.position);
         assert!(cart.id >= 0);
@@ -124,7 +126,11 @@ fn cart_positions_on_eriv() {
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn pier_start_does_not_auto_teleport() {
     let mut session = eriv_session();
-    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    assert!(
+        session
+            .place_player_at_named_point("pP_TALK")
+            .expect("place")
+    );
     for _ in 0..10 {
         session.tick();
     }
@@ -136,7 +142,11 @@ fn pier_start_does_not_auto_teleport() {
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
 fn walking_onto_the_jetty_teleports_to_constep() {
     let mut session = eriv_session();
-    assert!(session.place_player_at_named_point("pP_TALK").expect("place"));
+    assert!(
+        session
+            .place_player_at_named_point("pP_TALK")
+            .expect("place")
+    );
     session.tick();
     let mut arrived = false;
     for _ in 0..12 {
@@ -147,7 +157,10 @@ fn walking_onto_the_jetty_teleports_to_constep() {
             break;
         }
     }
-    assert!(arrived, "walking east onto ER_JETTY should travel to constep");
+    assert!(
+        arrived,
+        "walking east onto ER_JETTY should travel to constep"
+    );
     let p = player_xy(&session);
     let world = session.map().expect("world");
     assert!(
@@ -155,7 +168,11 @@ fn walking_onto_the_jetty_teleports_to_constep() {
         "constep CT_JETTY landing {:?} must be walkable",
         p
     );
-    assert!((i32::from(p.0) - 5632).abs() < 1024 && (i32::from(p.1) - 21760).abs() < 1024, "landing {:?}", p);
+    assert!(
+        (i32::from(p.0) - 5632).abs() < 1024 && (i32::from(p.1) - 21760).abs() < 1024,
+        "landing {:?}",
+        p
+    );
 }
 
 #[test]
@@ -174,7 +191,11 @@ fn entering_north_arch_teleports_to_faith_without_bounce() {
         "faith FS_EAST_ARCH landing {:?} must be walkable",
         p
     );
-    assert!((i32::from(p.0) - 20608).abs() < 1024 && (i32::from(p.1) - 22400).abs() < 1024, "landing {:?}", p);
+    assert!(
+        (i32::from(p.0) - 20608).abs() < 1024 && (i32::from(p.1) - 22400).abs() < 1024,
+        "landing {:?}",
+        p
+    );
     // Standing inside the return gate must not bounce immediately. Entry
     // hooks/scripts may walk the player, but the map must stay `faith`.
     for _ in 0..5 {
@@ -200,7 +221,11 @@ fn entering_allis_hut_out_teleports_within_eriv_and_does_not_bounce() {
     let world = session.map().expect("world");
     assert_eq!(world.entry().level, "eriv");
     let p = player_xy(&session);
-    assert_ne!(p, (15488, 3456), "player should leave the trigger rectangle");
+    assert_ne!(
+        p,
+        (15488, 3456),
+        "player should leave the trigger rectangle"
+    );
     assert!(
         world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
         "hut teleport landing {:?} must be walkable",
@@ -210,13 +235,12 @@ fn entering_allis_hut_out_teleports_within_eriv_and_does_not_bounce() {
         session.tick();
     }
     assert_eq!(session.map().expect("world").entry().level, "eriv");
-    assert_eq!(player_xy(&session), p, "must not bounce between teleport links");
+    assert_eq!(
+        player_xy(&session),
+        p,
+        "must not bounce between teleport links"
+    );
 }
-
-
-
-
-
 
 #[test]
 #[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
@@ -226,10 +250,8 @@ fn exiting_allis_hut_through_closed_door_offsets_clear_and_restores_input() {
     let root = game_root();
     // No scripts: `dallis` is loaded closed from `doors.dat` and the A/B
     // component leaves are at their source-backed ground positions.
-    let mut session = GameSession::new(
-        SessionConfig::new(&root).with_seed(0).without_scripts(),
-    )
-    .expect("session");
+    let mut session = GameSession::new(SessionConfig::new(&root).with_seed(0).without_scripts())
+        .expect("session");
     session.load_map("eriv").expect("load eriv");
     session.tick();
     let door = session
@@ -258,7 +280,11 @@ fn exiting_allis_hut_through_closed_door_offsets_clear_and_restores_input() {
     assert_eq!(world.entry().level, "eriv");
     let p = player_xy(&session);
     let expected_x = 15_488u16 - DOOR_EXIT_FORWARD_OFFSET as u16;
-    assert_eq!(p, (expected_x, 3_456), "door exit steps west, clear of the closed leaf");
+    assert_eq!(
+        p,
+        (expected_x, 3_456),
+        "door exit steps west, clear of the closed leaf"
+    );
     assert!(p.0 < 15_488);
     assert!(
         world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
@@ -285,5 +311,9 @@ fn exiting_allis_hut_through_closed_door_offsets_clear_and_restores_input() {
     for _ in 0..5 {
         session.tick();
     }
-    assert_eq!(player_xy(&session), p, "must not bounce back into the door trigger");
+    assert_eq!(
+        player_xy(&session),
+        p,
+        "must not bounce back into the door trigger"
+    );
 }

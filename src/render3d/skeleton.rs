@@ -108,9 +108,11 @@ impl SkeletonRig {
             let value = value.trim();
             match key.as_str() {
                 "limbs" => {
-                    expected_limbs = Some(value_number(value).parse::<usize>().map_err(
-                        |_| format!("invalid limbs value '{value}'"),
-                    )?);
+                    expected_limbs = Some(
+                        value_number(value)
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid limbs value '{value}'"))?,
+                    );
                 }
                 "limb" => {
                     if let Some(limb) = current.take() {
@@ -293,12 +295,7 @@ impl Cc0Capture {
             for index in 0..keys_count {
                 let start = offset + index * 12;
                 let read = |at: usize| {
-                    f32::from_le_bytes([
-                        bytes[at],
-                        bytes[at + 1],
-                        bytes[at + 2],
-                        bytes[at + 3],
-                    ])
+                    f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
                 };
                 let x = read(start);
                 let y = read(start + 4);
@@ -405,12 +402,7 @@ impl MpbCapture {
             for point in 0..point_count {
                 let start = base + 4 + point * 12;
                 let read = |at: usize| {
-                    f32::from_le_bytes([
-                        bytes[at],
-                        bytes[at + 1],
-                        bytes[at + 2],
-                        bytes[at + 3],
-                    ])
+                    f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
                 };
                 let x = read(start);
                 let y = read(start + 4);
@@ -597,39 +589,39 @@ impl Default for Proportions {
 
 /// Point flags from `0x10084148` (upper-body proportion).
 pub const UPPER_BODY_POINTS: [bool; HUMAN_POINT_COUNT] = [
-    true, true, true, true, false, true, true, true, true, true, true, false, false, false,
-    false, false, false, false, false, false, false, true, true, true, true, false, false, false,
-    false, true, true, true, true, true, true,
+    true, true, true, true, false, true, true, true, true, true, true, false, false, false, false,
+    false, false, false, false, false, false, true, true, true, true, false, false, false, false,
+    true, true, true, true, true, true,
 ];
 /// Point flags from `0x100841d4` (left-arm proportion).
 pub const LEFT_ARM_POINTS: [bool; HUMAN_POINT_COUNT] = [
-    false, false, false, false, false, false, false, false, true, false, true, false, false,
-    false, false, false, false, false, false, false, false, false, true, false, true, false,
-    false, false, false, false, false, false, true, true, true,
+    false, false, false, false, false, false, false, false, true, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, true, false, true, false, false, false,
+    false, false, false, false, true, true, true,
 ];
 /// Point flags from `0x10084260` (right-arm proportion).
 pub const RIGHT_ARM_POINTS: [bool; HUMAN_POINT_COUNT] = [
-    false, false, false, false, false, false, false, true, false, true, false, false, false,
-    false, false, false, false, false, false, false, false, true, false, true, false, false,
-    false, false, false, true, true, true, false, false, false,
+    false, false, false, false, false, false, false, true, false, true, false, false, false, false,
+    false, false, false, false, false, false, false, true, false, true, false, false, false, false,
+    false, true, true, true, false, false, false,
 ];
 /// Shoulder-width branch A points from `0x100493cc` (`-= offset * (P6-P5)`).
 pub const SHOULDER_BRANCH_A: [bool; HUMAN_POINT_COUNT] = [
-    false, false, false, false, false, true, false, true, false, true, false, false, false,
-    false, false, false, false, false, false, false, false, true, false, true, false, false,
-    false, false, false, true, true, true, false, false, false,
+    false, false, false, false, false, true, false, true, false, true, false, false, false, false,
+    false, false, false, false, false, false, false, true, false, true, false, false, false, false,
+    false, true, true, true, false, false, false,
 ];
 /// Shoulder-width branch B points (`+= offset * (P6-P5)`).
 pub const SHOULDER_BRANCH_B: [bool; HUMAN_POINT_COUNT] = [
-    false, false, false, false, false, false, true, false, true, false, true, false, false,
-    false, false, false, false, false, false, false, false, false, true, false, true, false,
-    false, false, false, false, false, false, true, true, true,
+    false, false, false, false, false, false, true, false, true, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, true, false, true, false, false, false,
+    false, false, false, false, true, true, true,
 ];
 /// Breathing flag table from `0x100495dc`: `0` = relative to P3-P4,
 /// `1` = relative to P5-P4, `2` = relative to P6-P4, `3` = unchanged.
 pub const BREATH_POINT_GROUPS: [u8; HUMAN_POINT_COUNT] = [
-    0, 0, 0, 0, 3, 1, 2, 1, 2, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 2, 1, 2, 3, 3, 3, 3,
-    1, 1, 1, 2, 2, 2,
+    0, 0, 0, 0, 3, 1, 2, 1, 2, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 2, 1, 2, 3, 3, 3, 3, 1, 1, 1,
+    2, 2, 2,
 ];
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -661,7 +653,11 @@ impl Proportions {
     /// scale -> upperbody -> leftarm -> rightarm -> shoulder width ->
     /// girl foot fix (`ctype == 3`). Non-finite fields fall back to identity.
     pub fn apply(&self, points: &mut [[f32; 3]; HUMAN_POINT_COUNT], ctype: u8) {
-        let scale = if self.scale.is_finite() { self.scale } else { 1.0 };
+        let scale = if self.scale.is_finite() {
+            self.scale
+        } else {
+            1.0
+        };
         if (scale - 1.0).abs() > 1e-8 {
             for point in points.iter_mut() {
                 *point = mul(*point, scale);
@@ -1037,8 +1033,8 @@ impl CharacterMotion {
                     }
                 }
                 let norm = self.mode_dir("NORM")?;
-                let path = child_ci(&norm, "startl.cc0")
-                    .or_else(|| child_ci(&norm, "startr.cc0"))?;
+                let path =
+                    child_ci(&norm, "startl.cc0").or_else(|| child_ci(&norm, "startr.cc0"))?;
                 let bytes = fs::read(path).ok()?;
                 Some(CaptureSource::Cc0(Cc0Capture::parse(&bytes).ok()?))
             }
@@ -1052,8 +1048,7 @@ impl CharacterMotion {
                         .and_then(|bytes| TrkCapture::parse(&bytes).ok());
                     return Some(CaptureSource::Mpb { points, root });
                 }
-                let path = child_ci(&norm, "walkl.cc0")
-                    .or_else(|| child_ci(&norm, "walkr.cc0"))?;
+                let path = child_ci(&norm, "walkl.cc0").or_else(|| child_ci(&norm, "walkr.cc0"))?;
                 let bytes = fs::read(path).ok()?;
                 Some(CaptureSource::Cc0(Cc0Capture::parse(&bytes).ok()?))
             }
@@ -1090,8 +1085,7 @@ impl CharacterMotion {
             }
             "hurt" | "death" => {
                 let norm = self.mode_dir("NORM")?;
-                let path = child_ci(&norm, "fall1.cc0")
-                    .or_else(|| child_ci(&norm, "fall2.cc0"))?;
+                let path = child_ci(&norm, "fall1.cc0").or_else(|| child_ci(&norm, "fall2.cc0"))?;
                 let bytes = fs::read(path).ok()?;
                 Some(CaptureSource::Cc0(Cc0Capture::parse(&bytes).ok()?))
             }
@@ -1138,9 +1132,7 @@ impl CharacterMotion {
                 (key, false)
             }
         };
-        let source = self
-            .load_cached(&key)
-            .or_else(|| self.load_cached("idle"));
+        let source = self.load_cached(&key).or_else(|| self.load_cached("idle"));
         // If an mcap ctype exists but no capture file can be opened, keep the
         // caller alive with a single zero sample; profiles still load their
         // `.ty7` geometry and fallback marker behavior remains intact.

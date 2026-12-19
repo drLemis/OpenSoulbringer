@@ -161,11 +161,11 @@ fn run() -> Result<(), String> {
     };
     let (frame, stats) = render_terrain(&data_root, &world, camera, &options)
         .map_err(|err| format!("terrain render failed: {err}"))?;
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
-        }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
     }
     frame
         .save_png(&output)

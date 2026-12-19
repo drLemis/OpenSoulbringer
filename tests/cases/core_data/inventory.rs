@@ -362,10 +362,8 @@ fn new_pool_item(
     name: &str,
     count: u16,
 ) -> ItemId {
-    let id = pool
-        .create_from_def_with_count(db, db.resolve_ref(object_id).unwrap(), name, 100, count)
-        .unwrap();
-    id
+    pool.create_from_def_with_count(db, db.resolve_ref(object_id).unwrap(), name, 100, count)
+        .unwrap()
 }
 
 fn setup_processor<'a>(
@@ -2019,7 +2017,7 @@ fn inventory_item_use_action_mapping_matches_actions_dat_table() {
     assert_eq!(poison.poison_strength, Some(50.0));
     assert_eq!(item_use_spec(22).unwrap().bomb, Some("hurt_bomb"));
     assert_eq!(item_use_spec(25).unwrap().bomb, Some("skeleton_bomb"));
-    assert_eq!(item_use_spec(31).unwrap().cures_affliction, true);
+    assert!(item_use_spec(31).unwrap().cures_affliction);
     assert_eq!(item_use_spec(36).unwrap().key_door, None);
     assert_eq!(item_use_spec(43).unwrap().key_door, None);
     assert_eq!(item_use_spec(32).unwrap().key_door, Some("nf_tdoor"));

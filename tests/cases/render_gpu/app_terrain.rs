@@ -1,7 +1,7 @@
 use std::fs;
 
 use crate::common::{
-    Fixture, binary, png_dimensions, run_replay, session_with_demo, stderr, terrain_fixture,
+    Fixture, png_dimensions, run_replay, session_with_demo, stderr, terrain_fixture,
     write_synthetic_palette,
 };
 use opensoulbringer::app::terrain::{

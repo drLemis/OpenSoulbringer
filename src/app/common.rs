@@ -1759,11 +1759,7 @@ impl AudioRuntime {
         }
     }
 
-    fn forward_session_event(
-        &mut self,
-        kind: &AudioEventKind,
-        previous: Option<&AudioEventKind>,
-    ) {
+    fn forward_session_event(&mut self, kind: &AudioEventKind, previous: Option<&AudioEventKind>) {
         match kind {
             AudioEventKind::SfxStarted {
                 name,

@@ -1,21 +1,8 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
+use opensoulbringer::entity::{DoorState, WorldPosition};
+use opensoulbringer::session::{GameSession, SessionConfig, WorldInteractionOutcome, WorldTarget};
 use std::fs;
-use crate::common::Fixture;
-use opensoulbringer::app::input::{BindingMap, InputAction};
-use opensoulbringer::app::screens::{ScreenInput, screen_input_for_actions};
-use opensoulbringer::app::window::{
-    LmbWorldHover, WorldClickOutcome, execute_world_context_click, world_hover_at_cursor,
-};
-use opensoulbringer::entity::{Alignment, CharacterSpawn, DoorState, WorldPosition};
-use opensoulbringer::render3d::default_camera;
-use opensoulbringer::renderer::output_to_ui_point;
-use opensoulbringer::session::{
-    ContainerRef, GameSession, SessionConfig, WORLD_INTERACT_RANGE, WorldInteractionOutcome,
-    WorldTarget, WorldTargetKind,
-};
-use winit::keyboard::KeyCode;
 
 fn game_root() -> std::path::PathBuf {
     std::env::var_os("SOULBRINGER_GAME_DIR")

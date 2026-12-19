@@ -110,7 +110,7 @@ impl TestWorld {
 
 impl CombatWorld for TestWorld {
     fn resolve_name(&self, name: &str) -> Option<u32> {
-        if self.chars.len() == 0 {
+        if self.chars.is_empty() {
             return None;
         }
         self.chars
@@ -1186,41 +1186,32 @@ fn predicates_damaged_isdead_incombat() {
     let actor = world.add("A", 100);
     let mut state = CombatState::new();
     let mut rng = StubRng::new(&[]);
-    assert_eq!(state.handle_predicate("DAMAGED-A", &world).unwrap(), false);
-    assert_eq!(state.handle_predicate("ISDEAD-A", &world).unwrap(), false);
-    assert_eq!(
-        state.handle_predicate("ISDEAD-MISSING", &world).unwrap(),
-        true
-    );
-    assert_eq!(
-        state.handle_predicate("damaged-missing", &world).unwrap(),
-        false
-    );
-    assert_eq!(state.handle_predicate("INCOMBAT-A", &world).unwrap(), false);
-    assert_eq!(
-        state.handle_predicate("incombat-missing", &world).unwrap(),
-        false
-    );
+    assert!(!state.handle_predicate("DAMAGED-A", &world).unwrap());
+    assert!(!state.handle_predicate("ISDEAD-A", &world).unwrap());
+    assert!(state.handle_predicate("ISDEAD-MISSING", &world).unwrap());
+    assert!(!state.handle_predicate("damaged-missing", &world).unwrap());
+    assert!(!state.handle_predicate("INCOMBAT-A", &world).unwrap());
+    assert!(!state.handle_predicate("incombat-missing", &world).unwrap());
 
     state
         .apply_normal_damage(&mut world, actor, 10, &mut rng)
         .unwrap();
-    assert_eq!(state.handle_predicate("damaged-A", &world).unwrap(), true);
-    assert_eq!(state.handle_predicate("DAMAGED-a", &world).unwrap(), true);
+    assert!(state.handle_predicate("damaged-A", &world).unwrap());
+    assert!(state.handle_predicate("DAMAGED-a", &world).unwrap());
     state
         .handle_command("ClearDamaged", &["A"], &mut world, &mut rng)
         .unwrap();
-    assert_eq!(state.handle_predicate("DAMAGED-A", &world).unwrap(), false);
+    assert!(!state.handle_predicate("DAMAGED-A", &world).unwrap());
 
     state
         .issue_attack(&mut world, actor, AttackCommand::AttackDemo)
         .unwrap();
-    assert_eq!(state.handle_predicate("INCOMBAT-A", &world).unwrap(), true);
+    assert!(state.handle_predicate("INCOMBAT-A", &world).unwrap());
     state.tick(3700.0).unwrap();
-    assert_eq!(state.handle_predicate("INCOMBAT-A", &world).unwrap(), false);
+    assert!(!state.handle_predicate("INCOMBAT-A", &world).unwrap());
 
     world.char_mut(actor).hp = 0;
-    assert_eq!(state.handle_predicate("ISDEAD-A", &world).unwrap(), true);
+    assert!(state.handle_predicate("ISDEAD-A", &world).unwrap());
 
     assert_eq!(
         state.handle_predicate("SPEAKING", &world),
@@ -1240,7 +1231,7 @@ fn in_combat_host_hook_is_consulted() {
     let actor = world.add("A", 100);
     world.in_combat.insert(actor);
     let state = CombatState::new();
-    assert_eq!(state.handle_predicate("INCOMBAT-A", &world).unwrap(), true);
+    assert!(state.handle_predicate("INCOMBAT-A", &world).unwrap());
 }
 
 #[test]
@@ -1317,7 +1308,7 @@ fn command_registry_is_sorted_and_case_insensitive() {
     assert!(COMBAT_COMMANDS.windows(2).all(|w| w[0] < w[1]));
     assert!(COMBAT_PREDICATE_PREFIXES.windows(2).all(|w| w[0] < w[1]));
     assert!(handles_command("SubtractHP"));
-    assert!(handles_command("attackdemona") == false);
+    assert!(!handles_command("attackdemona"));
     assert!(handles_predicate("ISDEAD-P"));
     assert!(!handles_predicate("HPLESSTHAN-P-1"));
     for name in COMBAT_COMMANDS {

@@ -34,7 +34,7 @@ use crate::inventory::error::InventoryError;
 use crate::inventory::inventory::{CharacterInventory, Inventory};
 use crate::inventory::item::{ItemId, ItemPool};
 use crate::inventory::obj::{DefRef, ItemDatabase};
-use crate::inventory::shop::{Shop, SHOP_STOCK_CAPACITY};
+use crate::inventory::shop::{SHOP_STOCK_CAPACITY, Shop};
 
 /// Typed failure from a deterministic shop transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,10 +91,9 @@ impl fmt::Display for TradeError {
                 f,
                 "shop has {available} {object_id} in stock (requested {requested})"
             ),
-            Self::InsufficientGold { price, gold } => write!(
-                f,
-                "not enough gold ({price} needed, {gold} available)"
-            ),
+            Self::InsufficientGold { price, gold } => {
+                write!(f, "not enough gold ({price} needed, {gold} available)")
+            }
             Self::BackpackFull { capacity } => {
                 write!(f, "backpack is full (capacity {capacity})")
             }
@@ -212,12 +211,7 @@ fn display_name(def: &crate::inventory::ItemDef, object_id: &str) -> String {
 }
 
 /// Total units of `object_id` currently available in shop stock.
-pub fn available_stock(
-    shop: &Shop,
-    pool: &ItemPool,
-    db: &ItemDatabase,
-    object_id: &str,
-) -> u32 {
+pub fn available_stock(shop: &Shop, pool: &ItemPool, db: &ItemDatabase, object_id: &str) -> u32 {
     let Ok(def_ref) = db.resolve_ref(object_id) else {
         return 0;
     };
@@ -341,9 +335,7 @@ fn accepts_quantity(
             let Ok(instance) = pool.get_active(id) else {
                 continue;
             };
-            if instance.def_ref == def_ref
-                && instance.stack_count < u16::from(def.max_stack)
-            {
+            if instance.def_ref == def_ref && instance.stack_count < u16::from(def.max_stack) {
                 let room = u32::from(u16::from(def.max_stack) - instance.stack_count);
                 quantity -= room.min(quantity);
             }
@@ -386,7 +378,8 @@ fn children_have_free_slot(inventory: &Inventory, pool: &ItemPool, depth: usize)
     inventory.slots().iter().flatten().any(|id| {
         pool.get_active(*id)
             .map(|instance| {
-                instance.capacity > 0 && children_have_free_slot(&instance.children, pool, depth + 1)
+                instance.capacity > 0
+                    && children_have_free_slot(&instance.children, pool, depth + 1)
             })
             .unwrap_or(false)
     })
@@ -456,11 +449,7 @@ pub fn buy(
 
     let gold_before = character.gold;
     let new_item = pool.create_from_def_with_count(db, def_ref, "err", 100, quantity)?;
-    if character
-        .backpack
-        .add_item(pool, db, new_item)
-        .is_err()
-    {
+    if character.backpack.add_item(pool, db, new_item).is_err() {
         // The capacity pre-check should make this unreachable; keep the pool
         // clean if it ever happens.
         let _ = pool.mark_deleted(new_item);
@@ -502,7 +491,9 @@ pub fn sell(
         .map_err(|_| TradeError::UnknownItem {
             object_id: object_id.to_owned(),
         })?;
-    let available = character.backpack.count_item_recursive(pool, db, object_id)?;
+    let available = character
+        .backpack
+        .count_item_recursive(pool, db, object_id)?;
     if available == 0 {
         return Err(TradeError::NotInBackpack {
             object_id: object_id.to_owned(),
@@ -530,9 +521,10 @@ pub fn sell(
     let total_price = checked_total(unit_price, quantity)?;
 
     let gold_before = character.gold;
-    let deleted = character
-        .backpack
-        .delete_with_id(pool, db, object_id, Some(u32::from(quantity)))?;
+    let deleted =
+        character
+            .backpack
+            .delete_with_id(pool, db, object_id, Some(u32::from(quantity)))?;
     if deleted.units < u32::from(quantity) {
         return Err(TradeError::InsufficientItems {
             object_id: object_id.to_owned(),
@@ -553,6 +545,3 @@ pub fn sell(
         stock_remaining: available_stock(shop, pool, db, object_id),
     })
 }
-
-
-

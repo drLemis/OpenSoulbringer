@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::PathBuf;
-
 use crate::common::Fixture;
 use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::dialogue::Profile;
@@ -403,10 +400,7 @@ fn change_xp_writes_only_matching_cinfo_profile_field() {
 #[test]
 fn session_use_item_applies_immediate_effect_and_consumption_smoke() {
     let fixture = Fixture::new();
-    fixture.write_text(
-        "data/obj.dat",
-        &minimal_obj_line("apple", 2, 3, 100, 50, 0),
-    );
+    fixture.write_text("data/obj.dat", &minimal_obj_line("apple", 2, 3, 100, 50, 0));
     let mut session = demo_session(&fixture, 41);
     session
         .execute_action("AwardOb", &["P", "apple", "Apple", "2"])
@@ -431,9 +425,8 @@ fn session_use_item_applies_immediate_effect_and_consumption_smoke() {
             .character_inventory("P")
             .unwrap()
             .backpack
-            .count_item(&session.items(), session.item_db(), "apple")
+            .count_item(session.items(), session.item_db(), "apple")
             .unwrap(),
         1
     );
 }
-
