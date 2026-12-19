@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 jobs:
-  build:
+  build-platforms:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,7 +28,15 @@ jobs:
       - name: Build release
         run: cargo build --locked --release --features launcher
 
-  test:
+  build:
+    name: build
+    needs: [build-platforms]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm platform builds
+        run: echo "All platform builds passed."
+
+  test-platforms:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -53,8 +61,16 @@ jobs:
       - name: Run tests
         run: cargo test --locked --release --features launcher -- --test-threads=1
 
+  test:
+    name: test
+    needs: [test-platforms]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm platform tests
+        run: echo "All platform tests passed."
+
   clippy:
-    name: Clippy
+    name: clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +90,7 @@ jobs:
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   fmt:
-    name: Format check
+    name: fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
