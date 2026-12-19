@@ -345,8 +345,8 @@ pub struct CharacterProfile {
     pub scaling: Vec<PartParameter>,
     /// Source motion metadata/captures discovered under the game's `mcap`
     /// tree. `None` for synthetic fixture profiles without `mcap` assets, in
-    /// which case [`CharacterSkeleton::rest`] (the captured `startl.cc0` pose)
-    /// is used as the static fallback pose.
+    /// which case [`CharacterSkeleton::rest`] (the captured upright standing
+    /// pose) is used as the static fallback pose.
     pub motion: Option<CharacterMotion>,
 }
 
@@ -771,47 +771,48 @@ impl CharacterAnimationPose {
     }
 }
 
-/// Source-captured rest pose from `mcap/MALE/NORM/startl.cc0` frame 0
+/// Source-captured rest pose from `mcap/SPECIAL/MS2Ka1.cc0` frame 0
 /// (campaign humanoid `SET.TY8` point order, capture-local coordinates
-/// `(forward, up, right)`). This constant is used only as the static fallback
-/// for synthetic profiles without an `mcap` tree; real profiles load captures
-/// from disk.
+/// `(forward, up, right)`): the neutral upright standing stance with vertical
+/// torso/head and flat feet. This constant is used only as the static
+/// fallback for synthetic profiles without an `mcap` tree; real profiles load
+/// captures from disk.
 pub const SOURCE_REST_POINTS: [[f32; 3]; HUMAN_POINT_COUNT] = [
-    [20.72, 286.14, 0.57],
-    [114.85, 234.81, 10.74],
-    [38.68, 277.92, 3.02],
-    [12.91, 247.50, -1.14],
-    [-0.00, 144.91, 0.00],
-    [1.27, 228.65, 28.63],
-    [8.37, 229.83, -31.08],
-    [-5.89, 177.55, 36.60],
-    [9.23, 174.65, -39.53],
-    [0.84, 138.63, 44.09],
-    [19.73, 135.11, -42.99],
-    [-3.41, 79.87, 12.34],
-    [0.12, 145.85, 20.05],
-    [-0.12, 143.96, -20.05],
-    [-0.70, 82.28, -19.51],
-    [-3.41, 79.87, 12.34],
-    [-0.70, 82.28, -19.51],
-    [-14.62, 18.93, 12.68],
-    [-14.50, 17.68, -25.86],
-    [11.64, 2.12, 21.07],
-    [16.30, 2.45, -33.83],
-    [0.84, 138.63, 44.09],
-    [19.73, 135.11, -42.99],
-    [1.27, 228.65, 28.63],
-    [8.37, 229.83, -31.08],
-    [66.55, 142.32, 19.82],
-    [61.57, 143.38, -20.38],
-    [11.64, 2.12, 21.07],
-    [16.30, 2.45, -33.83],
-    [68.08, 64.03, 44.09],
-    [8.05, 116.85, 41.35],
-    [-42.23, 59.02, 64.34],
-    [79.86, 66.70, -17.60],
-    [21.42, 116.84, -39.32],
-    [-25.00, 53.28, -53.64],
+    [1.03, 285.51, -3.22],
+    [102.74, 248.70, 20.39],
+    [18.62, 282.03, -0.45],
+    [-0.08, 247.58, -4.42],
+    [-0.00, 141.90, 0.00],
+    [-12.42, 228.14, 24.50],
+    [1.96, 224.68, -34.94],
+    [-12.95, 176.02, 35.24],
+    [5.09, 176.83, -41.78],
+    [-0.67, 140.21, 43.54],
+    [18.20, 136.87, -38.98],
+    [-9.55, 79.41, 14.61],
+    [-0.00, 144.05, 20.87],
+    [0.00, 139.75, -20.87],
+    [-0.02, 76.74, -18.59],
+    [-9.55, 79.41, 14.61],
+    [-0.02, 76.74, -18.59],
+    [-16.07, 4.65, 18.01],
+    [-11.14, 5.92, -22.09],
+    [15.21, 0.12, 29.34],
+    [19.34, 0.22, -31.97],
+    [-0.67, 140.21, 43.54],
+    [18.20, 136.87, -38.98],
+    [-12.42, 228.14, 24.50],
+    [1.96, 224.68, -34.94],
+    [64.91, 134.36, 21.87],
+    [63.05, 139.73, -20.86],
+    [15.21, 0.12, 29.34],
+    [19.34, 0.22, -31.97],
+    [27.13, 59.12, 62.34],
+    [1.79, 133.04, 45.21],
+    [57.48, 139.78, -11.83],
+    [45.71, 53.03, -33.10],
+    [20.82, 128.87, -38.42],
+    [53.46, 152.49, 30.70],
 ];
 
 /// One character pose in capture-local coordinates `(forward, up, right)`.
@@ -836,7 +837,7 @@ impl CharacterSkeleton {
         Self { points }
     }
 
-    /// Captured static rest pose (`mcap/MALE/NORM/startl.cc0` frame 0).
+    /// Captured static rest pose (`mcap/SPECIAL/MS2Ka1.cc0` frame 0).
     pub fn rest() -> Self {
         Self {
             points: SOURCE_REST_POINTS,

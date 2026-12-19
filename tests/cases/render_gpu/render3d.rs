@@ -968,6 +968,94 @@ fn profile_scaling_and_proportions_do_not_change_sprite_corners() {
 }
 
 #[test]
+fn idle_uses_source_standing_capture_not_forward_leaning_start() {
+    use opensoulbringer::animation::AnimationClipKind;
+    use opensoulbringer::render3d::skeleton::SOURCE_IDLE_CAPTURE;
+
+    assert_eq!(SOURCE_IDLE_CAPTURE, "MS2Ka1.cc0");
+    // The synthetic neutral standing capture is upright and differs from the
+    // synthetic startl walk-start capture in both height and lean.
+    let fixture = Fixture::new();
+    fixture.write_synthetic_standing_capture();
+    let profile = write_source_humanoid_profile(&fixture);
+    assert!(profile.motion.is_some());
+    let idle = CharacterAnimationPose::idle(0.0, 1.9635);
+    assert_eq!(idle.clip_kind, AnimationClipKind::Idle);
+    let skeleton = profile.sample_skeleton(&idle);
+    assert!((skeleton.points[0][1] - 280.0).abs() < 1e-3, "{:?}", skeleton.points[0]);
+    assert!((skeleton.points[3][1] - 240.0).abs() < 1e-3, "{:?}", skeleton.points[3]);
+    assert!(skeleton.points[0][0].abs() < 1e-4);
+    assert!(skeleton.points[3][0].abs() < 1e-4);
+
+    // Unknown captures fall back to the same upright idle stance.
+    let mut unknown = idle.clone();
+    unknown.clip_kind = AnimationClipKind::Capture;
+    unknown.frame_count = 4;
+    unknown.pose = Some("unknown_capture".to_owned());
+    assert_eq!(profile.sample_skeleton(&unknown), skeleton);
+
+    // Without SPECIAL captures, synthetic profiles keep the documented
+    // startl fallback so existing mcap fixtures remain valid.
+    let fallback_fixture = Fixture::new();
+    let fallback_profile = write_source_humanoid_profile(&fallback_fixture);
+    let fallback = fallback_profile.sample_skeleton(&idle);
+    assert!((fallback.points[0][1] - 300.0).abs() < 1e-3, "{:?}", fallback.points[0]);
+    assert_ne!(fallback, skeleton);
+}
+
+#[test]
+fn upright_idle_skeleton_projects_upright_body_and_head_quads() {
+    let fixture = Fixture::new();
+    let profile = write_source_humanoid_profile(&fixture);
+    let skeleton = CharacterSkeleton::rest();
+    let camera = Camera::new([0.0, 1000.0, 240.0], [0.0, 0.0, 240.0]);
+    let quads = compose_character_quads(
+        &profile,
+        &skeleton,
+        [0.0, 0.0, 0.0],
+        PI,
+        camera,
+        (640, 480),
+    );
+    let tilt_deg = |part: &str| {
+        let quad = quads.iter().find(|quad| quad.part == part).expect(part);
+        let top = [
+            (quad.screen[0][0] + quad.screen[1][0]) * 0.5,
+            (quad.screen[0][1] + quad.screen[1][1]) * 0.5,
+        ];
+        let bottom = [
+            (quad.screen[2][0] + quad.screen[3][0]) * 0.5,
+            (quad.screen[2][1] + quad.screen[3][1]) * 0.5,
+        ];
+        (top[0] - bottom[0]).atan2(bottom[1] - top[1]).to_degrees().abs()
+    };
+    assert!(tilt_deg("body") < 1.0, "body tilt {}", tilt_deg("body"));
+    assert!(tilt_deg("head") < 2.0, "head tilt {}", tilt_deg("head"));
+
+    // A forward-leaning skeleton tilts the same quad geometry strongly; this
+    // guards against accidentally hiding the orientation math.
+    let mut leaned_points = skeleton.points;
+    leaned_points[3][0] = 14.0;
+    leaned_points[0][0] = 22.0;
+    let leaned = CharacterSkeleton::from_points(leaned_points);
+    let leaned_quads = compose_character_quads(
+        &profile,
+        &leaned,
+        [0.0, 0.0, 0.0],
+        PI,
+        camera,
+        (640, 480),
+    );
+    let leaned_quad = leaned_quads.iter().find(|quad| quad.part == "body").expect("body");
+    let top_x = (leaned_quad.screen[0][0] + leaned_quad.screen[1][0]) * 0.5;
+    let bottom_x = (leaned_quad.screen[2][0] + leaned_quad.screen[3][0]) * 0.5;
+    let top_y = (leaned_quad.screen[0][1] + leaned_quad.screen[1][1]) * 0.5;
+    let bottom_y = (leaned_quad.screen[2][1] + leaned_quad.screen[3][1]) * 0.5;
+    let leaned_tilt = (top_x - bottom_x).atan2(bottom_y - top_y).to_degrees().abs();
+    assert!(leaned_tilt > 5.0, "leaned body tilt {leaned_tilt}");
+}
+
+#[test]
 fn skeleton_anchor_elevation_lateral_and_tilted_quad_geometry() {
     assert_eq!(
         part_anchor_point([0.0, 0.0, 160.0], [0.0, 0.0, 300.0], 0.25),

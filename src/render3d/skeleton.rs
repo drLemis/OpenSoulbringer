@@ -3,7 +3,9 @@
 //! Humanoid NPC poses come from `mcap/<CTYPE>` captures:
 //! - `.cc0`: per-point keyframes (u32 duration count, u16 durations, then
 //!   `(count+1)` `f32 x,y,z` keys). Record 0 is the root translation track;
-//!   records `1..=35` are skeleton points `0..=34`.
+//!   records `1..=35` are skeleton points `0..=34`. Idle uses frame 0 of
+//!   `SPECIAL/MS2Ka1.cc0` ([`SOURCE_IDLE_CAPTURE`]), a neutral upright
+//!   standing capture.
 //! - `.mpb` + `.trk`: per-frame flat skeleton points (leading point-count
 //!   float per frame) and a 4-float root translation record per frame.
 //! - `.rft`: two rows of per-frame floats used by the movement controllers.
@@ -23,6 +25,14 @@ use super::Render3dError;
 
 /// Number of skeleton capture points for humanoids.
 pub const HUMAN_POINT_COUNT: usize = 35;
+
+/// Source neutral standing capture used for the idle/standing pose.
+///
+/// `mcap/SPECIAL/MS2Ka1.cc0` frame 0 is an upright source stance (torso and
+/// head vertical, feet flat, arms at the sides). `NORM/startl.cc0` frame 0 is
+/// a walk-start transition that leans the torso and neck forward; it remains
+/// the documented fallback for synthetic fixtures without SPECIAL captures.
+pub const SOURCE_IDLE_CAPTURE: &str = "MS2Ka1.cc0";
 
 /// Humanoid limb mapping from `mcap/MALE/SET.TY8`.
 ///
@@ -1012,6 +1022,20 @@ impl CharacterMotion {
     fn read_source(&self, key: &str) -> Option<CaptureSource> {
         match key {
             "idle" => {
+                // The source neutral standing pose is the frame-0 stance of
+                // SPECIAL/MS2Ka1.cc0. `NORM/startl.cc0` is a walk-start
+                // transition whose frame 0 leans forward (about 7 degrees at
+                // the torso and 11 degrees at the neck) and is only a
+                // fallback for synthetic fixtures without SPECIAL captures.
+                if let Some(special) = child_ci(&self.mcap_dir, "SPECIAL") {
+                    if let Some(path) = child_ci(&special, SOURCE_IDLE_CAPTURE) {
+                        if let Ok(bytes) = fs::read(path) {
+                            if let Ok(capture) = Cc0Capture::parse(&bytes) {
+                                return Some(CaptureSource::Cc0(capture));
+                            }
+                        }
+                    }
+                }
                 let norm = self.mode_dir("NORM")?;
                 let path = child_ci(&norm, "startl.cc0")
                     .or_else(|| child_ci(&norm, "startr.cc0"))?;

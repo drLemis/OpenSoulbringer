@@ -626,7 +626,7 @@ Clip selection in `CharacterMotion`:
 
 | Clip kind | Source file |
 |---|---|
-| `Idle` | `NORM/startl.cc0` frame 0 (+ source breathing on animated idle snapshots) |
+| `Idle` | `SPECIAL/MS2Ka1.cc0` frame 0 (upright neutral standing capture, + source breathing on animated idle snapshots) |
 | `Walk` | `NORM/walkl.mpb` + `walkl.trk`, else `walkl.cc0` / `walkr.cc0` |
 | `Run` | `RUN/walkl.cc0`, else walk source |
 | `Attack` | `COMB1/AHR2.cc0` (or `AHR1`, `COMB2`, `NORM/comb1.cc0`) |
@@ -661,7 +661,9 @@ implements the AI modifier chain in wrapper order:
 `scaling.dat` remains per-part anchor/length scale (`0x2c`/`0x28`). All real
 profiles load their own `mcap` captures from disk. Synthetic test fixtures
 without an `mcap` tree use the captured `SOURCE_REST_POINTS` constant
-(`MALE/NORM/startl.cc0` frame 0) as a documented static fallback only.
+(`SPECIAL/MS2Ka1.cc0` frame 0, the upright standing pose) as a documented
+static fallback only. When a synthetic `mcap` tree has no `SPECIAL` captures,
+Idle falls back to `NORM/startl.cc0` frame 0 so existing fixtures stay valid.
 
 ### 9.3 Shading and static capture
 
@@ -679,15 +681,18 @@ tables were removed.
 Static camera capture now prefers `data/PCStage1/PCStage1` (the model visible in
 `captures/original/map-eriv.png`) and loads its sibling `tpageNN.b16` pages.
 At `capture_camera`, feet anchor `(267, 293)`, ground height `384`, the
-projected PCStage1 idle bounds are:
+projected PCStage1 upright idle bounds are:
 
 ```text
-x 254..279, y 231..292 (about 26 x 62 px)
+x 255..280, y 233..298 (about 25 x 65 px)
 ```
 
 versus the reference player box `x 255..281, y 232..291` (about 59 px tall).
-The pose comes directly from `startl.cc0` and the original skeleton/part math;
-there are no screen-height or screen-layout constants.
+The upright standing source frame projects about 2.5 px taller than the
+previous forward-leaning walk-start frame; the real-data bounds test allows a
+7 px height delta for this stance correction. The pose comes directly from the
+source standing capture and the original skeleton/part math; there are no
+screen-height or screen-layout constants.
 
 ### 9.4 Validation and explicitly scoped remaining gaps
 
@@ -772,3 +777,31 @@ Focused tests in `tests/cases/render_gpu/render3d.rs`:
   profiles, and back selection plus deterministic head quads.
 - `skeleton_facing_rotates_capture_axes_and_head_bone` verifies the four
   facing directions for capture-local forward/right/up and head endpoints.
+
+### 9.6 Issue #121 forward-tilt fix
+
+The renderer's part frame (`compute_part_view` / `part_world_corners`) already
+matched `0x0040f2b0`: a part quad's up axis is the projected bone `D_perp`, so
+the sprite inherits any forward lean in the skeleton bone. The lean came from
+Idle selecting `MALE/NORM/startl.cc0` frame 0, which is a walk-start transition
+whose frame 0 leans the torso about 7.2 degrees and the neck/head about 11.4
+degrees forward. Walk-start is not a standing pose; the original captures
+show upright standing/idle characters.
+
+Fix: `CharacterMotion::read_source("idle")` now uses
+`mcap/SPECIAL/MS2Ka1.cc0` frame 0 (`SOURCE_IDLE_CAPTURE`), a source-captured
+neutral standing stance with vertical torso/head and flat feet (torso lean
+about 0.04 degrees, neck/head about 1.7 degrees in raw capture space). The
+static `SOURCE_REST_POINTS` fallback used by synthetic profiles without an
+`mcap` tree uses the same captured stance. `NORM/startl.cc0` frame 0 remains
+only the documented fallback for synthetic fixtures whose `mcap` tree has no
+`SPECIAL` directory. Walk, run, attack, hurt, death, and capture sampling are
+unchanged; #111 yaw selection and #109 source skeleton/part formulas are
+unchanged.
+
+Tests: `idle_uses_source_standing_capture_not_forward_leaning_start` and
+`upright_idle_skeleton_projects_upright_body_and_head_quads` in
+`tests/cases/render_gpu/render3d.rs`; the real-data tests
+`source_capture_files_and_exact_local_corners_validate` and
+`eriv_profiles_render_at_reference_scale_and_bounds` assert the upright idle
+torso/head and record the old `startl.cc0` lean as regression evidence.
