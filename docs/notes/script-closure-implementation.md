@@ -81,7 +81,7 @@ and non-numeric numeric arguments return `SessionError::InvalidState`.
 | `UUDoorStill` | Yields `PendingWait::DoorStill { door }` while the current-map door is `Closing`, `Opening`, or `Locking` (raw states `4`, `8`, `16`); completes immediately otherwise or when the door stops transitioning. |
 | `WaitUntilDamaged` | Arms a character in `PresentationState::wait_until_damaged`; no blocking yield. A tick clears the armed entry once `unknown_a8 & 1` is set or `hp < max_hp`. |
 | `AddFilter` | Records typed `FilterRecord { character, kind, args, active, completed, remaining_ticks }`. `Timeout <n>` uses `n * 10` ticks (seconds at 100 ms/tick). `CompletesOnSightOfPlayer` completes on sight; `CompletesOnDamaged` completes on the damaged tick. |
-| `AddControl <char> FILTER ...` | Parses nested `timeout <n>` and `SetScriptFlagControl <flag>`; records `FilterControlRecord`, completes on sight or timeout, and sets the flag to `0` (presence semantics). |
+| `AddControl <char> FILTER ...` | Parses nested `timeout <n>` and `SetScriptFlagControl <flag>`; records `FilterControlRecord`, completes on sight or timeout, and sets the flag to `0` (presence semantics). When an active `AddFilter <char> CompletesOnSightOfPlayer` exists for the same character, the control is sight-gated: its timeout does not run until that character sees the player. |
 | `AddControl <char> SetScriptFlagControl <flag>` | Sets a flag to `0` through the deferred flag queue (applied after the VM cursor returns or immediately for direct actions). |
 | `AddControl` other subcommands | Recorded as `ControlSpec` in the per-character sequence buffer and counted in `script_hooks.controls`; AI-supported subcommands still run through `AiEngine`. |
 | `SetScriptFlagControl` | Direct form sets `<flag>` to `0` through the deferred flag queue. |
@@ -191,6 +191,19 @@ deterministic session approximation because the exact original sight cone and
 filter/control handlers remain open; `CC-`, `HSACTIVE-`, and full controller
 stack behavior remain P1/P4 work.
 
+Issue #123 (`eriv` intro brigand line): the shipped `eriv.s` SETUP installs
+`AddFilter ER_BRIG_2 CompletesOnSightOfPlayer`, then
+`AddControl ER_BRIG_2 FILTER timeout 3 setscriptflagcontrol gg_BrigSeesPlayer`.
+`FilterControlRecord::requires_sight_of_player` marks that queued control when
+an active sight filter exists for the same character. A sight-gated filter
+control keeps its full timeout budget and does not complete from wall-clock
+ticks alone; it completes and sets `gg_BrigSeesPlayer` only when sight of the
+player is reported or detected. `ErivBrigand2Attack` therefore still waits for
+the road encounter next to `ER_BRIG_2` and does not play `br011b` (speaker
+`Brigand1`) during or immediately after `ErivFerryVig`. Generic
+`AddControl FILTER timeout ... SetScriptFlagControl` controls without an active
+sight filter keep their original timeout behavior.
+
 ## 5. Snapshots and persistence-facing state
 
 `GameSnapshot` adds:
@@ -247,14 +260,20 @@ Synthetic (`tests/session_closure.rs`, 6 passed):
 
 Ignored original-data (`SOULBRINGER_GAME_DIR` set):
 
-- `tests/session_closure_real_data.rs` — **6 passed**:
-  - `original_eriv_load_runs_setup_enteringmap_and_tempsetup_in_order` —
+- `tests/session_closure_real_data.rs` - **7 passed**:
+  - `original_eriv_load_runs_setup_enteringmap_and_tempsetup_in_order` -
     zero errors, hook order, music-flag removal, fire/liquid/water/weather/
     model/filter/control state.
   - `original_eriv_ferry_vig_completes_with_presentation_audio_and_quest_state`
-    — complete intro through dialogue skips/waits, no errors, fade/camera/
-    capture/teleport state, `ql001`/`ql002`, music event `Rpg11.wav`, later
-    timeout flag `gg_BrigSeesPlayer`.
+    - complete intro through dialogue skips/waits, no errors, fade/camera/
+    capture/teleport state, `ql001`/`ql002`, music event `Rpg11.wav`; the
+    sight flag stays unset while the player remains away from the brigand.
+  - `original_eriv_intro_excludes_brigand_line_until_road_encounter` - drives
+    the real `ErivFerryVig` cutscene tick by tick, asserts only the intended
+    ferryman/Allis/player lines play, `br011b` and `gg_BrigSeesPlayer` stay
+    absent through the intro and later idle ticks, then moves `P` next to
+    `ER_BRIG_2` and asserts the sight flag sets once and `ErivBrigand2Attack`
+    plays `br011b` (`Brigand1`) exactly once.
   - `original_eriv_talk_to_allis_gift_flow_and_choice_loop` — gift flow
     removes `ql001`, sets sword memory/capture, and the greeting choice loop
     opens and exits through declared choice 0 with zero errors.

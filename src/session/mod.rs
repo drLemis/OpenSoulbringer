@@ -1099,6 +1099,7 @@ impl GameSession {
             if control.active && control.character.eq_ignore_ascii_case(character) {
                 control.active = false;
                 control.completed = true;
+                control.requires_sight_of_player = false;
                 if let Some(flag) = control.flag.clone() {
                     flags.push(flag);
                 }
@@ -2669,9 +2670,13 @@ impl GameSession {
             if sight.contains(&character) {
                 control.active = false;
                 control.completed = true;
+                control.requires_sight_of_player = false;
                 if let Some(flag) = control.flag.clone() {
                     flags.push(flag);
                 }
+                continue;
+            }
+            if control.requires_sight_of_player {
                 continue;
             }
             if let Some(remaining) = control.remaining_ticks.as_mut() {

@@ -191,11 +191,20 @@ fn original_eriv_ferry_vig_completes_with_presentation_audio_and_quest_state() {
                 if name.eq_ignore_ascii_case("Rpg11.wav")
         )
     }));
-    // SETUP filter timeout also eventually sets the brigand sight flag.
+    // The brigand is far down the road. The SETUP sight filter must not fire
+    // from wall-clock time alone, so neither the sight flag nor the road
+    // encounter line starts after the intro.
     for _ in 0..40 {
         session.tick();
     }
-    assert!(session.flag("gg_BrigSeesPlayer").is_some());
+    assert!(session.flag("gg_BrigSeesPlayer").is_none());
+    assert!(session.flag("gt_PLAYED_ER_BRIGAND_2").is_none());
+    assert!(
+        !session
+            .dialogue_history()
+            .iter()
+            .any(|entry| entry.line_id.eq_ignore_ascii_case("br011b"))
+    );
     assert_eq!(session.script_errors(), &[]);
 }
 
@@ -427,3 +436,141 @@ fn original_save_load_rebuilds_script_index_and_ticks_without_script_errors() {
 
 #[allow(dead_code)]
 fn _keep_spawn(_: CharacterSpawn, _: WorldPosition) {}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn original_eriv_intro_excludes_brigand_line_until_road_encounter() {
+    let root = game_root();
+    let mut session = GameSession::new(SessionConfig::new(&root).with_seed(7)).expect("session");
+    session.load_map("eriv").expect("load eriv");
+    assert_eq!(session.script_errors(), &[]);
+
+    let mut ticks = 0usize;
+    loop {
+        if ticks > 0 && session.game_snapshot().scripts.pending_job.is_none() {
+            break;
+        }
+        assert!(ticks < 900, "intro VIG did not finish within 900 ticks");
+        if session.dialogue().is_speaking() {
+            session.skip_speech();
+        }
+        if session.dialogue().menu_active() {
+            let _ = session.choose_row(0);
+        }
+        session.tick();
+        ticks += 1;
+        assert!(
+            !session
+                .dialogue_history()
+                .iter()
+                .any(|entry| entry.line_id.eq_ignore_ascii_case("br011b")),
+            "br011b started during intro tick {ticks} (block={:?})",
+            session.game_snapshot().scripts.pending_block
+        );
+        assert!(
+            session.flag("gg_BrigSeesPlayer").is_none(),
+            "gg_BrigSeesPlayer set during intro tick {ticks}"
+        );
+    }
+    assert!(
+        session.game_snapshot().scripts.pending_job.is_none(),
+        "intro VIG did not finish within 900 ticks; errors={:?}",
+        session.script_errors()
+    );
+    assert_eq!(session.script_errors(), &[]);
+
+    let intro_lines: Vec<&str> = session
+        .dialogue_history()
+        .iter()
+        .map(|entry| entry.line_id.as_str())
+        .collect();
+    assert_eq!(
+        intro_lines,
+        vec![
+            "ah0001", "Hx0001", "Hx0002", "ah001a", "Hx0004", "ah0002", "Hx0005", "ah003a",
+            "Hx0006", "ah0004", "Hx0007", "ah004a", "ah004b", "Hx007a", "ah004c", "Hx007b",
+            "ah004d",
+        ],
+        "intro must contain only the ferryman/Allis/player lines"
+    );
+    assert!(
+        session
+            .dialogue_history()
+            .iter()
+            .all(|entry| { matches!(entry.speaker.as_deref(), Some("AllisHam") | Some("P")) })
+    );
+    assert!(session.flag("gg_BrigSeesPlayer").is_none());
+    assert!(session.flag("gt_PLAYED_ER_BRIGAND_2").is_none());
+
+    // Remaining idle seconds after the cutscene must still not trigger the
+    // distant road encounter.
+    for _ in 0..40 {
+        session.tick();
+    }
+    assert!(session.flag("gg_BrigSeesPlayer").is_none());
+    assert!(
+        !session
+            .dialogue_history()
+            .iter()
+            .any(|entry| entry.line_id.eq_ignore_ascii_case("br011b"))
+    );
+
+    // Road encounter: bring the player next to ER_BRIG_2. Sight completion
+    // arms the queued flag control and ErivBrigand2Attack plays its one line.
+    let brigand_position = session
+        .entities()
+        .find_character_by_name("ER_BRIG_2")
+        .expect("ER_BRIG_2")
+        .position;
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("P")
+        .position = WorldPosition::new(
+        brigand_position.x.saturating_add(200),
+        brigand_position.y,
+        brigand_position.z,
+    );
+    for _ in 0..5 {
+        session.tick();
+        if session
+            .dialogue_history()
+            .iter()
+            .any(|entry| entry.line_id.eq_ignore_ascii_case("br011b"))
+        {
+            break;
+        }
+    }
+    assert_eq!(session.flag("gg_BrigSeesPlayer"), Some(0));
+    assert_eq!(session.flag("gt_PLAYED_ER_BRIGAND_2"), Some(0));
+    let brigand_lines: Vec<&str> = session
+        .dialogue_history()
+        .iter()
+        .filter(|entry| entry.line_id.eq_ignore_ascii_case("br011b"))
+        .map(|entry| entry.line_id.as_str())
+        .collect();
+    assert_eq!(brigand_lines.len(), 1, "road encounter line plays once");
+    let last = session
+        .dialogue_history()
+        .last()
+        .expect("road encounter dialogue line");
+    assert_eq!(last.line_id, "br011b");
+    assert_eq!(last.speaker.as_deref(), Some("Brigand1"));
+    assert!(last.text.contains("More scum for the mines"));
+
+    for _ in 0..10 {
+        if session.dialogue().is_speaking() {
+            session.skip_speech();
+        }
+        session.tick();
+    }
+    assert_eq!(
+        session
+            .dialogue_history()
+            .iter()
+            .filter(|entry| entry.line_id.eq_ignore_ascii_case("br011b"))
+            .count(),
+        1
+    );
+    assert_eq!(session.script_errors(), &[]);
+}
