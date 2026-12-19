@@ -27,8 +27,9 @@ directory.
   sidecar resaves to the same native bytes and writes no sidecar. A sidecar is
   written only when generated or live state differs from the deterministic
   reconstruction.
-- **Windowed load position:** windowed New Game starts `eriv` at `pP_TALK`.
-  Slot/directory load and quickload keep the saved/live position.
+- **Windowed start position:** windowed New Game starts `eriv` at the
+  scripted `pP_START` boat position and runs the Eriv ferry cutscene. Slot/
+  directory load and quickload keep the saved/live position.
 
 ## Sidecar schema (`s_live.json`)
 
@@ -185,11 +186,11 @@ validation before replacement. `s_live.json` follows quicksave backup rules in
 
 ## Windowed entry and quickload
 
-`src/app/window.rs` distinguishes fresh New Game from loaded games. Only
-`GameEntryOrigin::NewGame` calls `place_windowed_preview_start` (`eriv` at
-`pP_TALK`). `--load`, load-screen slot loads, and directory loads use
-`GameEntryOrigin::Load` and keep the saved/live position. `perform_quickload`
-never calls the preview start path.
+`src/app/window.rs` uses the original scripted New Game start: `load_map`
+runs `eriv.s` SETUP (`PlaceC P pP_START` and `PlaceC ALLIS pALLIS_START`)
+and polls `ErivFerryVig` on the first tick. There is no windowed preview
+start override. `--load`, load-screen slot loads, and directory loads keep
+the saved/live position, and `perform_quickload` never moves the player.
 
 ## Door key persistence (`DOORKEY`)
 

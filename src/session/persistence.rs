@@ -887,6 +887,7 @@ impl GameSession {
         self.riding_cart = None;
         self.tele_tracker_initialized = false;
         self.last_tele_rect = None;
+        self.transition_input_lock_ticks = 0;
         self.world_removed_objects = live
             .map(|state| state.world.removed_objects.clone())
             .unwrap_or_default();

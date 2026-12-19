@@ -423,6 +423,165 @@ impl ObjectCollider {
         false
     }
 
+    /// Unit world-space push-out direction for a point inside the padded
+    /// collider at an overridden pose. Returns `None` when the point is clear.
+    ///
+    /// Shapes use their local axes; the chosen direction is the shortest local
+    /// exit from the shape so callers can place a teleported actor just clear
+    /// of a door leaf on the correct side. Deterministic on exact ties.
+    pub fn push_out_direction_with_pose(
+        &self,
+        point: [f32; 2],
+        padding: f32,
+        x: f32,
+        y: f32,
+        rotation: f32,
+    ) -> Option<[f32; 2]> {
+        if !point[0].is_finite()
+            || !point[1].is_finite()
+            || !x.is_finite()
+            || !y.is_finite()
+            || !rotation.is_finite()
+        {
+            return None;
+        }
+        let pose = (x, y, rotation);
+        let local = self.world_to_local(pose, point);
+        let pad = self.local_padding(padding.max(0.0));
+        let mut best: Option<(f32, [f32; 2])> = None;
+        let mut consider = |distance: f32, dir: [f32; 2]| {
+            if !distance.is_finite() || !dir[0].is_finite() || !dir[1].is_finite() {
+                return;
+            }
+            match best {
+                Some((current, _)) if distance >= current - 1.0e-4 => {}
+                _ => best = Some((distance, dir)),
+            }
+        };
+        for shape in &self.shapes {
+            match shape {
+                ColShape::Rect {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                } => {
+                    let left = min_x - pad;
+                    let right = max_x + pad;
+                    let bottom = min_y - pad;
+                    let top = max_y + pad;
+                    if local[0] < left || local[0] > right || local[1] < bottom || local[1] > top
+                    {
+                        continue;
+                    }
+                    let distances = [
+                        ((local[0] - left).max(0.0), [-1.0, 0.0]),
+                        ((right - local[0]).max(0.0), [1.0, 0.0]),
+                        ((local[1] - bottom).max(0.0), [0.0, -1.0]),
+                        ((top - local[1]).max(0.0), [0.0, 1.0]),
+                    ];
+                    for (distance, dir) in distances {
+                        consider(distance, dir);
+                    }
+                }
+                ColShape::Polygon(points) => {
+                    if points.len() < 3 {
+                        continue;
+                    }
+                    let inside = point_in_polygon(local, points);
+                    let mut best_edge: Option<(f32, [f32; 2])> = None;
+                    let area = {
+                        let mut sum = 0.0f32;
+                        for index in 0..points.len() {
+                            let a = points[index];
+                            let b = points[(index + 1) % points.len()];
+                            sum += a.0 * b.1 - b.0 * a.1;
+                        }
+                        sum
+                    };
+                    for index in 0..points.len() {
+                        let a = [points[index].0, points[index].1];
+                        let b = [points[(index + 1) % points.len()].0, points[(index + 1) % points.len()].1];
+                        let squared = point_segment_distance_squared(local, a, b);
+                        let edge_dx = b[0] - a[0];
+                        let edge_dy = b[1] - a[1];
+                        let length = (edge_dx * edge_dx + edge_dy * edge_dy).sqrt();
+                        if length <= f32::EPSILON {
+                            continue;
+                        }
+                        let (mut nx, mut ny) = if area >= 0.0 {
+                            (edge_dy / length, -edge_dx / length)
+                        } else {
+                            (-edge_dy / length, edge_dx / length)
+                        };
+                        // Closest point on the edge.
+                        let t = (((local[0] - a[0]) * edge_dx + (local[1] - a[1]) * edge_dy)
+                            / (length * length))
+                            .clamp(0.0, 1.0);
+                        let closest = [a[0] + edge_dx * t, a[1] + edge_dy * t];
+                        let to_point = [local[0] - closest[0], local[1] - closest[1]];
+                        if inside {
+                            if (to_point[0] * nx + to_point[1] * ny) < 0.0 {
+                                nx = -nx;
+                                ny = -ny;
+                            }
+                            let distance = (squared.sqrt() + pad).max(0.0);
+                            if best_edge.is_none_or(|(current, _)| distance < current) {
+                                best_edge = Some((distance, [nx, ny]));
+                            }
+                        } else {
+                            let dist = squared.sqrt();
+                            if dist <= pad {
+                                let dir = if dist > 1.0e-4 {
+                                    [to_point[0] / dist, to_point[1] / dist]
+                                } else {
+                                    [nx, ny]
+                                };
+                                let distance = (pad - dist).max(0.0);
+                                if best_edge.is_none_or(|(current, _)| distance < current) {
+                                    best_edge = Some((distance, dir));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((distance, dir)) = best_edge {
+                        consider(distance, dir);
+                    }
+                }
+                ColShape::Circle {
+                    center_x,
+                    center_y,
+                    radius,
+                } => {
+                    let dx = local[0] - center_x;
+                    let dy = local[1] - center_y;
+                    let distance_squared = dx * dx + dy * dy;
+                    let limit = radius + pad;
+                    if distance_squared > limit * limit {
+                        continue;
+                    }
+                    let distance = distance_squared.sqrt();
+                    let dir = if distance > 1.0e-4 {
+                        [dx / distance, dy / distance]
+                    } else {
+                        [1.0, 0.0]
+                    };
+                    consider((limit - distance).max(0.0), dir);
+                }
+            }
+        }
+        let (_, local_dir) = best?;
+        let scale_x = self.scale_x;
+        let scale_z = self.scale_z;
+        let (sin, cos) = rotation.sin_cos();
+        let lx = local_dir[0] * scale_x;
+        let ly = local_dir[1] * scale_z;
+        let world_x = ly * sin + lx * cos;
+        let world_y = ly * cos - lx * sin;
+        let length = (world_x * world_x + world_y * world_y).sqrt();
+        (length > 1.0e-5).then_some([world_x / length, world_y / length])
+    }
+
     /// World-space circle proxies used by the shared collision blocker list.
     pub fn proxy_circles(&self, padding: f32) -> Vec<(WorldPoint, f32)> {
         self.proxy_circles_with_pose(padding, self.x as f32, self.y as f32, self.rotation)

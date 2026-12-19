@@ -97,8 +97,8 @@ pub use state::LoadedScript;
 pub(crate) use state::ScriptHookState;
 use state::{PendingScriptJob, PendingWait, SessionInventoryState, VigBlock};
 pub use traversal::{
-    CartView, DoorOutcome, MAP_ARRIVAL_FADE_TICKS, MapArrival, TraversalOutcome,
-    check_teleport_transitions,
+    CartView, DOOR_EXIT_FORWARD_OFFSET, DoorOutcome, MAP_ARRIVAL_FADE_TICKS, MapArrival,
+    TRANSITION_INPUT_LOCK_TICKS, TraversalOutcome, check_teleport_transitions,
 };
 
 /// Small deterministic splitmix64 generator owned by the session.
@@ -231,6 +231,9 @@ pub struct GameSession {
     /// Teleport trigger rectangle tracking (transient; not saved).
     tele_tracker_initialized: bool,
     last_tele_rect: Option<String>,
+    /// Remaining ticks that keep player input locked through a map/door
+    /// transition (transient; not saved).
+    transition_input_lock_ticks: u32,
     /// Monotonic map-arrival counter (transient; not saved).
     arrival_sequence: u64,
     /// Latest map arrival/teleport lifecycle record (transient; not saved).
@@ -379,6 +382,7 @@ impl GameSession {
             last_teleport: LastTeleport::new(0, ""),
             tele_tracker_initialized: false,
             last_tele_rect: None,
+            transition_input_lock_ticks: 0,
             arrival_sequence: 0,
             last_arrival: None,
             riding_cart: None,
@@ -1508,6 +1512,7 @@ impl GameSession {
     /// dispatch, and event collection.
     pub fn tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
+        self.transition_input_lock_ticks = self.transition_input_lock_ticks.saturating_sub(1);
         self.last_random = self.rng.next_u64();
         self.timers = TimerAtoms::for_tick(self.tick);
         // 0. Audio clock and fade/camera presentation clocks.
@@ -1611,7 +1616,7 @@ impl GameSession {
         if dx == 0 && dy == 0 {
             return false;
         }
-        if self.player_is_dead() {
+        if self.player_is_dead() || self.transition_input_locked() {
             return false;
         }
         if self.riding_cart.is_some() {
@@ -1777,6 +1782,7 @@ impl GameSession {
         self.active_map = Some(level.clone());
         self.tele_tracker_initialized = false;
         self.last_tele_rect = None;
+        self.transition_input_lock_ticks = 0;
         self.world_target = None;
         self.open_container = None;
         self.riding_cart = None;
@@ -2095,11 +2101,23 @@ impl GameSession {
     /// owns the player. The window suppresses player keyboard movement, click
     /// and hold movement, and world context clicks while this is true.
     pub fn player_input_locked(&self) -> bool {
-        self.cutscene_active()
+        self.transition_input_lock_ticks > 0
+            || self.cutscene_active()
             || !self.dialogue.player_control()
             || self.dialogue.menu_active()
             || self.dialogue.is_speaking()
             || self.player_script_controlled()
+    }
+
+    /// True while a map or door transition still holds the brief arrival
+    /// input lock.
+    pub fn transition_input_locked(&self) -> bool {
+        self.transition_input_lock_ticks > 0
+    }
+
+    /// Remaining ticks of the map/door transition input lock.
+    pub fn transition_input_lock_ticks(&self) -> u32 {
+        self.transition_input_lock_ticks
     }
 
     /// True while the player character `P` has an active scripted AI controller

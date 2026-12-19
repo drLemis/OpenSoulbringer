@@ -103,3 +103,47 @@ fn camera_relative_movement_uses_rotated_yaw_on_real_eriv_pier() {
     assert_eq!(i32::from(moved.0), i32::from(start.0) - 48);
     assert_eq!(moved.1, start.1);
 }
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn new_game_starts_player_and_allis_on_the_boat_and_starts_ferry_cutscene() {
+    let mut session =
+        GameSession::new(SessionConfig::new(game_root()).with_seed(0)).expect("session");
+    session.load_map("eriv").expect("load eriv");
+
+    // Original `eriv.s` SETUP places P at `pP_START` and ALLIS at
+    // `pALLIS_START`, both on the boat. No windowed pier preview placement runs.
+    assert_eq!(player_position(&session), (20_102, 4_464, 240));
+    let allis = session
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS");
+    assert_eq!(
+        (allis.position.x, allis.position.y, allis.position.z),
+        (20_097, 4_185, 240)
+    );
+    assert_eq!(session.flag("gd_PLAYED_INTRO"), None);
+
+    session.tick();
+    assert!(
+        session.flag("gd_PLAYED_INTRO").is_some(),
+        "ErivFerryVig must start on the first tick"
+    );
+    assert!(session.dialogue().widescreen());
+    assert!(session.player_input_locked());
+    assert!(
+        session.game_snapshot().scripts.pending_job.is_some(),
+        "opening ferry cutscene owns the script job"
+    );
+    assert_eq!(player_position(&session), (20_102, 4_464, 240));
+    let allis = session
+        .entities()
+        .find_character_by_name("ALLIS")
+        .expect("ALLIS");
+    assert_eq!(
+        (allis.position.x, allis.position.y),
+        (20_097, 4_185),
+        "ALLIS stays on the boat at cutscene start"
+    );
+    assert_eq!(session.map().expect("world").entry().level, "eriv");
+}

@@ -323,3 +323,86 @@ fn static_col_shapes_and_closed_locked_doors_block_while_open_door_passes() {
     assert!((component.interpolated_angle(0.0) + 3.1).abs() < 1.0e-5);
     assert!((component.interpolated_angle(0.5).abs() - std::f32::consts::PI).abs() < 0.02);
 }
+
+#[test]
+fn door_exit_teleport_steps_forward_clear_of_closed_leaf_and_restores_input() {
+    fn run() -> (((i32, i32), bool, bool), Vec<(bool, bool)>) {
+        let fixture = Fixture::new();
+        write_test_level(
+            &fixture,
+            &flat_cells(),
+            concat!(
+                "SJLRESOURCEFILEV1.0\r\n",
+                "MODELS=2\r\n",
+                "MODEL=wall.ob\r\n",
+                "MODEL=door.ob\r\n",
+                "O=0,X=384,Y=640,H=0,RX=0,SX=1,SY=1,SZ=1,DF=0,COL=0\r\n",
+                "O=1,X=896,Y=640,H=0,RX=0,SX=1,SY=1,SZ=1,DF=0,COL=0\r\n",
+            ),
+            concat!(
+                "DOOR dcoltest 1 1 0 0.03 1 0 demo\r\n",
+                "1 896 0 640 896 0 640 0 0\r\n",
+            ),
+        );
+        fixture.write_text(
+            "levels/demo/door.col",
+            "door.col\r\n\r\nAXIS_RECTS: 1\r\nPOLYS:      0\r\nCIRCLES:    0\r\n\r\n\
+             AXIS_RECTS:\r\n\r\n-10\r\n-128\r\n10\r\n128\r\n\r\n\
+             POLYS:\r\n\r\nCIRCLES:\r\n\r\nFLAGS:\r\n\r\nCAN_COLLIDE\r\nIS_DOOR\r\n",
+        );
+        // The source trigger teleports to `DM_door_exit`, whose rectangle
+        // center (900, 640) is inside the closed door leaf. The door is paired
+        // with a same-map `m_` link like original interior/exterior doors.
+        fixture.write_text(
+            "levels/demo/tele.dat",
+            concat!(
+                "100,100,0.0,64,64\r\n",
+                "DM_door_exit_src\r\n",
+                "m_DM_door_exit\r\n",
+                "868,608,0.0,64,64\r\n",
+                "DM_door_exit\r\n",
+                "m_DM_door_exit_src\r\n",
+            ),
+        );
+        let mut session = session(&fixture);
+        session.tick();
+        place_player(&mut session, 132, 132);
+        session.tick();
+        let position = player_xy(&session);
+        let locked_move_blocked = !session.move_player(0, -48);
+        let mut lock_states = vec![(
+            session.transition_input_locked(),
+            session.player_input_locked(),
+        )];
+        for _ in 0..opensoulbringer::session::TRANSITION_INPUT_LOCK_TICKS {
+            session.tick();
+            lock_states.push((
+                session.transition_input_locked(),
+                session.player_input_locked(),
+            ));
+        }
+        let restored_move = session.move_player(0, 48);
+        ((position, locked_move_blocked, restored_move), lock_states)
+    }
+
+    let (((x, y), locked_move_blocked, restored_move), lock_states) = run();
+    // Center (900, 640) + 48-unit forward step exits the leaf to the east.
+    assert_eq!((x, y), (948, 640));
+    assert!(locked_move_blocked, "transition lock suppresses player movement");
+    assert!(lock_states[0].0 && lock_states[0].1, "transition lock starts active");
+    assert!(
+        lock_states[1..].iter().any(|(locked, _)| *locked),
+        "player stays locked briefly through the transition"
+    );
+    assert_eq!(
+        lock_states.last().copied(),
+        Some((false, false)),
+        "input control returns after the transition lock"
+    );
+    assert!(restored_move, "player movement resumes after the transition lock");
+    assert_eq!(
+        run().1,
+        lock_states,
+        "door exit transition lock is deterministic"
+    );
+}

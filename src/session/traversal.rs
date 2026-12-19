@@ -48,6 +48,14 @@ pub struct CartView {
 /// layer decides how to draw it (issue #65 owns the overlay pixels).
 pub const MAP_ARRIVAL_FADE_TICKS: u32 = 4;
 
+/// Forward offset in world units applied to same-map door-pair landings.
+/// One player walk tick advances 48 world units; moving that step clear of
+/// the door leaf keeps the actor out of the closed-door collider.
+pub const DOOR_EXIT_FORWARD_OFFSET: i32 = 48;
+
+/// Ticks player input stays locked through a map or door transition.
+pub const TRANSITION_INPUT_LOCK_TICKS: u32 = MAP_ARRIVAL_FADE_TICKS;
+
 /// Session-side record of the latest map arrival or teleport.
 ///
 /// This is transient UI/lifecycle state. It is not written to save files.
@@ -152,6 +160,10 @@ impl GameSession {
             .as_ref()
             .map(|m| m.clone())
             .unwrap_or_default();
+        let previous_player_facing = self
+            .entities
+            .find_character_by_name("P")
+            .map(|character| character.facing);
 
         // Travel keeps player/party inventories, gold, and shops. `load_map`
         // builds fresh map state, so merge the previous inventory back over
@@ -199,11 +211,23 @@ impl GameSession {
 
         // Place the player at the resolved position, snapping to a nearby
         // walkable cell so the player is not trapped inside the gate trigger.
+        // Door-pair exits (same-map interior/exterior links) step one walk
+        // increment forward off the closed door leaf and stay clear of
+        // colliders before control returns.
         let placed = {
             let world = self.world.as_ref().expect("map was just loaded");
             let raw_x = i32::from(position.x);
             let raw_y = i32::from(position.y);
-            let (x, y) = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let base = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let (near_door, door_push) = self.closed_door_contact(world, base.0, base.1);
+            let prefer_forward =
+                near_door && is_door_pair_destination(world, &entry_name_for_resolve);
+            let preferred = door_push.unwrap_or_else(|| {
+                previous_player_facing
+                    .filter(|facing| facing.is_finite())
+                    .unwrap_or(angle)
+            });
+            let (x, y) = self.resolve_clear_position(world, base, preferred, prefer_forward);
             let z = world.height_at(x, y).unwrap_or(position.z);
             WorldPosition::new(
                 x.clamp(0, i32::from(u16::MAX)) as u16,
@@ -216,6 +240,7 @@ impl GameSession {
             entity.facing = angle;
         }
         self.riding_cart = None;
+        self.transition_input_lock_ticks = TRANSITION_INPUT_LOCK_TICKS;
 
         // Update last_teleport so saves preserve the transition.
         self.last_teleport = crate::save::LastTeleport::new(0, &entry_name);
@@ -386,13 +411,30 @@ impl GameSession {
             .map(|m| m.clone())
             .unwrap_or_default();
         let (position, angle) = self.resolve_named_position(point_name)?;
+        let actor_facing = self
+            .entities
+            .character_by_name(character)
+            .ok()
+            .map(|entity| entity.facing);
+        let door_pair = self
+            .world
+            .as_ref()
+            .is_some_and(|world| is_door_pair_destination(world, point_name));
         let placed = {
             let world = self
                 .map()
                 .ok_or_else(|| SessionError::InvalidState("no active map".to_owned()))?;
             let raw_x = i32::from(position.x);
             let raw_y = i32::from(position.y);
-            let (x, y) = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let base = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let (near_door, door_push) = self.closed_door_contact(world, base.0, base.1);
+            let prefer_forward = door_pair && near_door;
+            let preferred = door_push.unwrap_or_else(|| {
+                actor_facing
+                    .filter(|facing| facing.is_finite())
+                    .unwrap_or(angle)
+            });
+            let (x, y) = self.resolve_clear_position(world, base, preferred, prefer_forward);
             let z = world.height_at(x, y).unwrap_or(position.z);
             WorldPosition::new(
                 x.clamp(0, i32::from(u16::MAX)) as u16,
@@ -408,6 +450,7 @@ impl GameSession {
         if is_player {
             self.riding_cart = None;
             self.clear_world_interaction_state();
+            self.transition_input_lock_ticks = TRANSITION_INPUT_LOCK_TICKS;
         }
         self.sync_ai_from_entities();
         self.presentation
@@ -800,11 +843,204 @@ impl GameSession {
         self.sync_ai_from_entities();
         true
     }
+
+    /// True when `(x, y)` collides with a static `.col` object, a closed or
+    /// partly closed live door, or a non-walkable map cell. Used by transition
+    /// placement so actors never land embedded in door leaves or walls.
+    fn placement_blocked_at(&self, world: &WorldMap, x: i32, y: i32) -> bool {
+        if !(0..=i32::from(u16::MAX)).contains(&x) || !(0..=i32::from(u16::MAX)).contains(&y) {
+            return true;
+        }
+        if !world.walkable_for_actor_at(x, y) {
+            return true;
+        }
+        let point = [x as f32, y as f32];
+        let end = [x as f32 + 0.01, y as f32];
+        let radius = crate::combat::CHARACTER_COLLISION_RADIUS;
+        for collider in world.colliders() {
+            if collider.is_door {
+                continue;
+            }
+            if collider.blocked_by_segment(point, end, radius) {
+                return true;
+            }
+        }
+        let level = world.entry().level.as_str();
+        for door in self.entities.doors() {
+            if !door.map.eq_ignore_ascii_case(level) || door.is_not_a_door() {
+                continue;
+            }
+            if door.closed_ratio <= 0.05 {
+                continue;
+            }
+            let ratio = door.closed_ratio.clamp(0.0, 1.0);
+            for component in door.components.iter().filter(|c| c.is_present()) {
+                let position = component.interpolated_position(ratio);
+                let angle = component.interpolated_angle(ratio);
+                if let Some(collider) = world.collider_for_object(component.object_index as usize)
+                {
+                    if collider.blocked_by_segment_with_pose(
+                        point,
+                        end,
+                        radius,
+                        position[0],
+                        position[1],
+                        angle,
+                    ) {
+                        return true;
+                    }
+                } else if point_to_segment_distance_squared(position, point, end)
+                    <= (DOOR_BLOCK_RADIUS + radius).powi(2)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Closed-pose door contact at `(x, y)`: `(overlaps_closed_leaf,
+    /// push_out_angle)`. The push angle points from the door leaf toward the
+    /// side of the landing point (for example exterior for an outward door).
+    fn closed_door_contact(
+        &self,
+        world: &WorldMap,
+        x: i32,
+        y: i32,
+    ) -> (bool, Option<f32>) {
+        let point = [x as f32, y as f32];
+        let radius = crate::combat::CHARACTER_COLLISION_RADIUS;
+        let level = world.entry().level.as_str();
+        let mut any = false;
+        let mut sum = [0.0f32, 0.0f32];
+        for door in self.entities.doors() {
+            if !door.map.eq_ignore_ascii_case(level) || door.is_not_a_door() {
+                continue;
+            }
+            for component in door.components.iter().filter(|c| c.is_present()) {
+                let position = component.closed_ground_position();
+                let direction = if let Some(collider) =
+                    world.collider_for_object(component.object_index as usize)
+                {
+                    collider.push_out_direction_with_pose(
+                        point,
+                        radius,
+                        position[0],
+                        position[1],
+                        component.angle_1,
+                    )
+                } else {
+                    let dx = point[0] - position[0];
+                    let dy = point[1] - position[1];
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    if distance <= DOOR_BLOCK_RADIUS + radius {
+                        Some(if distance > 1.0e-4 {
+                            [dx / distance, dy / distance]
+                        } else {
+                            [1.0, 0.0]
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(direction) = direction {
+                    any = true;
+                    sum[0] += direction[0];
+                    sum[1] += direction[1];
+                }
+            }
+        }
+        let length = (sum[0] * sum[0] + sum[1] * sum[1]).sqrt();
+        let push = (any && length > 0.1).then(|| sum[1].atan2(sum[0]));
+        (any, push)
+    }
+
+    /// Resolve a collision-free placement near `base`. Door-pair transitions
+    /// prefer one forward step ([`DOOR_EXIT_FORWARD_OFFSET`]) along
+    /// `preferred_angle`; blocked or wall-adjacent landings search the nearest
+    /// clear walkable point, preferring the forward direction first.
+    fn resolve_clear_position(
+        &self,
+        world: &WorldMap,
+        base: (i32, i32),
+        preferred_angle: f32,
+        prefer_forward: bool,
+    ) -> (i32, i32) {
+        let preferred = if preferred_angle.is_finite() {
+            preferred_angle
+        } else {
+            0.0
+        };
+        let clear = |x: i32, y: i32| !self.placement_blocked_at(world, x, y);
+        if prefer_forward {
+            let fx = base.0 + (preferred.cos() * DOOR_EXIT_FORWARD_OFFSET as f32).round() as i32;
+            let fy = base.1 + (preferred.sin() * DOOR_EXIT_FORWARD_OFFSET as f32).round() as i32;
+            if (fx, fy) != base && clear(fx, fy) {
+                return (fx, fy);
+            }
+        } else if clear(base.0, base.1) {
+            return base;
+        }
+        let mut angles: Vec<f32> = (0..32)
+            .map(|index| std::f32::consts::TAU * index as f32 / 32.0)
+            .collect();
+        angles.sort_by(|left, right| {
+            angle_distance(*left, preferred)
+                .total_cmp(&angle_distance(*right, preferred))
+                .then_with(|| left.total_cmp(right))
+        });
+        for distance in (16..=512).step_by(16) {
+            for &angle in &angles {
+                let x = base.0 + (angle.cos() * distance as f32).round() as i32;
+                let y = base.1 + (angle.sin() * distance as f32).round() as i32;
+                if (x, y) != base && clear(x, y) {
+                    return (x, y);
+                }
+            }
+        }
+        for distance in (576..=2048).step_by(64) {
+            for &angle in &angles {
+                let x = base.0 + (angle.cos() * distance as f32).round() as i32;
+                let y = base.1 + (angle.sin() * distance as f32).round() as i32;
+                if clear(x, y) {
+                    return (x, y);
+                }
+            }
+        }
+        base
+    }
 }
 
 /// Stable display name for a numeric cart ID.
 pub(crate) fn cart_name(cart_id: i32) -> String {
     format!("cart{cart_id}")
+}
+
+/// True when `name` is a `tele.dat` destination record paired with a
+/// same-map return link (`linked_id` starts with `m_`). These are the
+/// interior/exterior door pairs such as `ER_ALLIS_HUT_OUT`.
+fn is_door_pair_destination(world: &WorldMap, name: &str) -> bool {
+    let Some(point) = world
+        .text()
+        .tele
+        .iter()
+        .find(|point| point.id.eq_ignore_ascii_case(name))
+    else {
+        return false;
+    };
+    point
+        .linked_id
+        .as_deref()
+        .is_some_and(|linked| linked.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("m_")))
+}
+
+fn angle_distance(left: f32, right: f32) -> f32 {
+    let delta = (left - right).rem_euclid(std::f32::consts::TAU);
+    if delta > std::f32::consts::PI {
+        std::f32::consts::TAU - delta
+    } else {
+        delta
+    }
 }
 
 /// World-unit radius used for fallback closed-door center blocking in
