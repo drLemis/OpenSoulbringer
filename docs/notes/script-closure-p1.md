@@ -75,7 +75,7 @@ All handlers validate argument counts and numeric tokens. Malformed arguments re
 
 | Command or predicate | Implemented state and rule |
 |---|---|
-| `QLAdd`, `QLAddScroll`, `QLRemove`, `QLDelete` | Typed `QuestLog` entries with `id`, `title`, `body`, `field_a`, `field_b`. Duplicate ids update in place. Save/load maps the `QUESTLOG` payload through `quest_log()`. Baseline bytes stay unchanged when state is unchanged. |
+| `QLAdd`, `QLAddScroll`, `QLRemove`, `QLDelete` | Typed `QuestLog` entries with `id`, `title`, `body`, `field_a`, and `field_b`. `QLAdd`/`QLAddScroll` set `field_a = QUEST_ACTIVE = 1` with `field_b = 0`/`1`; duplicate ids update in place and reactivate. `QLRemove` calls `QuestLog::complete` and marks `field_a = QUEST_COMPLETED = 0` in place while preserving order, title, body, and `field_b`. `QLDelete` unlinks the entry. Save/load maps the `QUESTLOG` payload through `quest_log()` and persists both fields. Baseline bytes stay unchanged when state is unchanged. Legacy pre-#81 saves that wrote `field_a = 0` for active entries load as completed with no safe migration. |
 | `AwardEP <flag-key>` | Adds the signed CFlags value to the player `P` `Character.ep` (`char+0x34`) in `SessionCombatWorld::on_award_ep`. The existing `RewardHook::AwardEp` pending event is still emitted. |
 | `ChangeXP <target> <flag-key>` | Adds the signed CFlags value to `<target>` `Character.ep` in `on_change_xp`. The existing `RewardHook::ChangeXp` event is still emitted. The exact original XP field is open and documented below. |
 | `RememberEP [char]` | Zero arguments default to `P`. Copies `Character.ep` into `remembered_ep`. The value writes to script header word `DAT_01E786A0` and restores from it on load. |
@@ -114,7 +114,7 @@ P0 handlers remain in place for `Capture`, `TDCapture`, `TCapture`, `SequenceLoo
 | Command | Implemented state and rule |
 |---|---|
 | `ShopPanel <shop> <a> <b> <keeper> <mode>` | Validates 5 arguments and integer factors. Stores typed `ShopPanelState` and keeps legacy `ui_panel`. |
-| `SpellPanel [school]` | Stores typed `SpellPanelState` and legacy `ui_panel`. |
+| `SpellPanel [school] [args...]` | Stores typed `SpellPanelState { school, fields, active: true, request_count }` (0 to 4 arguments, first is school label) and legacy `ui_panel`. `take_spell_panel_request` returns the request once and sets `active = false` while preserving `request_count`. |
 | `MessagePumpLongGreen`, `MessagePumpLongRed`, `MessagePumpShorGreen`, `MessagePumpShortRed` | Stores typed `MessagePumpState { kind, message_id, active, request_count }`. |
 | `SglCredit <align> <duration> <key>`, `SglCreditClear` | Appends typed `CreditLineRecord` rows and clears them with counters. |
 | `CreditsPause`, `CreditsUnpause`, `CreditSSpeed`, `CreditsReset` | Sets `epilogue.credits_paused` and `epilogue.credits_skip`. `CREDITSPAUSED` and `CREDITSSKIP` read these fields. |
@@ -186,7 +186,7 @@ Typed `s_script.sav` sections decode on `load_from_path`:
 
 On save, each section encodes live typed state only when it differs from the decoded baseline payload. Untouched `save-1` resave remains byte-identical. Fresh saves emit valid typed payloads for `QUESTLOG`, `CHAR_MACRO_MAN`, `HEX_STONE`, `HEXCOMPLIST`, and `CHARSET`.
 
-`GameSnapshot` adds `script_meta` and `remembered_ep`. `persistent_snapshot()` clears the runtime-only `profile_flags` and `mcap_overrides` maps and normalizes per-character `CharacterAiState` to default, matching the current save/load model. Typed persisted sections and `quest_log` remain in the persistent snapshot.
+`GameSnapshot` adds `script_meta` and `remembered_ep`. `persistent_snapshot()` clears the runtime-only `profile_flags` and `mcap_overrides` maps and normalizes per-character `CharacterAiState` to default, matching the current save/load model. Typed persisted sections and `quest_log` remain in the persistent snapshot. Quest updates use the #81 completed-state semantics (`QUEST_ACTIVE=1`, `QUEST_COMPLETED=0`); the legacy `field_a=0` active-entry issue is documented in `docs/notes/journal-ui.md`.
 
 ## 5. Tests and results
 
@@ -247,7 +247,7 @@ Result: 14 passed, 0 failed (4 + 6 + 2 + 2). `session_real_data` still reports b
 
 1. **Save-load `EnteringMap`/`TempSetup` call path.** `FUN_005f46e0` caller `0x4c8ab0` and inline `0x598190` need focused disassembly to decide whether save restore runs map hooks. Save restore currently keeps hooks off to preserve byte-identical untouched saves.
 2. **Profile and mcap persistence.** `profile_flags` and `mcap_overrides` live in typed runtime state only. The opaque `CHAR_PROFMAN` and `CHARINFO` payloads remain untouched. A typed codec is needed for save/load continuity.
-3. **UI and cutscene consumers.** `ShopPanel` price formula, `SpellPanel`, `MessagePump*`, epilogue text/portrait/credits, `GameOver`, and HUD message duration need P6.1 UI consumers. Current state is typed presentation intent.
+3. **UI and cutscene consumers.** `ShopPanel` and `SpellPanel` requests are consumed by the shop (#77) and spell (#76) screens. `MessagePump*`, epilogue text/portrait/credits, `GameOver`, and HUD message duration still need final UI consumers. Remaining typed presentation intent stays in the session state.
 4. **AI execution of wrappers.** `Filter` actions, `SwitchOnSightOfPlayer` non-flag actions, `RunAwayFrom`, `Spider*`, `DelayControl` timing, and `SynchronizeWith` are recorded state. Full controller execution belongs to P6.4.
 5. **World presentation consumers.** Doves, ambient props, light radii, FX records, `StealAll...` item placement, and water/weather state need P6.3 renderer and gameplay consumers.
 6. **Open field assumptions.** `AwardEP`/`ChangeXP` use `Character.ep` (`+0x34`). `GainMP` uses `Character.secondary[0]`. `ResetStats` resets definition defaults and live HP/EP. `SetGoodBad` does not feed combat damage relation yet. `HASCRUCIBUSREPAIREDSOMETHING` stays false until a repair workflow sets it. `GOTORE-<n>` counts `diingot`. `MoveCart` uses a one-cell step and `rtr.dat` positions. `Capture` uses parsed duration milliseconds or a one-tick default for completion waits.

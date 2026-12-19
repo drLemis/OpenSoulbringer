@@ -632,7 +632,10 @@ Other identifier families seen in arguments and predicates (not state flags):
   grants the configured value; `ChangeXP <char-id> <xp_var>` is a one-off
   (`dhex2.s:114`).
 - Quest log triplets: `QLAdd qlNNN qltNNN qlbNNN` (quest ID, title ID, body
-  ID); `QLRemove qlNNN`; `QLDelete qlNNN`.
+  ID); `QLAddScroll` (same arguments, scroll origin flag); `QLRemove qlNNN`
+  (marks the entry completed in place); `QLDelete qlNNN` (unlinks the entry).
+  Entry state is `field_a` (`1` active, `0` completed) and the origin flag is
+  `field_b` (`0` for `QLAdd`, `1` for `QLAddScroll`).
 
 ---
 
@@ -809,15 +812,15 @@ citations; long lines are truncated after the relevant tokens.
 | `Lock` | 34 | 1:34 | <char-or-object-id> | Lock a character/object interaction (diamond.s:375). | `diamond.s:375: Lock        BRAN` |
 | `LooseOb` | 2 | 2:2 | <char-id> <object-id> | Make a character drop/loose an object. | `hadesrim.s:454: LooseOb NECRONOM ar_ltr_cl_ghst` |
 | `MakeHeld` | 3 | 2:3 | <char-id> <object-id> | Put an object in a character's hand. | `faith.s:189: MakeHeld RENYA broadsword` |
-| `QLAdd` | 101 | 3:101 | <quest-id> <quest-title-id> <quest-body-id> | Add a quest log entry with three IDs (ql*, qlt*, qlb*). | `ash.s:131: QLAdd ql023 qlt023 qlb023` |
-| `QLDelete` | 5 | 1:5 | <quest-id> | Delete a quest log entry (difference from QLRemove unverified). | `faith.s:78: QLDelete ql007` |
-| `QLRemove` (variants: QLRemove, QLremove) | 60 | 1:60 | <quest-id> | Remove a quest log entry. | `ash.s:93: QLRemove ql024` |
+| `QLAdd` | 101 | 3:101 | <quest-id> <quest-title-id> <quest-body-id> | Add a quest log entry, or update the same id in place; sets active state `field_a = 1` and origin `field_b = 0`. `QLAddScroll` uses the same arguments with `field_b = 1`. | `ash.s:131: QLAdd ql023 qlt023 qlb023` |
+| `QLDelete` | 5 | 1:5 | <quest-id> | Unlink and remove a quest log entry from the list. | `faith.s:78: QLDelete ql007` |
+| `QLRemove` (variants: QLRemove, QLremove) | 60 | 1:60 | <quest-id> | Mark a quest log entry completed in place (`field_a = 0`); the entry stays in the list with order, title, body, and `field_b` preserved. | `ash.s:93: QLRemove ql024` |
 | `ReStock` | 4 | 3:4 | <shop-id> <object-id> <integer> | Restock an item quantity in a shop (4 uses). | `eriv.s:816: ReStock	HAMM_SHOP sl_arrow 10` |
 | `Reveal` | 16 | 2:16 | <object-id> <container-or-target> | Reveal/hide? an object interaction (e.g. Reveal casket casket). Exact direction unverified. | `jake.s:241: Reveal casket casket` |
 | `SetNoObjInLeftHand` | 2 | 1:2 | <char-id> | Remove any object from a character's left hand. | `faith.s:38: SetNoObjInLeftHand BARTH` |
 | `SetObjInLeftHand` | 5 | 2:5 | <char-id> <object-id> | Attach an object to a character's left hand. | `demo.s:1778: SetObjInLeftHand HAMMER hammer` |
 | `ShopPanel` (variants: SHOPPANEL, ShopPanel) | 47 | 5:47 | <shop-id> <integer> <integer> <keeper-id> <mode> | Open/configure shop UI. Observed modes: BUYSELL, IDENTIFY, REPAIR, GIVETAKE. Numeric args appear to be buy/sell modifiers (see shops.s comments). | `eriv.s:1063: ShopPanel	HAMM_SHOP	100		65		HAMMER			BUYSELL` |
-| `SpellPanel` | 14 | 1:14 | <panel/category-id> | Open spell/attunement panel with category (e.g. TRINKETS, STORMS). | `newhex.s:965: SpellPanel TRINKETS` |
+| `SpellPanel` | 14 | 1:14 | <panel/category-id> | Open the spell screen for the named school (e.g. TRINKETS, STORMS). The session records a one-shot `SpellPanelState` request. | `newhex.s:965: SpellPanel TRINKETS` |
 | `Stock` | 265 | 3:265 | <shop-id> <object-id> <integer> | Add stock quantity of an item to a shop. | `demo.s:1771: Stock	HEXK_SHOP corpses_rune 1` |
 | `SwapObj` | 34 | 2:34 | <object-a> <object-b> | Swap/switch map object representations (newhex.s:30 SwapObj e_hades easel2). | `newhex.s:30: SwapObj e_hades easel2` |
 | `Unlock` | 23 | 1:23 | <char-or-object-id> | Unlock a character/object (diamond.s:1029). | `diamond.s:1029: Unlock	BRAN` |
@@ -1090,8 +1093,10 @@ motivate each question appear in sections 2-7.
     target/source?
 13. **`Identify` vs `IdentifyObject`:** Both are single-use and take an object
     ID; difference is unverified.
-14. **`QLRemove` vs `QLDelete`:** Both take a quest ID and occur 60 vs 5 times;
-    difference is unverified.
+14. **`QLRemove` vs `QLDelete`:** Resolved in the session implementation:
+    `QLRemove` marks the entry completed in place (`field_a = 0`) and
+    `QLDelete` unlinks it. Pre-#81 saves that stored `field_a = 0` for active
+    entries have no safe automatic migration.
 15. **`TDCapture` numeric fields:** `120 9` and `100 9` — likely frame/time and
     loop/flags, but exact slots are unverified.
 16. **`AddChoice` index domain:** Observed indices 0..N; index 0 is exit.

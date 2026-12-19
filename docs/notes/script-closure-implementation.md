@@ -85,10 +85,10 @@ and non-numeric numeric arguments return `SessionError::InvalidState`.
 | `AddControl <char> SetScriptFlagControl <flag>` | Sets a flag to `0` through the deferred flag queue (applied after the VM cursor returns or immediately for direct actions). |
 | `AddControl` other subcommands | Recorded as `ControlSpec` in the per-character sequence buffer and counted in `script_hooks.controls`; AI-supported subcommands still run through `AiEngine`. |
 | `SetScriptFlagControl` | Direct form sets `<flag>` to `0` through the deferred flag queue. |
-| `QLAdd`, `QLAddScroll` | Adds or updates a typed `QuestEntry { id, title, body, field_a: 0, field_b: 0 }`; duplicate ids update in place. |
-| `QLRemove`, `QLDelete` | Removes the matching id case-insensitively. |
+| `QLAdd`, `QLAddScroll` | Adds an active typed `QuestEntry { id, title, body, field_a: QUEST_ACTIVE = 1, field_b }`; `field_b` is `0` for `QLAdd` and `1` for `QLAddScroll`. Duplicate ids update title/body/state fields in place at the same list position and reactivate the entry. |
+| `QLRemove`, `QLDelete` | `QLRemove` marks the matching id completed in place (`field_a: QUEST_COMPLETED = 0`) and preserves order, title, body, and `field_b`. `QLDelete` unlinks and removes the matching id case-insensitively. Missing ids are no-ops. |
 | `SetPCModel` | Requires one arg; stores it in `script_state.player_model` and `presentation.player_model`. |
-| `ShopPanel`, `SpellPanel` | Validates `ShopPanel` 5-arg shape and records `UiPanelState { kind, fields }` for later UI wiring. |
+| `ShopPanel`, `SpellPanel` | Records typed `ShopPanelState`/`SpellPanelState` and legacy `UiPanelState { kind, fields }`. Later UI work consumes them as one-shot requests (#77 shop screen, #76 spell screen). |
 | `DestroyHexCompass` | Stores the last destroyed target in `presentation.destroyed_hex_compass`. |
 | `SwapObj`, `SwapModel` | Records `SwapRecord { command, from, to }` (bounded 512). |
 | `StartRecord`, `StopRecord` | Typed `presentation.recording` debug flag; accepted as deterministic no-ops instead of errors. |
@@ -215,10 +215,12 @@ sight filter keep their original timeout behavior.
   sequences, UI panel, hex compass destruction, swaps, recording flag, map-hook
   order.
 - `quest_log: QuestLog` — ordered typed entries with `id`, `title`, `body`,
-  `field_a: u32`, `field_b: u32`, matching the `QUESTLOG` save section shape.
-  Save/load wiring in `src/save` / `src/session/persistence.rs` is intentionally
-  left for the save subagent; the session exposes `quest_log()`,
-  `presentation()`, and the snapshot so persistence can map it later.
+  `field_a: u32` (quest state `1` active or `0` completed), and
+  `field_b: u32` (origin `0` for `QLAdd`, `1` for `QLAddScroll`), matching the
+  `QUESTLOG` save section shape. Save/load maps the payload through
+  `quest_log()` and writes canonical bytes when state differs from baseline.
+  Legacy pre-#81 saves that stored `field_a = 0` for active entries load as
+  completed and have no safe automatic migration.
 - `audio: AudioSnapshot` — full engine snapshot with `event_count` reflecting
   the session audio event log length.
 - `audio_events: Vec<AudioEvent>` — recent engine events.
@@ -309,9 +311,10 @@ Commands and results:
 ## 7. Remaining P1/P2 blockers
 
 - G1: `AwardEP`/`ChangeXP`/`ResetStats` field mutation, profile registry
-  updates for `ChangeProfile*`, full HUD message duration consumer, and
-  `QUESTLOG` save-section read/write wiring remain open. `EPCHANGED` is now
-  based on `RememberEP`/current `P` EP.
+  updates for `ChangeProfile*`, and full HUD message duration consumer remain
+  open. `QUESTLOG` save-section read/write wiring is now implemented in the
+  session persistence layer. `EPCHANGED` is based on `RememberEP`/current `P`
+  EP.
 - G2: typed macro entries (`CHAR_MACRO_MAN`), hex stones/hex compass
   (`HEX_STONE`/`HEXCOMPLIST`), `HSACTIVE-`, `GainMP`, `SetCharSet` consumer,
   `SetMCap` animation mapping.
@@ -326,8 +329,9 @@ Commands and results:
 - G5: audio uses the headless `NullSoundBackend`; no real DirectSound backend
   or ambient/emitter scheduling. Script command routing and event/snapshot
   state are closed.
-- G6: `ShopPanel`/`SpellPanel` state is recorded but no P6.1 UI consumer;
-  `MessagePump*`, epilogue/credits, `GameOver` and `Epi*` remain P2 errors.
+- G6: `ShopPanel` and `SpellPanel` typed state is consumed by the one-shot
+  shop (#77) and spell (#76) screens. `MessagePump*`, epilogue/credits,
+  `GameOver` and `Epi*` remain P2 errors in this phase note.
 - G7: weather/water/fire/FX state now drives the renderer in
   `src/app/presentation.rs` (P8.1.3, `docs/notes/world-presentation.md`).
   `SetWeather` field meanings and real weather curves need further RE, and

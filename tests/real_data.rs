@@ -21,6 +21,8 @@ mod content_playthrough_real_data;
 mod cutscene_ffmpeg_discovery_real_data;
 #[path = "cases/real_data/cutscene_speed_real_data.rs"]
 mod cutscene_speed_real_data;
+#[path = "cases/real_data/debug_console_real_data.rs"]
+mod debug_console_real_data;
 #[path = "cases/real_data/dialogue_real_data.rs"]
 mod dialogue_real_data;
 #[path = "cases/real_data/hud_feedback_real_data.rs"]
@@ -33,12 +35,18 @@ mod inventory_effects_real_data;
 mod inventory_loop_real_data;
 #[path = "cases/real_data/inventory_real_data.rs"]
 mod inventory_real_data;
+#[path = "cases/real_data/journal_ui_real_data.rs"]
+mod journal_ui_real_data;
+#[path = "cases/real_data/magic_real_data.rs"]
+mod magic_real_data;
 #[path = "cases/real_data/playable_core_real_data.rs"]
 mod playable_core_real_data;
 #[path = "cases/real_data/playable_follow_real_data.rs"]
 mod playable_follow_real_data;
 #[path = "cases/real_data/playable_traversal.rs"]
 mod playable_traversal;
+#[path = "cases/real_data/readability_real_data.rs"]
+mod readability_real_data;
 #[path = "cases/real_data/render3d_real_data.rs"]
 mod render3d_real_data;
 #[path = "cases/real_data/replay_real_data.rs"]
@@ -61,8 +69,14 @@ mod session_closure_real_data;
 mod session_fidelity_real_data;
 #[path = "cases/real_data/session_real_data.rs"]
 mod session_real_data;
+#[path = "cases/real_data/shop_ui_real_data.rs"]
+mod shop_ui_real_data;
+#[path = "cases/real_data/spell_ui_real_data.rs"]
+mod spell_ui_real_data;
 #[path = "cases/real_data/text_real_data.rs"]
 mod text_real_data;
+#[path = "cases/real_data/tile_backgrounds_real_data.rs"]
+mod tile_backgrounds_real_data;
 #[path = "cases/real_data/water_real_data.rs"]
 mod water_real_data;
 #[path = "cases/real_data/world_interaction_real_data.rs"]

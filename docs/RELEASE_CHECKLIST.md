@@ -1,6 +1,6 @@
 # OpenSoulbringer Release Checklist
 
-Status: release checklist for version 0.1.0, 2026-12-19. Use this checklist
+Status: release checklist for version 0.2.0, 2026-12-19. Use this checklist
 before publishing a commit, tag, or GitHub release archive for Windows x64,
 Linux x64, or macOS universal.
 
@@ -48,8 +48,8 @@ mismatch.
 pwsh -NoProfile -File scripts\build_dist.ps1
 ```
 
-The default output is `dist/opensoulbringer-0.1.0-windows-x64/` and
-`dist/opensoulbringer-0.1.0-windows-x64.zip`. The dynamic CRT option is
+The default output is `dist/opensoulbringer-0.2.0-windows-x64/` and
+`dist/opensoulbringer-0.2.0-windows-x64.zip`. The dynamic CRT option is
 `pwsh -NoProfile -File scripts\build_dist.ps1 -Crt dynamic`. The default
 static CRT needs no Visual C++ redistributable.
 
@@ -64,8 +64,8 @@ cargo install --locked cargo-zigbuild
 scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31
 ```
 
-The output is `dist/opensoulbringer-0.1.0-linux-x64/` and
-`dist/opensoulbringer-0.1.0-linux-x64.tar.gz`.
+The output is `dist/opensoulbringer-0.2.0-linux-x64/` and
+`dist/opensoulbringer-0.2.0-linux-x64.tar.gz`.
 
 ### macOS universal (tar.gz)
 
@@ -84,8 +84,8 @@ chmod +x stage/opensoulbringer stage/opensoulbringer-launcher
 scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal
 ```
 
-The output is `dist/opensoulbringer-0.1.0-macos-universal/` and
-`dist/opensoulbringer-0.1.0-macos-universal.tar.gz`. The GitHub Actions
+The output is `dist/opensoulbringer-0.2.0-macos-universal/` and
+`dist/opensoulbringer-0.2.0-macos-universal.tar.gz`. The GitHub Actions
 release workflow runs this sequence on a macOS runner for `v*` tags.
 
 ## 3. Artifact verification
@@ -119,8 +119,8 @@ Run these checks for each platform folder.
         `opensoulbringer-launcher.exe --version`.
       - Linux and macOS: `./opensoulbringer --version` and
         `./opensoulbringer-launcher --version`.
-      The outputs must be `opensoulbringer 0.1.0` and
-      `opensoulbringer-launcher 0.1.0`.
+      The outputs must be `opensoulbringer 0.2.0` and
+      `opensoulbringer-launcher 0.2.0`.
 - [ ] Verify every line in `SHA256SUMS.txt`. The format is
       `<sha256>  <size_bytes>  <filename>` for every file except
       `SHA256SUMS.txt`. Compare each line with the actual file size and hash.
@@ -194,19 +194,19 @@ developer PATH entries, or developer environment variables for this test.
       for both executables, Metal renderer initialization works on a macOS
       host, and the version and headless commands pass.
 - [ ] Document platform limits in release notes. Real audio output is Windows
-      only in 0.1.0, and Linux and macOS use the silent Null fallback.
+      only in 0.2.0, and Linux and macOS use the silent Null fallback.
 
 ## 6. Optional GitHub release, checksums, and signing
 
 These steps need release-owner approval and a configured remote.
 
-- [ ] Create a tag `v0.1.0` that matches `package_version` and
-      `docs/releases/v0.1.0.md`.
-- [ ] Run the `Release` workflow on the tag. Confirm three archives and a
-      combined `SHA256SUMS.txt` appear in the GitHub release:
-      - `opensoulbringer-0.1.0-windows-x64.zip`
-      - `opensoulbringer-0.1.0-linux-x64.tar.gz`
-      - `opensoulbringer-0.1.0-macos-universal.tar.gz`
+- [ ] Push an annotated tag `v0.2.0` that matches `package_version` and
+      `docs/releases/v0.2.0.md`. The tag push starts the `Release` workflow.
+- [ ] Confirm the workflow succeeds and three archives plus a combined
+      `SHA256SUMS.txt` appear in the GitHub release:
+      - `opensoulbringer-0.2.0-windows-x64.zip`
+      - `opensoulbringer-0.2.0-linux-x64.tar.gz`
+      - `opensoulbringer-0.2.0-macos-universal.tar.gz`
 - [ ] Publish checksums for the archives and optional VirusTotal results.
 - [ ] Sign release binaries and archives when a code-signing certificate and
       approval exist. Record the certificate subject, timestamp authority,
@@ -230,7 +230,7 @@ Run these steps on the exact release candidate after all feature changes land.
       `docs/FEATURE_MATRIX.md`, `docs/PARITY_MATRIX.md`, `docs/BUGS.md`,
       `docs/notes/parity-report.md`, `docs/DATA_POLICY.md`,
       `docs/THIRD_PARTY_NOTICES.md`, `docs/RELEASE_CHECKLIST.md`,
-      `docs/releases/v0.1.0.md`, quickstart, and release notes.
+      `docs/releases/v0.2.0.md`, quickstart, and release notes.
 - [ ] Confirm the clean-profile smoke test and original-install hash check
       pass for each candidate archive.
 - [ ] Confirm `version.json` has `git_dirty = false` and its commit matches

@@ -196,6 +196,21 @@ opensoulbringer replay --menu-screen load --save-dir saves --inputs load.txt `
   the windowed app still starts with `MainMenuState::new()` (no initial
   highlight), which was not changed in this batch.
 
+## Debug console (#129)
+
+The debug console is windowed-only and has no replay events. `src/app/replay.rs`
+and `src/app/replay_input.rs` do not create `DebugConsoleState` or parse
+console open, submit, pause, resume, or step events. `--menu-screen` does not
+open the console. The `step` effect is returned by the session backend and
+drained only by the window loop after a console-handled key event.
+
+With the console closed, default windowed frames and replay/checkpoint output
+are unchanged. Headless replay never constructs console state. An open console
+changes the windowed frame with its bottom overlay, and its commands mutate the
+live session and save state. There is no config key or `--parity` gate for the
+console. Keep it closed and do not run its commands in parity captures. See
+`docs/notes/debug-console.md`.
+
 ## Tests and results
 
 | Command | Result |

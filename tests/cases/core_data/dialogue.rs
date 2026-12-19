@@ -513,7 +513,7 @@ fn dialogue_choice_script_flow_uses_declared_indices_and_menuexit() {
     assert_eq!(dialogue.last_choice(), 8);
     assert!(!dialogue.menu_exit());
 
-    // Unknown character writes Choice=0 and records the original warning text.
+    // Unknown character writes Choice=0, clears rows, and records the warning.
     dialogue.clear_choices();
     dialogue.add_choice(0, "tx0003").expect("row");
     assert_eq!(
@@ -523,6 +523,7 @@ fn dialogue_choice_script_flow_uses_declared_indices_and_menuexit() {
     assert_eq!(dialogue.last_choice(), 0);
     assert!(dialogue.menu_exit());
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
     let warnings = dialogue.take_warnings();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("no player with name UNKNOWN found"));
@@ -530,6 +531,7 @@ fn dialogue_choice_script_flow_uses_declared_indices_and_menuexit() {
 
     // Skip/abort during GetChoice forces result 0.
     dialogue.reset_choice();
+    dialogue.add_choice(0, "tx0003").expect("row");
     assert_eq!(
         dialogue.get_choice("NPC", None),
         Ok(CommandOutcome::WaitChoice)
@@ -537,10 +539,94 @@ fn dialogue_choice_script_flow_uses_declared_indices_and_menuexit() {
     assert!(dialogue.cancel_choice());
     assert_eq!(dialogue.last_choice(), 0);
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
     assert_eq!(
         dialogue.select_choice_row(0),
         Err(DialogueError::ChoiceMenuNotActive)
     );
+}
+
+#[test]
+fn dialogue_choice_rows_clear_on_resolution_and_do_not_leak_between_conversations() {
+    let mut dialogue = dialogue_with_npc();
+
+    // First conversation: build a menu, pick a topic row, and verify that the
+    // rows are gone before its branch line or the next conversation starts.
+    dialogue.handle_command("ResetChoice", &[]).expect("reset");
+    dialogue.handle_command("ClearChoices", &[]).expect("clear");
+    dialogue
+        .handle_command("AddChoice", &["1", "tx0001"])
+        .expect("topic row");
+    dialogue
+        .handle_command("AddChoice", &["0", "tx0003"])
+        .expect("leave row");
+    assert_eq!(
+        dialogue.handle_command("GetChoice", &["NPC"]),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    assert_eq!(dialogue.select_choice_declared(1), Ok(0));
+    assert_eq!(dialogue.last_choice(), 1);
+    assert_eq!(dialogue.choice_count(), 0);
+    let view = dialogue.view();
+    assert!(view.choices.is_empty());
+    assert_eq!(view.selected_row, Some(0));
+    assert_eq!(view.selected_choice, Some(1));
+
+    // Branch line and the next conversation's greeting show no stale choices.
+    assert_eq!(dialogue.say("as0002", None), Ok(CommandOutcome::WaitSpeech));
+    assert!(dialogue.view().choices.is_empty());
+    dialogue.skip_speech();
+    assert_eq!(dialogue.say("as0001", None), Ok(CommandOutcome::WaitSpeech));
+    assert!(dialogue.view().choices.is_empty());
+    dialogue.skip_speech();
+
+    // Second conversation builds its own menu without a stale first row.
+    dialogue
+        .handle_command("AddChoice", &["5", "tx0002"])
+        .expect("second topic row");
+    dialogue
+        .handle_command("AddChoice", &["0", "tx0003"])
+        .expect("second leave row");
+    assert_eq!(
+        dialogue.handle_command("GetChoice", &["NPC"]),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    let rows: Vec<(usize, u8, String)> = dialogue
+        .view()
+        .choices
+        .iter()
+        .map(|choice| (choice.row, choice.declared_index, choice.text.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (0, 5, "Show Contract".to_owned()),
+            (1, 0, "Leave".to_owned())
+        ]
+    );
+
+    // Choosing Leave sets Choice=0, exits the loop, and clears the rows.
+    assert_eq!(dialogue.select_choice_declared(0), Ok(1));
+    assert_eq!(dialogue.last_choice(), 0);
+    assert!(dialogue.menu_exit());
+    assert_eq!(dialogue.choice_count(), 0);
+    let view = dialogue.view();
+    assert!(view.choices.is_empty());
+    assert_eq!(view.selected_row, Some(1));
+    assert_eq!(view.selected_choice, Some(0));
+
+    // Cancelling a later menu also removes its rows without changing Choice.
+    dialogue
+        .handle_command("AddChoice", &["7", "tx0001"])
+        .expect("cancel row");
+    assert_eq!(
+        dialogue.get_choice("NPC", None),
+        Ok(CommandOutcome::WaitChoice)
+    );
+    assert!(dialogue.cancel_choice());
+    assert_eq!(dialogue.last_choice(), 0);
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
 }
 
 #[test]
@@ -636,8 +722,14 @@ fn dialogue_choice_hit_test_and_selection_helpers() {
     assert_eq!(dialogue.last_choice(), 9);
     assert_eq!(dialogue.view().selected_row, Some(2));
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
 
-    // Invalid row and missing declared index are typed errors.
+    // Invalid row and missing declared index are typed errors. Rebuild the
+    // menu rows because resolving the previous menu cleared them.
+    dialogue.add_choice(7, "tx0001").expect("row 0");
+    dialogue.add_choice(8, "tx0002").expect("row 1");
+    dialogue.add_choice(9, "tx0003").expect("row 2");
     assert_eq!(
         dialogue.get_choice("NPC", None),
         Ok(CommandOutcome::WaitChoice)
@@ -656,6 +748,7 @@ fn dialogue_choice_hit_test_and_selection_helpers() {
     );
     assert_eq!(dialogue.select_choice_declared(7), Ok(0));
     assert_eq!(dialogue.last_choice(), 7);
+    assert_eq!(dialogue.choice_count(), 0);
 }
 
 fn dialogue_with_npc() -> Dialogue {
@@ -938,9 +1031,11 @@ fn dialogue_get_choice_updates_portrait_and_caches_profile_or_explicit_file() {
     let view = dialogue.view();
     assert_eq!(view.portrait.as_deref(), Some("NPC.BIN"));
     assert_eq!(view.portrait_slot, 0x6d);
-    dialogue.cancel_choice();
+    assert!(dialogue.cancel_choice());
+    assert_eq!(dialogue.choice_count(), 0);
 
     // Explicit portrait file is cached directly.
+    dialogue.add_choice(0, "tx0003").expect("row");
     assert_eq!(
         dialogue.get_choice("NPC", Some("BARTH5.BIN")),
         Ok(CommandOutcome::WaitChoice)
@@ -949,12 +1044,13 @@ fn dialogue_get_choice_updates_portrait_and_caches_profile_or_explicit_file() {
     assert_eq!(view.portrait.as_deref(), Some("BARTH5.BIN"));
     assert_eq!(view.portrait_slot, 0x6e);
     assert_eq!(view.cached_portraits[1].file, "BARTH5.BIN");
-    dialogue.cancel_choice();
+    assert!(dialogue.cancel_choice());
 
     // Known character without a profile uses the original tpage78.bin fallback.
     dialogue
         .register_character("NO_PROFILE", "MissingProfile")
         .expect("map");
+    dialogue.add_choice(0, "tx0003").expect("row");
     assert_eq!(
         dialogue.get_choice("NO_PROFILE", None),
         Ok(CommandOutcome::WaitChoice)
@@ -964,7 +1060,7 @@ fn dialogue_get_choice_updates_portrait_and_caches_profile_or_explicit_file() {
         Some(DEFAULT_CHOICE_PORTRAIT)
     );
     assert_eq!(dialogue.view().portrait_slot, 0x6f);
-    dialogue.cancel_choice();
+    assert!(dialogue.cancel_choice());
 }
 
 #[test]
@@ -1432,11 +1528,15 @@ fn dialogue_skip_and_abort_flags_follow_frame_set_clear_rules() {
     assert!(!dialogue.skip_flag() && !dialogue.abort_flag());
 }
 
+fn add_two_test_choice_rows(dialogue: &mut Dialogue) {
+    dialogue.add_choice(5, "tx0001").expect("row 0");
+    dialogue.add_choice(8, "tx0002").expect("row 1");
+}
+
 #[test]
 fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
     let mut dialogue = dialogue_with_npc();
-    dialogue.add_choice(5, "tx0001").expect("row 0");
-    dialogue.add_choice(8, "tx0002").expect("row 1");
+    add_two_test_choice_rows(&mut dialogue);
     dialogue.set_choice_layout(ChoiceLayout {
         first_row_top: 100,
         row_height: 20,
@@ -1454,9 +1554,12 @@ fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
     assert_eq!(dialogue.click_choice_at(125), Ok(Some(8)));
     assert_eq!(dialogue.last_choice(), 8);
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
 
     // Skip held while menu active forces Choice = 0 and closes the menu.
     dialogue.reset_choice();
+    add_two_test_choice_rows(&mut dialogue);
     assert_eq!(
         dialogue.get_choice("NPC", None),
         Ok(CommandOutcome::WaitChoice)
@@ -1465,10 +1568,13 @@ fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
     assert!(dialogue.skip_flag());
     assert_eq!(dialogue.last_choice(), 0);
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
     dialogue.update_input_flags(0, false, false);
 
     // Abort held while menu active also resolves with 0.
     dialogue.reset_choice();
+    add_two_test_choice_rows(&mut dialogue);
     assert_eq!(
         dialogue.get_choice("NPC", None),
         Ok(CommandOutcome::WaitChoice)
@@ -1476,12 +1582,15 @@ fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
     dialogue.update_input_flags(1, false, true);
     assert_eq!(dialogue.last_choice(), 0);
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
     assert!(
         !dialogue.abort_flag(),
         "abort flag is not set while menu active"
     );
 
     // GetChoice entry clears abort and forces result 0 on skip/abort.
+    dialogue.add_choice(9, "tx0003").expect("row");
     dialogue.set_abort_flag(true);
     dialogue.reset_choice();
     assert_eq!(dialogue.last_choice(), -1);
@@ -1491,7 +1600,10 @@ fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
     );
     assert_eq!(dialogue.last_choice(), 0);
     assert!(!dialogue.menu_active());
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
     assert!(!dialogue.abort_flag());
+    dialogue.add_choice(9, "tx0003").expect("row");
     dialogue.set_skip_flag(true);
     dialogue.reset_choice();
     assert_eq!(
@@ -1499,6 +1611,8 @@ fn dialogue_choice_mouse_only_default_skip_abort_and_over_16_safe_error() {
         Ok(CommandOutcome::Completed)
     );
     assert_eq!(dialogue.last_choice(), 0);
+    assert_eq!(dialogue.choice_count(), 0);
+    assert!(dialogue.view().choices.is_empty());
     assert!(dialogue.skip_flag());
     dialogue.clear_interrupt_flags();
 

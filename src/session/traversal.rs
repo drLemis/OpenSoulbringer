@@ -53,6 +53,18 @@ pub const MAP_ARRIVAL_FADE_TICKS: u32 = 4;
 /// the door leaf keeps the actor out of the closed-door collider.
 pub const DOOR_EXIT_FORWARD_OFFSET: i32 = 48;
 
+/// Original `FUN_00549c8c` teleport-arrival quadrant thresholds in radians.
+///
+/// `tele.dat` destination rectangles place the arriving actor at one quarter
+/// of the rectangle toward the side selected by the record angle:
+/// `0` -> south (+Y), `PI/2` -> east (+X), `PI` -> north (-Y), `3*PI/2` ->
+/// west (-X). The thresholds match the original EXE constants (`0.78531495`,
+/// `2.35594485`, `3.92657475`, `5.49720465`).
+const TELEPORT_ARRIVAL_EAST_LOWER: f64 = 0.78531495;
+const TELEPORT_ARRIVAL_EAST_UPPER: f64 = 2.35594485;
+const TELEPORT_ARRIVAL_NORTH_UPPER: f64 = 3.92657475;
+const TELEPORT_ARRIVAL_WEST_UPPER: f64 = 5.49720465;
+
 /// Ticks player input stays locked through a map or door transition.
 pub const TRANSITION_INPUT_LOCK_TICKS: u32 = MAP_ARRIVAL_FADE_TICKS;
 
@@ -211,17 +223,35 @@ impl GameSession {
 
         // Place the player at the resolved position, snapping to a nearby
         // walkable cell so the player is not trapped inside the gate trigger.
-        // Door-pair exits (same-map interior/exterior links) step one walk
-        // increment forward off the closed door leaf and stay clear of
-        // colliders before control returns.
+        // Cross-map door destinations follow original `FUN_00549c8c` arrival
+        // placement (the rectangle quarter selected by the record angle),
+        // which keeps the actor clear of a closed exterior/interior door leaf
+        // that overlaps the rectangle center. Same-map door-pair exits keep
+        // the #118 center-plus-forward-step placement.
         let placed = {
             let world = self.world.as_ref().expect("map was just loaded");
             let raw_x = i32::from(position.x);
             let raw_y = i32::from(position.y);
-            let base = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let center_base = snap_walkable(world, raw_x, raw_y).unwrap_or((raw_x, raw_y));
+            let (center_near_door, _) =
+                self.closed_door_contact(world, center_base.0, center_base.1);
+            let (raw_near_door, _) = self.closed_door_contact(world, raw_x, raw_y);
+            let cross_map = is_cross_map_destination(world, &entry_name_for_resolve);
+            let base = if cross_map && (center_near_door || raw_near_door) {
+                let (arrival_x, arrival_y) =
+                    teleport_arrival_coordinates(world, &entry_name_for_resolve)
+                        .unwrap_or((raw_x, raw_y));
+                snap_walkable(world, arrival_x, arrival_y).unwrap_or((arrival_x, arrival_y))
+            } else {
+                center_base
+            };
             let (near_door, door_push) = self.closed_door_contact(world, base.0, base.1);
-            let prefer_forward =
-                near_door && is_door_pair_destination(world, &entry_name_for_resolve);
+            let base_blocked = self.placement_blocked_at(world, base.0, base.1);
+            let prefer_forward = if cross_map {
+                near_door && base_blocked
+            } else {
+                near_door && is_door_pair_destination(world, &entry_name_for_resolve)
+            };
             let preferred = door_push.unwrap_or_else(|| {
                 previous_player_facing
                     .filter(|facing| facing.is_finite())
@@ -236,8 +266,10 @@ impl GameSession {
             )
         };
         if let Ok(entity) = self.entities.character_by_name_mut("P") {
+            let player_id = entity.id;
             entity.position = placed;
             entity.facing = angle;
+            self.mark_character_discontinuity(player_id);
         }
         self.riding_cart = None;
         self.transition_input_lock_ticks = TRANSITION_INPUT_LOCK_TICKS;
@@ -443,8 +475,10 @@ impl GameSession {
             )
         };
         if let Ok(entity) = self.entities.character_by_name_mut(character) {
+            let character_id = entity.id;
             entity.position = placed;
             entity.facing = angle;
+            self.mark_character_discontinuity(character_id);
         }
         let is_player = character.eq_ignore_ascii_case("P");
         if is_player {
@@ -856,11 +890,23 @@ impl GameSession {
         let point = [x as f32, y as f32];
         let end = [x as f32 + 0.01, y as f32];
         let radius = crate::combat::CHARACTER_COLLISION_RADIUS;
+        let hits_proxy = |center: crate::ai::WorldPoint, proxy_radius: f32| {
+            let dx = point[0] - center.x;
+            let dy = point[1] - center.y;
+            dx * dx + dy * dy <= proxy_radius * proxy_radius
+        };
         for collider in world.colliders() {
             if collider.is_door {
                 continue;
             }
             if collider.blocked_by_segment(point, end, radius) {
+                return true;
+            }
+            if collider
+                .proxy_circles(radius)
+                .into_iter()
+                .any(|(center, proxy_radius)| hits_proxy(center, proxy_radius))
+            {
                 return true;
             }
         }
@@ -885,6 +931,13 @@ impl GameSession {
                         position[1],
                         angle,
                     ) {
+                        return true;
+                    }
+                    if collider
+                        .proxy_circles_with_pose(radius, position[0], position[1], angle)
+                        .into_iter()
+                        .any(|(center, proxy_radius)| hits_proxy(center, proxy_radius))
+                    {
                         return true;
                     }
                 } else if point_to_segment_distance_squared(position, point, end)
@@ -1013,19 +1066,56 @@ pub(crate) fn cart_name(cart_id: i32) -> String {
 /// same-map return link (`linked_id` starts with `m_`). These are the
 /// interior/exterior door pairs such as `ER_ALLIS_HUT_OUT`.
 fn is_door_pair_destination(world: &WorldMap, name: &str) -> bool {
-    let Some(point) = world
+    teleport_point(world, name).is_some_and(|point| {
+        point.linked_id.as_deref().is_some_and(|linked| {
+            linked
+                .get(..2)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("m_"))
+        })
+    })
+}
+
+/// True when `name` is a cross-map `tele.dat` destination record (`linked_id`
+/// starts with `t_`, for example `SG_INN_IN` linked to `t_NS_INN_OUT`).
+fn is_cross_map_destination(world: &WorldMap, name: &str) -> bool {
+    teleport_point(world, name).is_some_and(|point| {
+        point.linked_id.as_deref().is_some_and(|linked| {
+            linked
+                .get(..2)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("t_"))
+        })
+    })
+}
+
+fn teleport_point<'a>(world: &'a WorldMap, name: &str) -> Option<&'a crate::world::NamedPoint> {
+    world
         .text()
         .tele
         .iter()
         .find(|point| point.id.eq_ignore_ascii_case(name))
-    else {
-        return false;
-    };
-    point.linked_id.as_deref().is_some_and(|linked| {
-        linked
-            .get(..2)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("m_"))
-    })
+}
+
+/// Original `FUN_00549c8c` teleport arrival placement for a `tele.dat`
+/// destination record. Returns `(x, y)` at one quarter of the rectangle
+/// toward the side selected by the record angle.
+fn teleport_arrival_coordinates(world: &WorldMap, name: &str) -> Option<(i32, i32)> {
+    let point = teleport_point(world, name)?;
+    let x = point.x;
+    let y = point.y;
+    let width = i32::from(point.size_a);
+    let height = i32::from(point.size_b);
+    let angle = f64::from(point.angle);
+    Some(
+        if angle <= TELEPORT_ARRIVAL_EAST_UPPER && angle >= TELEPORT_ARRIVAL_EAST_LOWER {
+            (x + (3 * width) / 4, y + height / 2)
+        } else if angle <= TELEPORT_ARRIVAL_NORTH_UPPER && angle >= TELEPORT_ARRIVAL_EAST_UPPER {
+            (x + width / 2, y + height / 4)
+        } else if angle <= TELEPORT_ARRIVAL_WEST_UPPER && angle >= TELEPORT_ARRIVAL_NORTH_UPPER {
+            (x + width / 4, y + height / 2)
+        } else {
+            (x + width / 2, y + (3 * height) / 4)
+        },
+    )
 }
 
 fn angle_distance(left: f32, right: f32) -> f32 {

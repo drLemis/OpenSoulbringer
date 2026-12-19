@@ -315,6 +315,17 @@ Runtime chain for a line/text ID:
 - `FUN_0054a8c0` is an alternate engine helper (`UUChosen(name, portrait?)`)
   with the same selection loop; called from `0x4c8ab0`. Useful as second
   reference for the selection state machine.
+- **Choice list lifecycle:** selection (`0x58def0`), `GetChoice` return,
+  `0x4c8ab0`/`0x54a8c0`, and talk-VIG completion do not clear the row count.
+  `ClearChoices` (`0x5ec460`) sets `0x0213f448=0`; the only other observed
+  write is `FUN_0054aa80` from the conversation-menu test helper (`0x4cd...`,
+  strings `cmtstart`/`cmtnext`), which also resets `Choice=-1`. All 65 shipped
+  `GetChoice` sites are inside `WHILE !MenuExit` loops that start with
+  `ClearChoices` before rebuilding their rows. Rendering (`0x549e40`) draws
+  rows only while `0x0213f444` is set; speaking lines without an active menu
+  take the `0x54a590` line-only path. Therefore retained rows after a menu is
+  closed are never displayed by the original engine, and scripts remove them
+  explicitly on the next loop iteration.
 - Rendering (`0x549e40`): when speaking and not in choice mode, draws the
   current line (`0x54a590`). When choice menu active, iterates rows, computes
   bounds with `0x549fc4`, and draws each choice object with state/color fields

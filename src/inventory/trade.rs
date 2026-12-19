@@ -1,4 +1,5 @@
-//! Deterministic shop transaction core: stock listing, buy, and sell.
+//! Deterministic shop transaction core: stock listing, buy, sell, repair, and
+//! identify.
 //!
 //! This module is renderer-independent and performs no session edits. It works
 //! over the existing [`CharacterInventory`], [`Shop`], [`ItemPool`], and
@@ -30,6 +31,7 @@
 
 use std::fmt;
 
+use crate::inventory::equipment::Equipment;
 use crate::inventory::error::InventoryError;
 use crate::inventory::inventory::{CharacterInventory, Inventory};
 use crate::inventory::item::{ItemId, ItemPool};
@@ -41,8 +43,18 @@ use crate::inventory::shop::{SHOP_STOCK_CAPACITY, Shop};
 pub enum TradeError {
     /// `quantity` was zero or does not fit the saved `u16` stack field.
     InvalidQuantity,
+    /// No shop has the requested shop ID.
+    UnknownShop { shop_id: String },
+    /// No character has the requested name.
+    UnknownCharacter { name: String },
     /// No item definition has the requested object ID.
     UnknownItem { object_id: String },
+    /// The item definition has no durability or the instance is undamaged.
+    NotRepairable { object_id: String },
+    /// The matching backpack item is worn or held by the character.
+    EquippedNotRepairable { object_id: String },
+    /// The item is a container or is already effectively identified.
+    NotIdentifiable { object_id: String },
     /// The shop has no matching stock entry.
     NotInStock { object_id: String },
     /// The shop has fewer units than requested.
@@ -81,7 +93,16 @@ impl fmt::Display for TradeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidQuantity => write!(f, "quantity must be between 1 and 65535"),
+            Self::UnknownShop { shop_id } => write!(f, "unknown shop: {shop_id}"),
+            Self::UnknownCharacter { name } => write!(f, "unknown character: {name}"),
             Self::UnknownItem { object_id } => write!(f, "unknown item: {object_id}"),
+            Self::NotRepairable { object_id } => write!(f, "{object_id} is not damaged"),
+            Self::EquippedNotRepairable { object_id } => {
+                write!(f, "remove worn or held {object_id} before repair")
+            }
+            Self::NotIdentifiable { object_id } => {
+                write!(f, "{object_id} cannot be identified")
+            }
             Self::NotInStock { object_id } => write!(f, "shop has no {object_id} in stock"),
             Self::InsufficientStock {
                 object_id,
@@ -157,6 +178,46 @@ pub struct SellEntryView {
     pub unit_price: i32,
 }
 
+/// One repairable backpack row prepared for a shop repair screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairEntryView {
+    /// Original backpack slot index.
+    pub slot_index: usize,
+    /// Pool index of the backpack item.
+    pub pool_index: u32,
+    /// Object definition ID.
+    pub object_id: String,
+    /// Identified display-name key, falling back to the object ID.
+    pub display_name: String,
+    /// Current instance durability.
+    pub durability: u16,
+    /// Definition base durability clamped to `u16`.
+    pub max_durability: u16,
+    /// Verified repair price for this instance.
+    pub unit_price: i32,
+    /// True when the viewer can pay for this repair.
+    pub affordable: bool,
+}
+
+/// One identifiable backpack row prepared for a shop identify screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentifyEntryView {
+    /// Original backpack slot index.
+    pub slot_index: usize,
+    /// Pool index of the backpack item.
+    pub pool_index: u32,
+    /// Object definition ID.
+    pub object_id: String,
+    /// Identified display-name key, falling back to the object ID.
+    pub display_name: String,
+    /// Units in this backpack stack.
+    pub count: u16,
+    /// Verified identify price.
+    pub unit_price: i32,
+    /// True when the viewer can pay for this identification.
+    pub affordable: bool,
+}
+
 /// Render-ready view of one shop for the future window shop screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShopView {
@@ -199,6 +260,28 @@ pub struct SellOutcome {
     pub stock_entry: ItemId,
     /// Units of this object now in shop stock.
     pub stock_remaining: u32,
+}
+
+/// Result of a successful repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairOutcome {
+    pub object_id: String,
+    /// Verified repair price.
+    pub unit_price: i32,
+    pub gold_before: u32,
+    pub gold_after: u32,
+    pub durability_before: u16,
+    pub durability_after: u16,
+}
+
+/// Result of a successful identify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentifyOutcome {
+    pub object_id: String,
+    /// Verified identify price.
+    pub unit_price: i32,
+    pub gold_before: u32,
+    pub gold_after: u32,
 }
 
 fn display_name(def: &crate::inventory::ItemDef, object_id: &str) -> String {
@@ -301,6 +384,130 @@ pub fn list_sellable(
             display_name: display_name(def, &def.id),
             count: instance.stack_count,
             unit_price,
+        });
+    }
+    entries
+}
+
+fn equipment_references_item(equipment: &Equipment, item_id: ItemId) -> bool {
+    equipment.slots.iter().any(|slot| *slot == Some(item_id))
+        || equipment.held == Some(item_id)
+        || equipment.equipped_mirror == Some(item_id)
+        || equipment.left_hand == Some(item_id)
+}
+
+fn clamped_max_durability(base: i32) -> u16 {
+    base.clamp(0, i32::from(u16::MAX)) as u16
+}
+
+fn collect_matching_item_ids(
+    slots: &[Option<ItemId>],
+    pool: &ItemPool,
+    def_ref: DefRef,
+    depth: usize,
+    out: &mut Vec<ItemId>,
+) {
+    if depth > 16 {
+        return;
+    }
+    for id in slots.iter().flatten().copied() {
+        let Ok(instance) = pool.get_active(id) else {
+            continue;
+        };
+        if instance.def_ref == def_ref {
+            out.push(id);
+        }
+        if instance.capacity > 0 {
+            collect_matching_item_ids(instance.children.slots(), pool, def_ref, depth + 1, out);
+        }
+    }
+}
+
+/// List backpack items that are damaged and can be repaired at `shop`, in slot
+/// order. Worn and held items are skipped.
+pub fn list_repairable(
+    character: &CharacterInventory,
+    shop: &Shop,
+    pool: &ItemPool,
+    db: &ItemDatabase,
+    gold: u32,
+) -> Vec<RepairEntryView> {
+    let mut entries = Vec::new();
+    for (slot_index, slot) in character.backpack.slots().iter().enumerate() {
+        let Some(id) = *slot else {
+            continue;
+        };
+        if equipment_references_item(&character.equipment, id) {
+            continue;
+        }
+        let Ok(instance) = pool.get_active(id) else {
+            continue;
+        };
+        let Some(def) = db.get(instance.def_ref) else {
+            continue;
+        };
+        let max_durability = clamped_max_durability(def.durability);
+        if max_durability == 0 || instance.durability >= max_durability {
+            continue;
+        }
+        let Ok(unit_price) = shop.repair_price(db, instance) else {
+            continue;
+        };
+        entries.push(RepairEntryView {
+            slot_index,
+            pool_index: id.index(),
+            object_id: def.id.clone(),
+            display_name: display_name(def, &def.id),
+            durability: instance.durability,
+            max_durability,
+            unit_price,
+            affordable: gold >= unit_price.max(0) as u32,
+        });
+    }
+    entries
+}
+
+/// List backpack items that are unidentified and can be identified at `shop`,
+/// in slot order. Containers and already effectively identified items are
+/// skipped.
+pub fn list_identifiable(
+    character: &CharacterInventory,
+    shop: &Shop,
+    pool: &ItemPool,
+    db: &ItemDatabase,
+    gold: u32,
+) -> Vec<IdentifyEntryView> {
+    let mut entries = Vec::new();
+    for (slot_index, slot) in character.backpack.slots().iter().enumerate() {
+        let Some(id) = *slot else {
+            continue;
+        };
+        if equipment_references_item(&character.equipment, id) {
+            continue;
+        }
+        let Ok(instance) = pool.get_active(id) else {
+            continue;
+        };
+        let Some(def) = db.get(instance.def_ref) else {
+            continue;
+        };
+        if def.is_container() || instance.is_identified_effective(def, false) {
+            continue;
+        }
+        let Ok(unit_price) = shop.identify_price(db, instance.def_ref) else {
+            continue;
+        };
+        if unit_price <= 0 {
+            continue;
+        }
+        entries.push(IdentifyEntryView {
+            slot_index,
+            pool_index: id.index(),
+            object_id: def.id.clone(),
+            display_name: display_name(def, &def.id),
+            count: instance.stack_count,
+            unit_price,
+            affordable: gold >= unit_price.max(0) as u32,
         });
     }
     entries
@@ -486,7 +693,7 @@ pub fn sell(
     quantity: u32,
 ) -> Result<SellOutcome, TradeError> {
     let quantity = checked_quantity(quantity)?;
-    let _def_ref = db
+    let def_ref = db
         .resolve_ref(object_id)
         .map_err(|_| TradeError::UnknownItem {
             object_id: object_id.to_owned(),
@@ -520,6 +727,19 @@ pub fn sell(
     let unit_price = shop.sell_price_for_item(pool, db, priced_item)?;
     let total_price = checked_total(unit_price, quantity)?;
 
+    let mut matching_ids = Vec::new();
+    collect_matching_item_ids(
+        character.backpack.slots(),
+        pool,
+        def_ref,
+        0,
+        &mut matching_ids,
+    );
+    let referenced_ids: Vec<ItemId> = matching_ids
+        .into_iter()
+        .filter(|&id| equipment_references_item(&character.equipment, id))
+        .collect();
+
     let gold_before = character.gold;
     let deleted =
         character
@@ -531,6 +751,11 @@ pub fn sell(
             available: deleted.units,
             requested: u32::from(quantity),
         });
+    }
+    for id in referenced_ids {
+        if !pool.is_active(id) {
+            character.equipment.clear_item_references(id);
+        }
     }
     let stock_entry = shop.stock_item(pool, db, object_id, quantity)?;
     character.gold_add(total_price);
@@ -544,4 +769,219 @@ pub fn sell(
         stock_entry,
         stock_remaining: available_stock(shop, pool, db, object_id),
     })
+}
+
+/// Repair exactly `item` when it is a damaged, unequipped top-level backpack
+/// item.
+///
+/// The item is resolved, checked for top-level backpack presence, equipment
+/// references, damage, price, and gold before any mutation. A failed repair
+/// leaves durability and gold untouched.
+pub fn repair_item(
+    character: &mut CharacterInventory,
+    shop: &Shop,
+    pool: &mut ItemPool,
+    db: &ItemDatabase,
+    item: ItemId,
+) -> Result<RepairOutcome, TradeError> {
+    let instance = pool.get_active(item)?;
+    let def = db.require(instance.def_ref)?;
+    let object_id = def.id.clone();
+    if !character.backpack.contains(item) {
+        return Err(TradeError::NotInBackpack { object_id });
+    }
+    if equipment_references_item(&character.equipment, item) {
+        return Err(TradeError::EquippedNotRepairable { object_id });
+    }
+    let durability_before = instance.durability;
+    let durability_after = clamped_max_durability(def.durability);
+    if durability_after == 0 || durability_before >= durability_after {
+        return Err(TradeError::NotRepairable { object_id });
+    }
+    let unit_price = shop.repair_price(db, instance)?;
+    let cost = unit_price.max(0) as u32;
+    if !character.can_afford(cost) {
+        return Err(TradeError::InsufficientGold {
+            price: cost,
+            gold: character.gold,
+        });
+    }
+    let gold_before = character.gold;
+    pool.get_mut(item)?.durability = durability_after;
+    character.gold_sub(cost);
+    Ok(RepairOutcome {
+        object_id,
+        unit_price,
+        gold_before,
+        gold_after: character.gold,
+        durability_before,
+        durability_after,
+    })
+}
+
+/// Identify exactly `item` when it is an unidentified, unequipped,
+/// non-container top-level backpack item.
+///
+/// The item is resolved, checked for top-level backpack presence, equipment
+/// references, identifiability, price, and gold before any mutation. A failed
+/// identify leaves the instance flags and gold untouched.
+pub fn identify_item(
+    character: &mut CharacterInventory,
+    shop: &Shop,
+    pool: &mut ItemPool,
+    db: &ItemDatabase,
+    item: ItemId,
+) -> Result<IdentifyOutcome, TradeError> {
+    let instance = pool.get_active(item)?;
+    let def = db.require(instance.def_ref)?;
+    let object_id = def.id.clone();
+    if !character.backpack.contains(item) {
+        return Err(TradeError::NotInBackpack { object_id });
+    }
+    if equipment_references_item(&character.equipment, item) {
+        return Err(TradeError::EquippedNotRepairable { object_id });
+    }
+    if def.is_container() || instance.is_identified_effective(def, false) {
+        return Err(TradeError::NotIdentifiable { object_id });
+    }
+    let unit_price = shop.identify_price(db, instance.def_ref)?;
+    if unit_price <= 0 {
+        return Err(TradeError::NotIdentifiable { object_id });
+    }
+    let cost = unit_price.max(0) as u32;
+    if !character.can_afford(cost) {
+        return Err(TradeError::InsufficientGold {
+            price: cost,
+            gold: character.gold,
+        });
+    }
+    let gold_before = character.gold;
+    pool.get_mut(item)?.set_identified(true);
+    character.gold_sub(cost);
+    Ok(IdentifyOutcome {
+        object_id,
+        unit_price,
+        gold_before,
+        gold_after: character.gold,
+    })
+}
+
+/// Repair the first eligible top-level backpack item matching `object_id`.
+///
+/// Scans slots in order, skips equipment-referenced or undamaged items, and
+/// delegates the selected instance to [`repair_item`].
+pub fn repair(
+    character: &mut CharacterInventory,
+    shop: &Shop,
+    pool: &mut ItemPool,
+    db: &ItemDatabase,
+    object_id: &str,
+) -> Result<RepairOutcome, TradeError> {
+    let def_ref = db
+        .resolve_ref(object_id)
+        .map_err(|_| TradeError::UnknownItem {
+            object_id: object_id.to_owned(),
+        })?;
+    let def = db.require(def_ref)?;
+    let max_durability = clamped_max_durability(def.durability);
+    let mut any_matching = false;
+    let mut any_unequipped = false;
+    let mut selected = None;
+    for slot in character.backpack.slots() {
+        let Some(id) = *slot else {
+            continue;
+        };
+        let Ok(instance) = pool.get_active(id) else {
+            continue;
+        };
+        if instance.def_ref != def_ref {
+            continue;
+        }
+        any_matching = true;
+        if equipment_references_item(&character.equipment, id) {
+            continue;
+        }
+        any_unequipped = true;
+        if max_durability > 0 && instance.durability < max_durability {
+            selected = Some(id);
+            break;
+        }
+    }
+    let Some(item_id) = selected else {
+        if !any_matching {
+            return Err(TradeError::NotInBackpack {
+                object_id: object_id.to_owned(),
+            });
+        }
+        if any_unequipped {
+            return Err(TradeError::NotRepairable {
+                object_id: object_id.to_owned(),
+            });
+        }
+        return Err(TradeError::EquippedNotRepairable {
+            object_id: object_id.to_owned(),
+        });
+    };
+    repair_item(character, shop, pool, db, item_id)
+}
+
+/// Identify the first eligible top-level backpack item matching `object_id`.
+///
+/// Scans slots in order, skips equipment-referenced, container, or identified
+/// items, and delegates the selected instance to [`identify_item`].
+pub fn identify(
+    character: &mut CharacterInventory,
+    shop: &Shop,
+    pool: &mut ItemPool,
+    db: &ItemDatabase,
+    object_id: &str,
+) -> Result<IdentifyOutcome, TradeError> {
+    let def_ref = db
+        .resolve_ref(object_id)
+        .map_err(|_| TradeError::UnknownItem {
+            object_id: object_id.to_owned(),
+        })?;
+    let mut any_matching = false;
+    let mut any_unequipped = false;
+    let mut selected = None;
+    for slot in character.backpack.slots() {
+        let Some(id) = *slot else {
+            continue;
+        };
+        let Ok(instance) = pool.get_active(id) else {
+            continue;
+        };
+        if instance.def_ref != def_ref {
+            continue;
+        }
+        any_matching = true;
+        if equipment_references_item(&character.equipment, id) {
+            continue;
+        }
+        any_unequipped = true;
+        let Some(def) = db.get(instance.def_ref) else {
+            continue;
+        };
+        if def.is_container() || instance.is_identified_effective(def, false) {
+            continue;
+        }
+        selected = Some(id);
+        break;
+    }
+    let Some(item_id) = selected else {
+        if !any_matching {
+            return Err(TradeError::NotInBackpack {
+                object_id: object_id.to_owned(),
+            });
+        }
+        if any_unequipped {
+            return Err(TradeError::NotIdentifiable {
+                object_id: object_id.to_owned(),
+            });
+        }
+        return Err(TradeError::EquippedNotRepairable {
+            object_id: object_id.to_owned(),
+        });
+    };
+    identify_item(character, shop, pool, db, item_id)
 }

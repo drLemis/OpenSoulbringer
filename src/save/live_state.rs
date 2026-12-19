@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::script::ScriptCursor;
-use crate::session::{McapOverride, PresentationState};
+use crate::session::magic::MAX_SECULORUM_BIAS;
+use crate::session::{McapOverride, PresentationState, SpellSchool, SpellbookState};
 
 use super::error::SaveError;
 use super::hardening::WriteOptions;
@@ -998,6 +999,11 @@ pub struct LiveState {
     /// keep their exact JSON layout.
     #[serde(default, skip_serializing_if = "LiveWorldState::is_empty")]
     pub world: LiveWorldState,
+    /// Per-character learned spells, attuned schools, and Seculorum state.
+    /// Keyed by character name (case-insensitively unique); omitted when empty
+    /// so older sidecars keep their exact JSON layout.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub magic: BTreeMap<String, SpellbookState>,
 }
 
 impl LiveState {
@@ -1018,6 +1024,7 @@ impl LiveState {
             script_meta: None,
             presentation: None,
             world: LiveWorldState::default(),
+            magic: BTreeMap::new(),
         }
     }
 
@@ -1081,6 +1088,30 @@ impl LiveState {
         if let Some(meta) = &self.script_meta {
             meta.validate()?;
         }
+        if self.magic.len() > MAX_ACTORS {
+            return Err(corrupt("magic state map is unreasonably large"));
+        }
+        let character_keys: BTreeSet<String> = self
+            .characters
+            .iter()
+            .map(|entry| entry.name.to_ascii_lowercase())
+            .collect();
+        let mut magic_keys = BTreeSet::new();
+        for (name, book) in &self.magic {
+            validate_text("magic character name", name, false)?;
+            let key = name.to_ascii_lowercase();
+            if !magic_keys.insert(key.clone()) {
+                return Err(corrupt(format!(
+                    "duplicate magic state character {name:?} in live-state sidecar"
+                )));
+            }
+            if !character_keys.contains(&key) {
+                return Err(corrupt(format!(
+                    "magic state character {name:?} is not present in s_main.sav"
+                )));
+            }
+            validate_spellbook_state(name, book)?;
+        }
         Ok(())
     }
 
@@ -1113,6 +1144,44 @@ impl LiveState {
             .iter()
             .find(|entry| entry.name.eq_ignore_ascii_case(name))
     }
+}
+
+fn validate_spellbook_state(name: &str, book: &SpellbookState) -> Result<(), SaveError> {
+    if book.attuned_schools.len() > SpellSchool::ALL.len() {
+        return Err(corrupt(format!(
+            "character {name:?} has too many attuned spell schools"
+        )));
+    }
+    if book.learned_spells.len() > 10_000 {
+        return Err(corrupt(format!(
+            "character {name:?} has too many learned spells"
+        )));
+    }
+    if book.learned_spells.iter().any(|id| *id < 0) {
+        return Err(corrupt(format!(
+            "character {name:?} has a negative learned spell action ID"
+        )));
+    }
+    let bound = i32::from(MAX_SECULORUM_BIAS);
+    for (element, value) in [
+        ("fire", book.seculorum.fire),
+        ("earth", book.seculorum.earth),
+        ("air", book.seculorum.air),
+        ("water", book.seculorum.water),
+        ("spirit", book.seculorum.spirit),
+    ] {
+        if i32::from(value).abs() > bound {
+            return Err(corrupt(format!(
+                "character {name:?} Seculorum {element} value {value} is out of bounds"
+            )));
+        }
+    }
+    if !book.seculorum.is_balanced() {
+        return Err(corrupt(format!(
+            "character {name:?} Seculorum is not zero-sum balanced"
+        )));
+    }
+    Ok(())
 }
 
 /// Path to `s_live.json` in one slot directory.

@@ -452,12 +452,53 @@ fn ambient_dove_and_light_radius_state_updates() {
     assert_eq!(dove.position.as_deref(), Some("pP_START"));
 
     let mut light_session = session_with_demo(&fixture.root);
+    let mut light_renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut light_view = follow_view(&fixture, &mut light_renderer, &light_session);
+    let light_baseline = render_scene(&mut light_renderer, &mut light_view, &light_session);
+
     light_session
         .execute_action("SetInsideLightRadius", &["512", "0"])
         .expect("SetInsideLightRadius");
     let light = &light_session.presentation().light_radii;
     assert_eq!(light.inside_value, Some(512));
     assert_eq!(light.inside_mode, Some(0));
+    let inside_frame = render_scene(&mut light_renderer, &mut light_view, &light_session);
+    assert_eq!(
+        light_baseline, inside_frame,
+        "SetInsideLightRadius must not draw an overlay"
+    );
+
+    light_session
+        .execute_action("SetOutsideLightRadius", &["1024", "0"])
+        .expect("SetOutsideLightRadius");
+    let light = &light_session.presentation().light_radii;
+    assert_eq!(light.outside_value, Some(1024));
+    assert_eq!(light.outside_mode, Some(0));
+    let outside_frame = render_scene(&mut light_renderer, &mut light_view, &light_session);
+    assert_eq!(
+        light_baseline, outside_frame,
+        "SetOutsideLightRadius must not draw an overlay"
+    );
+
+    light_session
+        .execute_action("RestoreInsideLightRadius", &["5"])
+        .expect("RestoreInsideLightRadius");
+    light_session
+        .execute_action("RestoreOutsideLightRadius", &["0"])
+        .expect("RestoreOutsideLightRadius");
+    let light = &light_session.presentation().light_radii;
+    assert_eq!(light.inside_value, None);
+    assert_eq!(light.outside_value, None);
+    assert_eq!(light.inside_restore_count, 1);
+    assert_eq!(light.outside_restore_count, 1);
+    assert_eq!(light.last_inside_restore_mode, Some(5));
+    assert_eq!(light.last_outside_restore_mode, Some(0));
+    let restored_frame = render_scene(&mut light_renderer, &mut light_view, &light_session);
+    assert_eq!(
+        light_baseline, restored_frame,
+        "restored light-radius state must leave rendered pixels unchanged"
+    );
+    light_view.release(&mut light_renderer);
 }
 
 #[test]

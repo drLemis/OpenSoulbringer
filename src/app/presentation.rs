@@ -3,7 +3,8 @@
 //! Script commands store world presentation state in `PresentationState`.
 //! This module converts that state into deterministic visible output:
 //! weather/snow/rain gating, door and cart transform state, swaps, fires, FX
-//! records, doves, ambient props, and light radius markers. World-space water
+//! records, doves, and ambient props. Light-radius commands update
+//! session/predicate state only and draw no overlay. World-space water
 //! surfaces live in `render3d::water`.
 //!
 //! Maps without these presentation states keep the legacy scene bytes: snow
@@ -12,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::entity::{DoorState, WorldPosition};
+use crate::entity::{DoorId, DoorState, WorldPosition};
 use crate::render3d::{Camera, ObModel, Projection, SnowOptions};
 use crate::renderer::{
     Color, Rect, Renderer, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
@@ -347,11 +348,48 @@ pub fn effective_character_model_name(name: &str, swaps: &[SwapRecord]) -> Strin
     current
 }
 
+/// Optional visual-only overrides for interpolated presentation draws.
+///
+/// The session's collision and door/cart state stay untouched; only rendered
+/// placements, markers, and door ratios use these values.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PresentationOverrides<'a> {
+    /// Interpolated closed ratio per door ID (`0.0` open, `1.0` closed).
+    pub door_closed_ratios: Option<&'a BTreeMap<DoorId, f32>>,
+    /// Interpolated world position per cart ID.
+    pub cart_positions: Option<&'a BTreeMap<i32, [f32; 2]>>,
+}
+
+impl PresentationOverrides<'_> {
+    fn door_ratio(&self, door_id: DoorId, fallback: f32) -> f32 {
+        self.door_closed_ratios
+            .and_then(|ratios| ratios.get(&door_id).copied())
+            .filter(|ratio| ratio.is_finite())
+            .unwrap_or(fallback)
+            .clamp(0.0, 1.0)
+    }
+
+    fn cart_position(&self, cart_id: i32, fallback: Option<(i32, i32)>) -> Option<[f32; 2]> {
+        self.cart_positions
+            .and_then(|positions| positions.get(&cart_id).copied())
+            .or_else(|| fallback.map(|(x, y)| [x as f32, y as f32]))
+    }
+}
+
 /// Door markers for active-map doors that have no matching `.dat` object
 /// placement or model.
 pub fn unmatched_door_markers(
     session: &GameSession,
     world: &WorldMap,
+) -> Vec<(String, DoorMarker)> {
+    unmatched_door_markers_with_overrides(session, world, None)
+}
+
+/// Same as [`unmatched_door_markers`] with optional interpolated door ratios.
+pub fn unmatched_door_markers_with_overrides(
+    session: &GameSession,
+    world: &WorldMap,
+    overrides: Option<&PresentationOverrides<'_>>,
 ) -> Vec<(String, DoorMarker)> {
     let level = world.entry().level.clone();
     let placement_indices: BTreeSet<usize> = world.objects().iter().map(|p| p.index).collect();
@@ -360,7 +398,9 @@ pub fn unmatched_door_markers(
         if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
             continue;
         }
-        let ratio = door.closed_ratio.clamp(0.0, 1.0);
+        let ratio = overrides
+            .map(|values| values.door_ratio(door.id, door.closed_ratio))
+            .unwrap_or_else(|| door.closed_ratio.clamp(0.0, 1.0));
         let present: Vec<_> = door
             .components
             .iter()
@@ -402,6 +442,18 @@ pub fn effective_object_placements(
     models: &BTreeMap<String, ObModel>,
     cart_origins: &mut BTreeMap<i32, (i32, i32)>,
 ) -> EffectivePlacements {
+    effective_object_placements_with_overrides(world, session, models, cart_origins, None)
+}
+
+/// Same as [`effective_object_placements`] with optional interpolated door
+/// ratios and cart positions for rendering. Session state is not changed.
+pub fn effective_object_placements_with_overrides(
+    world: &WorldMap,
+    session: &GameSession,
+    models: &BTreeMap<String, ObModel>,
+    cart_origins: &mut BTreeMap<i32, (i32, i32)>,
+    visual_overrides: Option<&PresentationOverrides<'_>>,
+) -> EffectivePlacements {
     let level = world.entry().level.clone();
     let base_by_index: BTreeMap<usize, &ObjectPlacement> =
         world.objects().iter().map(|p| (p.index, p)).collect();
@@ -414,7 +466,9 @@ pub fn effective_object_placements(
         if !door.map.eq_ignore_ascii_case(&level) || door.is_not_a_door() {
             continue;
         }
-        let ratio = door.closed_ratio.clamp(0.0, 1.0);
+        let ratio = visual_overrides
+            .map(|values| values.door_ratio(door.id, door.closed_ratio))
+            .unwrap_or_else(|| door.closed_ratio.clamp(0.0, 1.0));
         let mut marker_added = false;
         for component in door
             .components
@@ -468,24 +522,31 @@ pub fn effective_object_placements(
     }
     let mut cart_markers = Vec::new();
     for cart in session.presentation().carts.values() {
-        let Some(position) = cart.position else {
+        let Some(raw_position) = visual_overrides
+            .map(|values| values.cart_position(cart.id, cart.position))
+            .unwrap_or_else(|| cart.position.map(|(x, y)| [x as f32, y as f32]))
+        else {
             continue;
         };
+        let position = [
+            raw_position[0].round() as i32,
+            raw_position[1].round() as i32,
+        ];
         let height = world
-            .height_at(position.0, position.1)
+            .height_at(position[0], position[1])
             .map(|value| value as f32)
             .unwrap_or(0.0);
-        let marker_position = [position.0 as f32, position.1 as f32, height];
+        let marker_position = [raw_position[0], raw_position[1], height];
         let rendered_model = cart_controls.get(&cart.id).and_then(|index| {
             let base = base_by_index.get(index)?;
             resolve_model_key(models, &base.model).map(|_| (*index, *base))
         });
         if let Some((index, base)) = rendered_model {
             let mut effective = base.clone();
-            effective.x = position.0;
-            effective.y = position.1;
+            effective.x = position[0];
+            effective.y = position[1];
             effective.height = world
-                .height_at(position.0, position.1)
+                .height_at(position[0], position[1])
                 .unwrap_or(base.height);
             effective.cell_x = effective.x >> 8;
             effective.cell_y = effective.y >> 8;
@@ -909,57 +970,8 @@ fn draw_dove_markers(
     Ok(())
 }
 
-fn draw_light_radius_marker(
-    renderer: &mut Renderer,
-    session: &GameSession,
-    world: &WorldMap,
-    camera: Camera,
-    size: (u32, u32),
-) -> Result<(), String> {
-    if !world_markers_visible_from_session(session) {
-        return Ok(());
-    }
-    let radii = &session.presentation().light_radii;
-    let Some(value) = radii
-        .inside_value
-        .or(radii.outside_value)
-        .filter(|value| *value > 0)
-    else {
-        return Ok(());
-    };
-    let Some(player) = session.entities().find_character_by_name("P") else {
-        return Ok(());
-    };
-    let Some(anchor) = project_point(
-        camera,
-        size,
-        world_point_from_position(world, player.position),
-    ) else {
-        return Ok(());
-    };
-    let [cx, anchor_y] = canvas_anchor(anchor, size);
-    let half = (value as f32 / 16.0).clamp(12.0, 140.0);
-    let cy = anchor_y - 22.0;
-    let color = Color::rgba(255, 236, 160, 46);
-    let east = cx + half;
-    let south = cy + half;
-    renderer
-        .draw_ui_rect(Rect::new(cx - half, cy - half, half * 2.0, 2.0), color)
-        .map_err(|error| format!("light radius marker draw failed: {error}"))?;
-    renderer
-        .draw_ui_rect(Rect::new(cx - half, south - 2.0, half * 2.0, 2.0), color)
-        .map_err(|error| format!("light radius marker draw failed: {error}"))?;
-    renderer
-        .draw_ui_rect(Rect::new(cx - half, cy - half, 2.0, half * 2.0), color)
-        .map_err(|error| format!("light radius marker draw failed: {error}"))?;
-    renderer
-        .draw_ui_rect(Rect::new(east - 2.0, cy - half, 2.0, half * 2.0), color)
-        .map_err(|error| format!("light radius marker draw failed: {error}"))?;
-    Ok(())
-}
-
 /// Draw projection-based world markers for door/cart fallbacks, fires, FX
-/// records, ambient props, doves, and light radius state.
+/// records, ambient props, and doves.
 pub fn draw_world_presentation_markers(
     renderer: &mut Renderer,
     session: &GameSession,
@@ -992,7 +1004,6 @@ pub fn draw_world_presentation_markers(
     draw_effect_markers(renderer, session, world, camera, size, tick)?;
     draw_ambient_markers(renderer, session, world, camera, size, tick)?;
     draw_dove_markers(renderer, session, camera, size, tick)?;
-    draw_light_radius_marker(renderer, session, world, camera, size)?;
     Ok(())
 }
 

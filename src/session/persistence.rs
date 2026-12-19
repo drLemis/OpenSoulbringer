@@ -485,6 +485,13 @@ impl GameSession {
                 ai: Some(self.character_ai_to_live(&character.ai)),
             })
             .collect();
+        let mut magic = BTreeMap::new();
+        for character in self.entities.characters() {
+            let state = self.spellbook(&character.script_id);
+            if !state.is_empty() {
+                magic.insert(character.script_id.clone(), state);
+            }
+        }
         let actors = self.ai.actors().map(live_ai_actor).collect();
         let combat_slots = self
             .combat
@@ -549,6 +556,7 @@ impl GameSession {
                 profile_flags: self.script_meta.profile_flags.clone(),
             }),
             presentation: Some(self.presentation.clone()),
+            magic,
         }
     }
 
@@ -653,6 +661,7 @@ impl GameSession {
             script_meta: Some(LiveScriptMetaState::default()),
             presentation: Some(PresentationState::default()),
             world: crate::save::LiveWorldState::default(),
+            magic: BTreeMap::new(),
         }
     }
 
@@ -837,6 +846,8 @@ impl GameSession {
         self.skill_points = live.map_or(0, |state| state.skill_points);
         self.item_use_log.clear();
         self.item_effects.clear();
+        self.magic_books.clear();
+        self.synced_attuned_flags = None;
         self.script_meta = Default::default();
         self.remembered_ep =
             (save.script.header.unknown != 0).then_some(save.script.header.unknown);
@@ -997,6 +1008,19 @@ impl GameSession {
         for flag in &save.script.flags {
             self.vm.set_variable(&flag.name, i64::from(flag.value));
         }
+        if let Some(live) = live {
+            for (name, state) in &live.magic {
+                if !state.is_empty() {
+                    self.magic_books
+                        .insert(name.trim().to_ascii_lowercase(), state.clone());
+                }
+            }
+        }
+        // Legacy retail saves carry f_ATTUNED_* player flags without a magic
+        // sidecar section; populate only the player's attuned schools and
+        // named spells now that the player and flags are restored. Global
+        // player flags must not teach NPCs or allies.
+        self.sync_attuned_schools_from_flags("P");
         self.current_script = save.script.header.current_script.clone();
         self.loaded_script_files = save.script.script_files.iter().cloned().collect();
         self.last_teleport = save.main.last_teleport.clone();
@@ -1084,6 +1108,13 @@ impl GameSession {
                         entry.name
                     )));
                 }
+            }
+        }
+        for name in live.magic.keys() {
+            if !save_characters.contains_key(&name.to_ascii_lowercase()) {
+                return Err(corrupt(format!(
+                    "magic state character {name:?} is not present in s_main.sav"
+                )));
             }
         }
         let any_ids = live

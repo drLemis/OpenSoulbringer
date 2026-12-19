@@ -2,6 +2,7 @@
 //! spells/wands, statuses, poison/sickness, and message/key hooks.
 
 use crate::common::Fixture;
+use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::entity::{CharacterSpawn, WorldPosition};
 use opensoulbringer::inventory::{AfflictionKind, BombKind, ItemEffectEvent};
 use opensoulbringer::session::{GameSession, SessionConfig, SessionEvent};
@@ -234,6 +235,26 @@ fn session_poison_sickness_cure_acid_and_stack_consumption() {
                 }
             ))
     );
+    let player_id = session
+        .entities()
+        .find_character_by_name("P")
+        .expect("P")
+        .id
+        .0;
+    assert!(
+        session.recent_combat_events().iter().any(|event| matches!(
+            event,
+            CombatEvent::DamageApplied {
+                target,
+                delta: -50,
+                hp_before: 100,
+                hp_after: 50,
+                died: false,
+                ..
+            } if *target == player_id
+        )),
+        "timed poison tick must route through CombatState::apply_normal_damage"
+    );
 
     // Curing removes the poison affliction.
     session
@@ -330,6 +351,26 @@ fn session_bombs_spells_wands_messages_and_key_hooks() {
     assert_eq!(hp(&session, "TARGET"), 70);
     assert_eq!(hp(&session, "FAR"), 100);
     assert!(session.item_effect_snapshot().bombs.is_empty());
+    let target_id = session
+        .entities()
+        .find_character_by_name("TARGET")
+        .expect("TARGET")
+        .id
+        .0;
+    assert!(
+        session.recent_combat_events().iter().any(|event| matches!(
+            event,
+            CombatEvent::DamageApplied {
+                target,
+                delta: -30,
+                hp_before: 100,
+                hp_after: 70,
+                died: false,
+                ..
+            } if *target == target_id
+        )),
+        "bomb detonation damage must route through CombatState::apply_normal_damage"
+    );
     assert!(
         session
             .game_snapshot()

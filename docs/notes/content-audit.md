@@ -1,17 +1,27 @@
 # Content Audit and Deterministic Playthrough Segments (P7.3)
 
-Status: P7.3 audit work in progress, 2026-12-17. This note covers the new ignored real-data test file `tests/content_playthrough_real_data.rs`. It does not change source files, original game files, or tracked captures. The original game was not launched.
+Status: P7.3 audit work in progress, 2026-12-17; source/test layout, quest-chain
+and all-map VIG audit updated for #81 on 2026-12-19. This note covers the
+ignored real-data audits and playthrough segments. The all-map and asset audits
+now live in `tests/cases/research_audit/content_audit.rs`, the VIG polling
+audit lives in `tests/cases/research_audit/vig_polling_audit.rs`, and the
+playthrough segments live in `tests/cases/real_data/content_playthrough_real_data.rs`
+(4 tests, all `#[ignore]` because they need original data). It does not change
+source files, original game files, or tracked captures. The original game was
+not launched.
 
-Test file: `tests/content_playthrough_real_data.rs` (7 tests, all `#[ignore]` because they need original data).
-
-Test command:
+Current test commands (modules are compiled into `real_data` and
+`research_audit` with `--features real-data`):
 
 ```powershell
 $env:SOULBRINGER_GAME_DIR='E:\SteamLibrary\steamapps\common\Soulbringer'
-cargo test --test content_playthrough_real_data -- --ignored --nocapture --test-threads=1
+cargo test --locked --features real-data --test real_data content_playthrough_real_data -- --ignored --nocapture --test-threads=1
+cargo test --locked --features real-data --test research_audit content_audit -- --ignored --nocapture
+cargo test --locked --features real-data --test research_audit vig_polling_audit -- --ignored --nocapture
 ```
 
-Result: 7 passed, 0 failed. Total test run time was 31.55 s. `cargo fmt --check` passed.
+Original audit run (7 playthrough tests at that time, 31.55 s): 7 passed, 0
+failed. `cargo fmt --check` passed.
 
 ## 1. All-map and all-script content audit
 
@@ -142,7 +152,37 @@ s_script.sav = d2d9b4ca27a4cdcd2525db02e8def28102ddc0f2287ae054cc29dcb9a1426236
 s_ai.sav = 574a1a10c86e1fcbe0b1807a3ce3145bc694ba3494d0699796ef1fe8b6cd8b5d
 ```
 
-The reload comparison covers persisted discrete fields: map, flags, quest log, character script IDs/HP/stats/gold/flags/alive/visible/serial, item pool records, character inventories and equipment, and door names/maps/state/speed/closed ratio/components. It excludes character numeric IDs, profile names, positions, facing, AI actor state, current script, and player model because those fields do not round-trip in the current save adapter (see section 4).
+The reload comparison covers persisted discrete fields: map, flags, quest log, character script IDs/HP/stats/gold/flags/alive/visible/serial, item pool records, character inventories and equipment, and door names/maps/state/speed/closed ratio/components. The original segment excluded character numeric IDs, profile names, positions, facing, AI actor state, current script, and player model. The later `s_live.json` sidecar work (section 4) restores those fields for generated saves.
+
+### Segment 3: multi-map quest chain `ql012` and `ql013`
+
+Test: `original_quest_chain_ql012_ql013_nforest_faith1_stemptop_is_deterministic`.
+
+Each fresh session uses seed 23, runs `InitialSetup` once, loads `nforest`,
+then loads `faith1`, then `stemptop`. The segment posts `iANDRUS` and runs
+`TalkToAndrus` choices `6` then `0`, which adds active `ql012` with
+`(field_a, field_b) = (1, 0)`. It posts `iELRIC` and runs `TalkToElric` choices
+`5` then `0`, which deletes `ql012` with `QLDelete` and adds active `ql013`
+with `(1, 0)`. `stemptop` SETUP runs `QLRemove ql013`, which marks `ql013`
+completed in place with `field_a = 0`, `field_b = 0`, and preserved title,
+body, and order. The test saves to a temporary directory, reloads into a fresh
+session, and asserts quest-log and discrete reload equality.
+
+Two fresh runs produced byte-identical combined canonical state and save
+hashes:
+
+```text
+canonical sha256 = 703e6905f12fb6a74849789c45cbf3f5912f339c59152dff4efddae0d2b4761b
+s_main.sav = ddcfb355e6f8ce43a20105cffd72aba6bf21005858ff120255a9ce78a6c80562
+```
+
+Existing `eriv` quest expectations in `session_closure_real_data.rs` and
+`session_closure_p1_real_data.rs` use the completed-state semantics. This
+segment covers quest-log state, save/load, and determinism. The rendered
+journal screen is covered separately by `tests/cases/ui_text_cli/journal_ui.rs`,
+`tests/cases/real_data/journal_ui_real_data.rs`, and
+`tests/cases/real_data/tile_backgrounds_real_data.rs` (see
+`docs/notes/journal-ui.md`).
 
 ## 4. Findings for triage
 
@@ -183,18 +223,38 @@ Impact: the main playthrough segments pass for persisted discrete fields, but fu
 
 Other audit notes:
 
-- The all-map audit uses `poll_vigs: false`, so it proves setup and entry-hook execution, not broad VIG polling on every map.
+- The original setup audit uses `poll_vigs: false`, so it proves setup and entry-hook execution, not broad VIG polling on every map.
+- Update 2026-12-19 (#81): `tests/cases/research_audit/vig_polling_audit.rs`
+  now runs the all-map VIG polling audit with default `poll_vigs: true`,
+  seed 17, and a 700-tick budget on all 58 maps after the `InitialSetup`
+  bootstrap. Final summary: `maps=58 ok_maps=56 triaged_maps=2
+  untriaged_maps=0 failed_maps=2 panics=0 load_errors=0 bootstrap_errors=0
+  setup_errors=0 tick_errors=7 coverage_errors=0 timeouts=2 choice_errors=0
+  triaged_failure_records=3 triaged_occurrences=9 untriaged_failure_records=0
+  tick_budget=700 registered_vigs_total=11295 vig_definitions_total=11295
+  vig_category_totals(FALSE=8395,msg=1214,timer=583,other=1103)`.
+  Trigger coverage: `registered_distinct_names=918 triggered_distinct_names=87
+  skipped_distinct_names=842 skipped_also_triggered_names=11
+  never_triggered_distinct_names=831 total_triggered_occurrences=3380
+  maps_with_triggered=48 skipped_category_totals(FALSE=271,msg=231,timer=231,other=109)
+  never_triggered_category_totals(FALSE=266,msg=231,timer=226,other=108)`.
+  The three triaged failures are allowlisted: `diamond` timeout at
+  `watchtheopening` (cart 6 waits for player entry into `cart6e`/`cart6w`),
+  and `stemple` seven `tele4` `postmsg` queue full errors plus one `tele4`
+  timeout (message-driven teleports are not implemented). Any new failure
+  fails the test. See `docs/notes/journal-ui.md` for the full audit summary
+  and VIG fix list.
 - The `online/offline` script path for `CachePortrait LGHTSTRL.BIN` has no file. The likely original spelling is `LGHTSTLR.BIN`. No project loader fails on this typo.
 
 ## 5. Remaining P7.3 gaps and proposals
 
 | Gap | Current evidence | Proposal |
 |---|---|---|
-| Map transitions and `LASTTELE` | Audit loads each map directly. No segment exercises teleporters, level change, `MoveC_1tel`, `EnteringMap` after travel, or saved `LASTTELE` across maps. | Add a deterministic transition segment from `eriv` to a second map through a real teleport action or door script. Assert map id, entry point, `last_teleport`, hook order, entity set, and save/reload state. |
+| Map transitions and `LASTTELE` | The audit loads each map directly. Update #131: `tests/cases/real_data/playable_traversal.rs::exiting_faith1_alph_cross_map_lands_clear_of_closed_door_and_restores_input` now walks through a real `faith1` teleport rectangle to `faith` and asserts the map id, entry, landing position, `last_teleport`, lock restoration, and movement; `travel_to_map_eriv_to_faith_via_teleport` and `walking_onto_the_jetty_teleports_to_constep` cover scripted/explicit cross-map travel. Hooks order after travel, entity-set comparison against a fresh map load, and save reload after a rectangle travel remain open. | Add a deterministic transition segment that also asserts `EnteringMap`/`TempSetup` order, entity set, and save/reload state (`last_teleport` persists; reload does not bounce). |
 | Doors and interpolation | Audit counts 182 live doors and segment 2 checks door state/components across reload. Door keys fail reload. Door tick interpolation and `UUDoorStill` waits lack real-map segments. | Add a door segment on `eriv` and `tpalace` that opens, locks, and interpolates doors over fixed ticks, checks `DoorTransition` events, and round-trips keys after the save fix. |
 | Carts | Existing P1 test covers `diamond` `rtr.dat`, `CARTINAREA-`, and `MoveCart`. No save/reload or transition segment covers cart state. | Add a `diamond` segment that advances `MoveCart`, checks cart state and script predicates, saves, and reloads. |
-| Quests and journal | Segment 2 covers real `eriv` quest updates `ql001` and `ql002` and reload. No multi-map quest chain or journal screen state is compared. | Add a multi-map quest and journal segment using real scripts, `QLAdd`/`QLRemove`/`QLDelete`, and a canonical journal view snapshot. |
-| Shops and inventory actions | Segment 2 covers `AwardOb`, apple use, and equip. Shops load in the save matrix, but no shop buy/sell segment runs through real `SHOPS` data. | Add a shop segment on `tpalace` or `eriv` with a real shop record, fixed stock, deterministic buy/sell totals, and save/reload comparison. |
+| Quests and journal | Update #81: `original_quest_chain_ql012_ql013_nforest_faith1_stemptop_is_deterministic` now covers a multi-map `nforest -> faith1 -> stemptop` chain with `QLAdd`/`QLDelete`/`QLRemove`, save/load, preserved completion state, and byte-identical repeat hashes. Journal UI rendering is covered by `journal_ui.rs` and ignored real-data journal/tile tests. The segment does not compare a journal screen snapshot or original capture. | Remaining: add journal screen state/view snapshot or original capture comparison (`journal-open` still pending), and keep the legacy `field_a = 0` active-entry issue documented. |
+| Shops and inventory actions | Segment 2 covers `AwardOb`, apple use, and equip. `tests/cases/real_data/shop_ui_real_data.rs::real_shop_ui_trade_flow_and_trade_background_render` now runs real `eriv` `HAMM_SHOP` `ShopPanel` Buy/Sell/Repair/Identify actions and deterministic original trade-background rendering. It does not compare post-shop save/reload state or cover `GIVETAKE` on real data. | Add a save/reload comparison around the `eriv` shop flow on a temporary save copy (gold, stock, backpack, durability, identified flags), and add a real-data `GIVETAKE` path if a reachable shop supplies it. |
 | Original save-slot matrix | The local install has files only in `data/save/save-1`. `save-2` and `save0..save6` directories are empty. `data/save.dat` has 5 metadata records (`0..4`) with names `11`, `12`, `13`, `14`, `oldtest`. Existing ignored tests cover `save-1` only. | Add a matrix over every available original slot bundle (currently only `save-1`). Add tests for empty `save-2` and `save0..save6` guards, metadata mismatch rejection, and temp-copy mutated saves for slots `-2`, `-1`, `0..4`, and quicksave `-3`. Confirm original install hashes stay unchanged. |
-| Original-vs-reimplementation playthrough state | Both segments prove deterministic self-consistency. They do not compare against original game state captures. | After P7.2 capture support lands, write state files for these two segments and compare discrete fields against original observations. |
+| Original-vs-reimplementation playthrough state | The playthrough segments prove deterministic self-consistency. They do not compare against original game state captures. | After P7.2 capture support lands, write state files for these segments and compare discrete fields against original observations. |
 | Save reload gaps | NPC positions, P facing, profiles, door keys, AI state, current script, and player model do not reload from a generated save. | Triage each gap into P7.3/P7.4. Prioritize typed `s_ai.sav` restore, door key persistence, and profile/presentation state or document approved parity exceptions. |

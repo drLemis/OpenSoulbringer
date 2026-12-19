@@ -10,6 +10,7 @@ struct DialogueHost {
     dialogue: Dialogue,
     selections: VecDeque<u8>,
     transcript: Vec<String>,
+    menu_rows: Vec<Vec<u8>>,
 }
 
 impl DialogueHost {
@@ -18,6 +19,7 @@ impl DialogueHost {
             dialogue,
             selections: selections.iter().copied().collect(),
             transcript: Vec::new(),
+            menu_rows: Vec::new(),
         }
     }
 }
@@ -87,6 +89,14 @@ impl ScriptHost for DialogueHost {
                 }
             }
             CommandOutcome::WaitChoice => {
+                self.menu_rows.push(
+                    self.dialogue
+                        .view()
+                        .choices
+                        .iter()
+                        .map(|choice| choice.declared_index)
+                        .collect(),
+                );
                 let declared = self.selections.pop_front().unwrap_or(0);
                 self.dialogue
                     .select_choice_declared(declared)
@@ -209,7 +219,53 @@ fn dialogue_script_talk_flow_exit_choice_ends_loop_via_menuexit() {
     let view = host.dialogue.view();
     assert_eq!(view.selected_row, Some(1));
     assert_eq!(view.selected_choice, Some(0));
-    assert!(view.choices[0].declared_index == 1 && view.choices[1].declared_index == 0);
+    assert_eq!(
+        host.dialogue.choice_count(),
+        0,
+        "resolved menu rows do not leak after the conversation"
+    );
+    assert!(view.choices.is_empty());
+    assert_eq!(host.menu_rows, vec![vec![1, 0]]);
+}
+
+#[test]
+fn dialogue_script_ask_again_loop_rebuilds_clean_menus_without_stale_rows() {
+    let script = parse_script(
+        "SETUP\nEND\n\n\
+         VIG TalkLoop MSG-iNPC\n\
+         \tResetChoice\n\
+         \tWHILE !MenuExit\n\
+         \t\tClearChoices\n\
+         \t\tAddChoice 1 tx0001\n\
+         \t\tAddChoice 0 tx0003\n\
+         \t\tGetChoice NPC\n\
+         \t\tSWITCH Choice\n\
+         \t\t\tCASE 1\n\
+         \t\t\t\tSay as0002\n\
+         \t\t\tCASE 0\n\
+         \t\t\t\tSay as0003\n\
+         \t\tENDSWITCH\n\
+         \tENDWHILE\n\
+         END\n",
+    )
+    .expect("ask-again script parses");
+    let mut host = DialogueHost::new(dialogue_fixture(), &[1, 0]);
+    host.dialogue
+        .post_message("iNPC")
+        .expect("post interaction message");
+    let mut vm = ScriptVM::new();
+    vm.register_script(&script);
+    assert!(
+        vm.run_vig("TalkLoop", &mut host)
+            .expect("run ask-again vig")
+    );
+    assert_eq!(host.transcript, vec!["as0002", "as0003"]);
+    assert_eq!(host.menu_rows, vec![vec![1, 0], vec![1, 0]]);
+    assert_eq!(host.dialogue.last_choice(), 0);
+    assert!(host.dialogue.menu_exit());
+    assert_eq!(host.dialogue.choice_count(), 0);
+    assert!(host.dialogue.view().choices.is_empty());
+    assert!(host.selections.is_empty());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 # Live state persistence for generated saves
 
-Status: implemented, 2026-12-18. Issue #85 (P8.6.2).
+Status: implemented, 2026-12-19. Issue #85 (P8.6.2); magic sidecar, quest-log
+save state, and legacy save notes updated for #76 and #81.
 
 The original `s_main.sav` `P` records do not carry verified world positions,
 facing, or per-character profile assignments. The original `s_ai.sav` body is
@@ -20,9 +21,11 @@ directory.
   the session deterministically rebuilds AI actors and defaults from the native
   save data.
 - **Native state stays native:** `s_main.sav` still carries HP/dead state,
-  stats, flags, gold, inventory/equipment references, items, doors, shops, and
-  door components. `s_script.sav` still carries script flags, script files,
-  `DOORKEY`, quest log, macros, hex stones, compass, and charset data.
+  stats, flags, gold, mana (`secondary[0]`), Magic stat, elemental resistance
+  floats, inventory/equipment references, items, doors, shops, and door
+  components. `s_script.sav` still carries script flags, script files,
+  `DOORKEY`, quest log (`QUESTLOG`), macros, hex stones, compass, and charset
+  data.
 - **Untouched original compatibility:** an untouched original save with no
   sidecar resaves to the same native bytes and writes no sidecar. A sidecar is
   written only when generated or live state differs from the deterministic
@@ -119,6 +122,24 @@ Fields marked optional use defaults for schema 1 documents.
   factions, and level sets.
 - `skill_points` and `next_character_id`: session progression and entity ID
   allocator state.
+- `magic` (optional, omitted when empty): `BTreeMap<String, SpellbookState>`
+  keyed by character name. Each value stores `attuned_schools` (set of school
+  labels), `learned_spells` (set of action IDs), and `seculorum` (five signed
+  element biases). `serde` defaults make older sidecars without `magic` load
+  with empty state and keep existing JSON layouts unchanged.
+
+### Quest log legacy field semantics
+
+The native `QUESTLOG` section stores three counted strings and two `u32`
+fields per entry. `field_a` is the quest state: `1` active
+(`QUEST_ACTIVE`), `0` completed (`QUEST_COMPLETED`). `field_b` is the origin:
+`0` for `QLAdd`, `1` for `QLAddScroll`. `QLRemove` writes `field_a = 0` in
+place. `QLDelete` removes the entry.
+
+Generated saves and some older saves from before #81 stored `field_a = 0` for
+active entries. Those entries load and render as completed because the
+completed value is also `0`. No safe automatic migration exists. The codec is
+unchanged and preserves the stored values.
 
 ### Validation and failure safety
 
@@ -126,10 +147,19 @@ Fields marked optional use defaults for schema 1 documents.
 floats, unique character names and IDs, `next_character_id`, AI actor IDs/names,
 AI target/controller actor references, controller paths and timers, combat slot
 timings/uniqueness, pending job cursor bounds, and script metadata keys.
-`GameSession` then validates the sidecar against the loaded save before any
-mutation:
+Spellbook validation checks each entry:
 
-- Live character names must exist in `s_main.sav`; AI targets must resolve.
+- `attuned_schools` has at most 13 labels.
+- `learned_spells` has at most 10,000 non-negative action IDs.
+- Each Seculorum element is within `±MAX_SECULORUM_BIAS` (`±10000`).
+- Seculorum is zero-sum balanced.
+
+Persisted invalid Seculorum is rejected instead of normalized. `set_spellbook`
+normalizes live input, but sidecar validation does not. `GameSession` then
+validates the sidecar against the loaded save before any mutation:
+
+- Live character names must exist in `s_main.sav`; magic map names must also
+  exist in `s_main.sav`; AI targets must resolve.
 - Saved character IDs must be complete and unique when present.
 - AI actors must cover every saved character with matching IDs and names.
 - Combat slot actors must be active characters and slots must pass
@@ -176,6 +206,10 @@ validation before replacement. `s_live.json` follows quicksave backup rules in
 - If `combat` is present, attack slots and combat RNG are restored.
 - Character IDs are restored with `EntityStore::restore_character`; character
   model, visibility, `mcap`, and AI hooks are restored from the sidecar.
+- `magic` entries restore per-character attuned schools, learned spells, and
+  Seculorum. Missing `magic` in a legacy sidecar yields default empty state.
+  After restore, `sync_attuned_schools_from_flags("P")` adds schools and spells
+  for the player's `f_ATTUNED_*` flags without teaching NPCs or allies.
 - Pending script job cursor/wait, script control flags, script metadata, and
   presentation state are restored. Script jobs resume from the saved cursor.
 - A missing sidecar keeps legacy behavior: start-point position reconstruction,
@@ -206,7 +240,7 @@ preserves baseline `DOORKEY` bytes exactly.
 Commands run with `$env:CARGO_TARGET_DIR` set to the shared temporary target
 directory and `$env:SOULBRINGER_GAME_DIR` set for ignored tests:
 
-- `cargo test --test save_live_state`: 10 passed, 3 ignored.
+- `cargo test --test save_live_state`: 11 passed, 3 ignored.
 - `cargo test --test save_live_state -- --ignored --test-threads=1`: 3 passed
   (untouched original native resave, local original-slot matrix, moved original
   character/door-key round trip).
@@ -232,6 +266,13 @@ Coverage in `tests/save_live_state.rs`:
 - Invalid extended sidecar state (bad AI target, duplicate character ID,
   invalid combat slot, unknown fields, bad schema) fails without mutating the
   live session.
+- `magic_spellbook_seculorum_and_mana_round_trip_with_legacy_sidecar_compat`:
+  sidecar round trip of attuned schools, learned spells, Seculorum, mana,
+  legacy sidecar without `magic`, and rejection of unbalanced Seculorum before
+  mutation.
+- `attuned_flags_only_teach_player_on_save_load_and_npcs_stay_unchanged`:
+  legacy `f_ATTUNED_*` flags populate only the player on load/sync; NPC state
+  stays unchanged.
 - Replay checkpoints, frames, and `meta.json` remain deterministic with the
   sidecar present.
 - Plain bundle writers still produce only the three native save files.
@@ -253,3 +294,7 @@ Coverage in `tests/save_live_state.rs`:
   native/opaque forms. `CHAR_PROFMAN` is not a per-character assignment store.
 - Original saves with no sidecar keep the legacy profile fallback (`record.name`)
   instead of reconstructing profiles from script definitions.
+- Magic sidecar validation is strict for persisted data. Live `set_spellbook`
+  normalizes unbalanced Seculorum input, while sidecar load rejects it.
+  Exact retail teacher flow and Seculorum formulas remain approximations (see
+  `docs/notes/magic-implementation.md`).

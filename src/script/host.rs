@@ -68,6 +68,13 @@ pub trait ScriptHost {
         self.predicate(atom)
     }
 
+    /// Snapshot the VM variable table before dispatching an action command.
+    ///
+    /// Session hosts use this so combat/entity actions that read flags
+    /// (`AwardEP`, `ChangeXP`, ...) see `Set`/`AddTo` updates made earlier in
+    /// the same resumable run, while the VM itself is temporarily borrowed.
+    fn sync_variables(&mut self, _variables: &HashMap<String, i64>) {}
+
     /// Execute one game-facing or script-level command.
     fn action(&mut self, command: &str, args: &[Value]) -> Result<(), VmError>;
 

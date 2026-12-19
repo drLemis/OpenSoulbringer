@@ -555,7 +555,23 @@ pub fn load_ui_assets_for_language(
     data_dir: &Path,
     language: LanguageSetting,
 ) -> Result<TextUiAssets, String> {
-    let mut assets = load_ui_assets(renderer, data_dir)?;
+    load_ui_assets_for_language_with_options(
+        renderer,
+        data_dir,
+        language,
+        crate::text::TextRenderOptions::default(),
+    )
+}
+
+/// Load UI assets with language localization and explicit opt-in readability
+/// text render options. Replay/headless paths keep the default options.
+pub fn load_ui_assets_for_language_with_options(
+    renderer: &mut Renderer,
+    data_dir: &Path,
+    language: LanguageSetting,
+    text_options: crate::text::TextRenderOptions,
+) -> Result<TextUiAssets, String> {
+    let mut assets = load_ui_assets_with_options(renderer, data_dir, text_options)?;
     let Some((language_name, prefix)) = language_selector(data_dir, language) else {
         return Ok(assets);
     };
@@ -589,6 +605,16 @@ pub fn load_ui_assets_for_language(
 /// required files exist. Returns the reason when assets are unavailable.
 pub fn load_ui_assets(renderer: &mut Renderer, data_dir: &Path) -> Result<TextUiAssets, String> {
     TextUiAssets::load(renderer, data_dir).map_err(|error| error.to_string())
+}
+
+/// Load UI assets with explicit opt-in readability render options.
+pub fn load_ui_assets_with_options(
+    renderer: &mut Renderer,
+    data_dir: &Path,
+    text_options: crate::text::TextRenderOptions,
+) -> Result<TextUiAssets, String> {
+    TextUiAssets::load_with_options(renderer, data_dir, text_options)
+        .map_err(|error| error.to_string())
 }
 
 fn health_fraction(character: &crate::entity::Character) -> f32 {
@@ -850,9 +876,9 @@ pub fn hud_visible_from_session(session: &GameSession) -> bool {
 }
 
 /// True when interactive world overlays (target marker, hover/selection
-/// brackets, fallback markers, and light-radius helper) may draw. Cutscenes,
-/// dialogue, `PlayerControl off`, and scripted player control hide them along
-/// with the HUD; normal gameplay restores them.
+/// brackets, and fallback markers) may draw. Cutscenes, dialogue,
+/// `PlayerControl off`, and scripted player control hide them along with the
+/// HUD; normal gameplay restores them.
 pub fn world_markers_visible_from_session(session: &GameSession) -> bool {
     hud_visible_from_session(session) && !session.player_input_locked()
 }
@@ -907,8 +933,17 @@ pub fn draw_teleport_names_overlay(
     if labels.is_empty() {
         return Ok(());
     }
-    let row_height = 16.0f32;
-    let rows = labels.len().min(12);
+    let scale = ui.map(|assets| assets.text_scale()).unwrap_or(1.0);
+    let row_height = if scale == 1.0 {
+        16.0f32
+    } else {
+        ui.and_then(|assets| assets.fonts.role(FontRole::Tooltip, 640))
+            .map(|font| font.scaled_line_height() + 2.0)
+            .unwrap_or(16.0 * scale)
+            .max(16.0)
+    };
+    let max_rows = ((480.0 - 16.0) / row_height).floor().max(1.0) as usize;
+    let rows = labels.len().min(12).min(max_rows);
     let panel_width = 240.0f32;
     renderer
         .draw_ui_rect(
@@ -956,7 +991,21 @@ pub fn draw_hud_message_overlay(
     let Some(assets) = ui else {
         return Ok(());
     };
-    let box_rect = Rect::new(140.0, 390.0, 360.0, 22.0);
+    let scale = assets.text_scale();
+    let (box_rect, text_rect) = if scale == 1.0 {
+        let box_rect = Rect::new(140.0, 390.0, 360.0, 22.0);
+        (
+            box_rect,
+            Rect::new(
+                box_rect.x + 4.0,
+                box_rect.y + 2.0,
+                box_rect.width - 8.0,
+                box_rect.height - 4.0,
+            ),
+        )
+    } else {
+        crate::text::scaled_hud_message_box_rects(assets, &message.text, 360.0, 412.0)
+    };
     renderer
         .draw_ui_rect(box_rect, Color::rgba(12, 10, 16, 230))
         .map_err(|error| format!("HUD message box draw failed: {error}"))?;
@@ -966,12 +1015,6 @@ pub fn draw_hud_message_overlay(
             Color::rgb(168, 138, 72),
         )
         .map_err(|error| format!("HUD message border draw failed: {error}"))?;
-    let text_rect = Rect::new(
-        box_rect.x + 4.0,
-        box_rect.y + 2.0,
-        box_rect.width - 8.0,
-        box_rect.height - 4.0,
-    );
     draw_role_text(
         renderer,
         assets,
@@ -997,12 +1040,17 @@ pub fn dialogue_view_from_session(
         return None;
     }
     let text = view.current_text.unwrap_or_default();
-    let choices = view
-        .choices
-        .iter()
-        .enumerate()
-        .map(|(index, choice)| choice_row_label(index, &choice.text, number_choices))
-        .collect();
+    // The original renderer draws choice rows only while the menu-active flag
+    // (`0x0213f444`) is set, never alongside a speaking line.
+    let choices = if view.menu_active {
+        view.choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| choice_row_label(index, &choice.text, number_choices))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Some(TextDialogueView {
         text,
         speaker_left: false,
@@ -1181,6 +1229,21 @@ pub fn present_options_from_display(display: &DisplaySection) -> PresentOptions 
         integer_scale: display.integer_scale,
         sharp_bilinear: display.sharp_bilinear,
     }
+}
+
+/// Map resolved display and opt-in readability QoL settings to presenter
+/// options. Non-default UI text readability enables the sharp-bilinear
+/// present shader so scaled text stays crisp in the window; the default
+/// config still maps to the original linear stretch.
+pub fn present_options_from_display_and_qol(
+    display: &DisplaySection,
+    qol: &QolSection,
+) -> PresentOptions {
+    let mut options = present_options_from_display(display);
+    if qol.ui_text_scale != 1.0 || qol.ui_text_contrast {
+        options.sharp_bilinear = true;
+    }
+    options
 }
 
 /// Present frame-limit interval. `0` returns `None` for uncapped/original

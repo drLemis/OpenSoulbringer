@@ -30,12 +30,13 @@ use crate::entity::{
 };
 use crate::inventory::{
     ActionsFile, AfflictionKind, BombKind, DEFAULT_TIMED_DURATION_SECONDS, EquipmentCombatStats,
-    ItemEffectEvent, ItemEffectTickAction,
+    ItemEffectEvent, ItemEffectRuntime, ItemEffectTickAction,
 };
 use crate::world::WorldMap;
 
 use super::events::{SessionEvent, TimerAtoms};
 use super::host::world_named_position;
+use super::magic::{status_attack_bonus_for_statuses, status_defense_bonus_for_statuses};
 use super::{GameSession, SessionError};
 
 const MAX_AI_ATTACK_LOG: usize = 64;
@@ -365,6 +366,7 @@ pub(crate) struct SessionCombatWorld<'a> {
     pub equipment: &'a BTreeMap<CharacterId, EquipmentCombatStats>,
     pub player_respawn_on_zero: bool,
     pub generic_death_on_player_zero: bool,
+    pub item_effects: &'a ItemEffectRuntime,
 }
 
 impl SessionCombatWorld<'_> {
@@ -425,6 +427,14 @@ impl CombatWorld for SessionCombatWorld<'_> {
                     group.f1 += equipment.coefficients[1];
                     group.f2 += equipment.coefficients[2];
                 }
+            }
+        }
+        let status_defense =
+            status_defense_bonus_for_statuses(self.item_effects.statuses(), &character.script_id);
+        if status_defense != 0 {
+            let defense = status_defense.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            for group in &mut groups {
+                group.stat = group.stat.saturating_add(defense);
             }
         }
         DefenseProfile {
@@ -1623,18 +1633,26 @@ impl GameSession {
             self.sync_ai_from_entities();
         }
 
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let strength_bonus = self
             .entities
             .find_character(player_id)
             .map(Character::strength_stat)
             .unwrap_or(0);
+        let status_bonus = self
+            .entities
+            .find_character(player_id)
+            .map(|character| {
+                status_attack_bonus_for_statuses(self.item_effects.statuses(), &character.script_id)
+            })
+            .unwrap_or(0);
         let damage_bonus = equipment_map
             .get(&player_id)
             .map(EquipmentCombatStats::damage_bonus)
             .unwrap_or(0)
-            .saturating_add(strength_bonus);
+            .saturating_add(strength_bonus)
+            .saturating_add(status_bonus);
         if let Some(profile) = profile {
             let command = attack_command_for_profile(&profile);
             let issued = {
@@ -1647,6 +1665,7 @@ impl GameSession {
                     dialogue,
                     player_respawn_on_zero,
                     generic_death_on_player_zero,
+                    item_effects,
                     ..
                 } = self;
                 let mut world = SessionCombatWorld {
@@ -1659,6 +1678,7 @@ impl GameSession {
                     equipment: &equipment_map,
                     player_respawn_on_zero: *player_respawn_on_zero,
                     generic_death_on_player_zero: *generic_death_on_player_zero,
+                    item_effects: &*item_effects,
                 };
                 combat.issue_action_attack_request(&mut world, player_id.0, command, &profile)
             };
@@ -1729,6 +1749,7 @@ impl GameSession {
                 dialogue,
                 player_respawn_on_zero,
                 generic_death_on_player_zero,
+                item_effects,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -1741,6 +1762,7 @@ impl GameSession {
                 equipment: &equipment_map,
                 player_respawn_on_zero: *player_respawn_on_zero,
                 generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
             };
             let request = CombatAttackRequest {
                 actor: player_id.0,
@@ -1964,7 +1986,111 @@ impl GameSession {
         Ok(())
     }
 
+    /// Apply flat normal damage through the shared [`CombatState`] damage
+    /// pipeline, then drain combat events, death handling, and AI mirroring.
+    pub(crate) fn apply_session_normal_damage(
+        &mut self,
+        target: CharacterId,
+        amount: i32,
+    ) -> Result<crate::combat::DamageOutcome, String> {
+        self.sync_ai_from_entities();
+        let variables = self.active_script_variables_snapshot();
+        let equipment_map = self.equipment_combat_map();
+        let result = {
+            let GameSession {
+                entities,
+                ai,
+                ai_actor_for_character,
+                combat,
+                combat_rng,
+                skill_points,
+                dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
+                item_effects,
+                ..
+            } = self;
+            let mut world = SessionCombatWorld {
+                entities,
+                ai,
+                actor_map: ai_actor_for_character,
+                variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
+                equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
+            };
+            combat.apply_normal_damage(&mut world, target.0, amount, &mut *combat_rng)
+        };
+        self.drain_combat_events_into_session();
+        self.mirror_ai_to_entities();
+        self.prune_combat_target();
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Apply elemental damage through the shared [`CombatState`] damage
+    /// pipeline, then drain combat events, death handling, and AI mirroring.
+    pub(crate) fn apply_session_elemental_damage(
+        &mut self,
+        target: CharacterId,
+        element: crate::combat::Element,
+        amount: i32,
+        na: bool,
+    ) -> Result<crate::combat::DamageOutcome, String> {
+        self.sync_ai_from_entities();
+        let variables = self.active_script_variables_snapshot();
+        let equipment_map = self.equipment_combat_map();
+        let result = {
+            let GameSession {
+                entities,
+                ai,
+                ai_actor_for_character,
+                combat,
+                combat_rng,
+                skill_points,
+                dialogue,
+                player_respawn_on_zero,
+                generic_death_on_player_zero,
+                item_effects,
+                ..
+            } = self;
+            let mut world = SessionCombatWorld {
+                entities,
+                ai,
+                actor_map: ai_actor_for_character,
+                variables: &variables,
+                profiles: dialogue.profiles_mut(),
+                skill_points,
+                equipment: &equipment_map,
+                player_respawn_on_zero: *player_respawn_on_zero,
+                generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
+            };
+            combat.apply_elemental_damage(
+                &mut world,
+                target.0,
+                element,
+                amount,
+                na,
+                &mut *combat_rng,
+            )
+        };
+        self.drain_combat_events_into_session();
+        self.mirror_ai_to_entities();
+        self.prune_combat_target();
+        result.map_err(|error| error.to_string())
+    }
+
     /// Apply one tick of timed item effects, statuses, afflictions, and bombs.
+    ///
+    /// Timed damage (poison/sickness/damage slots) and bomb detonations route
+    /// through [`CombatState::apply_normal_damage`] so they emit
+    /// `CombatEvent::DamageApplied`, run death handling (death animation,
+    /// player zero-HP/death pending/HUD log), and mirror AI alive state. Flat
+    /// normal damage consumes no extra RNG beyond the existing death-animation
+    /// selection when a target dies.
     pub(crate) fn tick_item_effects(&mut self) {
         let tick = self.item_effects.tick(TimerAtoms::TICK_MILLIS);
         for event in &tick.events {
@@ -1993,11 +2119,21 @@ impl GameSession {
                     }
                 }
                 ItemEffectTickAction::Damage { owner, amount } => {
-                    if let Ok(character) = self.entities.character_by_name_mut(&owner) {
-                        if character.is_alive() && amount > 0 {
-                            let next = (i32::from(character.hp) - amount).max(0) as i16;
-                            character.set_hp(next);
-                        }
+                    if amount <= 0 {
+                        continue;
+                    }
+                    let Some(target_id) = self
+                        .entities
+                        .find_character_by_name(&owner)
+                        .filter(|character| character.is_alive())
+                        .map(|character| character.id)
+                    else {
+                        continue;
+                    };
+                    if let Err(error) = self.apply_session_normal_damage(target_id, amount) {
+                        self.pending_events.push(SessionEvent::Warning(format!(
+                            "timed damage failed for {owner}: {error}"
+                        )));
                     }
                 }
                 ItemEffectTickAction::BombDetonated {
@@ -2015,20 +2151,19 @@ impl GameSession {
                     };
                     let ox = f32::from(origin.x);
                     let oy = f32::from(origin.y);
-                    let candidates: Vec<(String, i16, u16, u16, bool)> = self
+                    let candidates: Vec<(String, u16, u16, bool)> = self
                         .entities
                         .characters()
                         .map(|character| {
                             (
                                 character.script_id.clone(),
-                                character.hp,
                                 character.position.x,
                                 character.position.y,
                                 character.is_alive(),
                             )
                         })
                         .collect();
-                    for (target_name, hp, x, y, alive) in candidates {
+                    for (target_name, x, y, alive) in candidates {
                         if !alive || target_name.eq_ignore_ascii_case(&owner) {
                             continue;
                         }
@@ -2037,12 +2172,42 @@ impl GameSession {
                         if dx * dx + dy * dy > radius * radius {
                             continue;
                         }
-                        let applied = i32::from(hp).min(damage.max(0));
-                        let next_hp = (i32::from(hp) - damage.max(0)).max(0) as i16;
-                        if let Ok(character) = self.entities.character_by_name_mut(&target_name) {
-                            character.set_hp(next_hp);
-                        }
-                        if kind == BombKind::Poison {
+                        let Some(target_id) = self
+                            .entities
+                            .find_character_by_name(&target_name)
+                            .map(|character| character.id)
+                        else {
+                            continue;
+                        };
+                        let hp_before = self
+                            .entities
+                            .find_character(target_id)
+                            .map(|character| character.hp)
+                            .unwrap_or(0);
+                        let amount = damage.max(0);
+                        let (applied, hp_after) =
+                            match self.apply_session_normal_damage(target_id, amount) {
+                                Ok(outcome) => {
+                                    let applied = if outcome.applied {
+                                        i32::from(outcome.hp_before)
+                                            .saturating_sub(i32::from(outcome.hp_after))
+                                    } else {
+                                        0
+                                    };
+                                    (applied, outcome.hp_after)
+                                }
+                                Err(error) => {
+                                    self.pending_events.push(SessionEvent::Warning(format!(
+                                        "bomb damage failed for {target_name}: {error}"
+                                    )));
+                                    (0, hp_before)
+                                }
+                            };
+                        let still_alive = self
+                            .entities
+                            .find_character(target_id)
+                            .is_some_and(|character| character.is_alive());
+                        if kind == BombKind::Poison && still_alive {
                             let poison_duration =
                                 (DEFAULT_TIMED_DURATION_SECONDS as f64 * 1000.0) as u64;
                             if let Some(event) = self.item_effects.apply_affliction(
@@ -2058,7 +2223,7 @@ impl GameSession {
                             owner: owner.clone(),
                             target: target_name,
                             amount: applied,
-                            hp_after: i32::from(next_hp),
+                            hp_after: i32::from(hp_after),
                         };
                         extra_events.push(event);
                     }
@@ -2299,8 +2464,28 @@ impl GameSession {
                         }
                     }
                 }
+                if let Some(character) = args.first() {
+                    self.note_script_touched_character(character);
+                }
+                if self.cutscene_fast_forward {
+                    let _ = self.snap_fast_forward_controllers();
+                    if command == "face" {
+                        if let Some(name) = args.first() {
+                            if let Some(actor_id) = self.ai.find_actor_by_name(name) {
+                                if let Some(actor) = self.ai.actor(actor_id) {
+                                    if let Some(character) = self.entities.find_character(
+                                        crate::entity::CharacterId(actor.character.0),
+                                    ) {
+                                        let character_id = character.id;
+                                        self.mark_character_discontinuity(character_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 self.mirror_ai_to_entities();
-                if is_finite_tracked_control_command(command) {
+                if !self.cutscene_fast_forward && is_finite_tracked_control_command(command) {
                     if let Some(character) = args.first() {
                         let _ = self.dialogue.begin_control_action(character);
                     }
@@ -2360,10 +2545,17 @@ impl GameSession {
         };
         match outcome {
             Ok(CommandOutcome::Applied) => {
+                if let Some(character) = args.first() {
+                    self.note_script_touched_character(character);
+                }
+                if self.cutscene_fast_forward {
+                    let _ = self.snap_fast_forward_controllers();
+                }
                 self.mirror_ai_to_entities();
-                if args
-                    .get(1)
-                    .is_some_and(|subcommand| is_finite_tracked_control_command(subcommand))
+                if !self.cutscene_fast_forward
+                    && args
+                        .get(1)
+                        .is_some_and(|subcommand| is_finite_tracked_control_command(subcommand))
                 {
                     if let Some(character) = args.first() {
                         let _ = self.dialogue.begin_control_action(character);
@@ -2392,7 +2584,7 @@ impl GameSession {
     ) -> Result<(), SessionError> {
         self.sync_ai_from_entities();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
@@ -2405,6 +2597,7 @@ impl GameSession {
                 dialogue,
                 player_respawn_on_zero,
                 generic_death_on_player_zero,
+                item_effects,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2417,6 +2610,7 @@ impl GameSession {
                 equipment: &equipment_map,
                 player_respawn_on_zero: *player_respawn_on_zero,
                 generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
             };
             combat.handle_command(command, &refs, &mut world, combat_rng)
         };
@@ -2568,7 +2762,7 @@ impl GameSession {
             return;
         }
         self.mark_retaliation_candidate_for_character(target_id);
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let (warning, retaliation) = {
             let GameSession {
@@ -2581,6 +2775,7 @@ impl GameSession {
                 dialogue,
                 player_respawn_on_zero,
                 generic_death_on_player_zero,
+                item_effects,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2593,6 +2788,7 @@ impl GameSession {
                 equipment: &equipment_map,
                 player_respawn_on_zero: *player_respawn_on_zero,
                 generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
             };
             match combat.apply_hit_198_with_bonus(
                 &mut world,
@@ -2645,6 +2841,7 @@ impl GameSession {
             dialogue,
             player_respawn_on_zero,
             generic_death_on_player_zero,
+            item_effects,
             ..
         } = self;
         let world = SessionCombatWorld {
@@ -2657,6 +2854,7 @@ impl GameSession {
             equipment: &equipment_map,
             player_respawn_on_zero: *player_respawn_on_zero,
             generic_death_on_player_zero: *generic_death_on_player_zero,
+            item_effects: &*item_effects,
         };
         combat
             .handle_predicate(atom, &world)
@@ -2766,18 +2964,26 @@ impl GameSession {
                 }
             }
         }
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let strength_bonus = self
             .entities
             .find_character(attacker)
             .map(Character::strength_stat)
             .unwrap_or(0);
+        let status_bonus = self
+            .entities
+            .find_character(attacker)
+            .map(|character| {
+                status_attack_bonus_for_statuses(self.item_effects.statuses(), &character.script_id)
+            })
+            .unwrap_or(0);
         let damage_bonus = equipment_map
             .get(&attacker)
             .map(EquipmentCombatStats::damage_bonus)
             .unwrap_or(0)
-            .saturating_add(strength_bonus);
+            .saturating_add(strength_bonus)
+            .saturating_add(status_bonus);
         if let Some(target_character) = hit_target {
             self.mark_retaliation_candidate_for_character(target_character);
         }
@@ -2795,6 +3001,7 @@ impl GameSession {
                     dialogue,
                     player_respawn_on_zero,
                     generic_death_on_player_zero,
+                    item_effects,
                     ..
                 } = self;
                 let mut world = SessionCombatWorld {
@@ -2807,6 +3014,7 @@ impl GameSession {
                     equipment: &equipment_map,
                     player_respawn_on_zero: *player_respawn_on_zero,
                     generic_death_on_player_zero: *generic_death_on_player_zero,
+                    item_effects: &*item_effects,
                 };
                 combat.issue_action_attack_request(&mut world, attacker.0, command, &profile)
             };
@@ -2844,6 +3052,7 @@ impl GameSession {
                 dialogue,
                 player_respawn_on_zero,
                 generic_death_on_player_zero,
+                item_effects,
                 ..
             } = self;
             let mut world = SessionCombatWorld {
@@ -2856,6 +3065,7 @@ impl GameSession {
                 equipment: &equipment_map,
                 player_respawn_on_zero: *player_respawn_on_zero,
                 generic_death_on_player_zero: *generic_death_on_player_zero,
+                item_effects: &*item_effects,
             };
             let combat_request = CombatAttackRequest {
                 actor: attacker.0,

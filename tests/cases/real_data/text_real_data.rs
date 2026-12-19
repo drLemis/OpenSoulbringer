@@ -355,7 +355,11 @@ fn real_assets_render_main_menu_hud_and_dialogue_to_temp_pngs() {
         assets.main_menu_background.is_some(),
         "composed main-menu background texture"
     );
-    assert_eq!(renderer.texture_count(), 17);
+    assert!(
+        assets.trade_background.is_some(),
+        "composed trade background texture"
+    );
+    assert_eq!(renderer.texture_count(), 18);
 
     let out_dir = temp_png_dir();
     let pid = std::process::id();
@@ -455,7 +459,7 @@ fn real_assets_render_main_menu_hud_and_dialogue_to_temp_pngs() {
     renderer
         .release_texture(portrait)
         .expect("release portrait");
-    assert_eq!(renderer.texture_count(), 17);
+    assert_eq!(renderer.texture_count(), 18);
     assets.release(&mut renderer);
     assert_eq!(renderer.texture_count(), 0);
 }

@@ -88,25 +88,80 @@ fn p1_g1_quest_progression_profiles_and_messages_are_typed() {
     let mut session = make_session(&fixture, 21);
     session.load_map("demo").expect("load demo");
 
-    // Quest log add/update/remove/delete is already typed and observable in
-    // the snapshot.
+    // Quest log live semantics: QLAdd/QLAddScroll add active entries,
+    // duplicate QLAdd updates details in place, QLRemove completes in place
+    // preserving order and field_b, and QLDelete unlinks the entry.
     session
         .execute_action("QLAdd", &["ql101", "qlt101", "qlb101"])
         .expect("QLAdd");
+    let entry = session.quest_log().get("ql101").expect("ql101 active");
+    assert_eq!((entry.field_a, entry.field_b), (1, 0));
     session
         .execute_action("QLAdd", &["ql101", "qlt101b", "qlb101b"])
         .expect("QLAdd update");
+    assert_eq!(session.quest_log().len(), 1);
+    let entry = session.quest_log().get("ql101").expect("ql101 updated");
+    assert_eq!(entry.title, "qlt101b");
+    assert_eq!(entry.body, "qlb101b");
+    assert_eq!((entry.field_a, entry.field_b), (1, 0));
     session
-        .execute_action("QLAdd", &["ql102", "qlt102", "qlb102"])
-        .expect("QLAdd second");
+        .execute_action("QLAddScroll", &["ql102", "qlt102", "qlb102"])
+        .expect("QLAddScroll");
     assert_eq!(session.quest_log().len(), 2);
-    assert_eq!(session.quest_log().get("ql101").unwrap().title, "qlt101b");
+    assert_eq!(session.quest_log().active_count(), 2);
+    assert_eq!(session.quest_log().completed_count(), 0);
+    let entry = session.quest_log().get("ql102").expect("ql102 scroll");
+    assert_eq!((entry.field_a, entry.field_b), (1, 1));
+    assert!(!entry.is_completed());
+
     session
         .execute_action("QLRemove", &["ql101"])
         .expect("QLRemove");
+    assert_eq!(session.quest_log().len(), 2);
+    assert_eq!(session.quest_log().active_count(), 1);
+    assert_eq!(session.quest_log().completed_count(), 1);
+    let completed = session.quest_log().get("ql101").expect("ql101 completed");
+    assert!(completed.is_completed());
+    assert_eq!(completed.field_a, 0);
+    assert_eq!(completed.field_b, 0);
+    assert_eq!(completed.title, "qlt101b");
+    assert_eq!(completed.body, "qlb101b");
+
+    session
+        .execute_action("QLRemove", &["ql102"])
+        .expect("QLRemove scroll");
+    assert_eq!(session.quest_log().len(), 2);
+    let completed_scroll = session.quest_log().get("ql102").expect("ql102 completed");
+    assert_eq!(completed_scroll.field_a, 0);
+    assert_eq!(completed_scroll.field_b, 1);
+    assert_eq!(completed_scroll.title, "qlt102");
+
+    // Re-adding a duplicate id reactivates it in place with QLAdd state.
+    session
+        .execute_action("QLAdd", &["ql101", "qlt101c", "qlb101c"])
+        .expect("QLAdd reactivate");
+    assert_eq!(session.quest_log().len(), 2);
+    let ids: Vec<&str> = session
+        .quest_log()
+        .entries()
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["ql101", "ql102"]);
+    let reactivated = session.quest_log().get("ql101").expect("ql101 reactivated");
+    assert_eq!(reactivated.title, "qlt101c");
+    assert_eq!(reactivated.body, "qlb101c");
+    assert_eq!((reactivated.field_a, reactivated.field_b), (1, 0));
+
     session
         .execute_action("QLDelete", &["ql102"])
         .expect("QLDelete");
+    assert_eq!(session.quest_log().len(), 1);
+    assert!(session.quest_log().get("ql102").is_none());
+    assert!(session.quest_log().get("ql101").is_some());
+    session
+        .execute_action("QLDelete", &["ql101"])
+        .expect("QLDelete remaining");
     assert!(session.game_snapshot().quest_log.is_empty());
 
     // Character definition, ChangeProfile, and ResetStats.
@@ -356,6 +411,15 @@ fn p1_g2_macros_hex_charset_mcap_gainmp_and_save_sections() {
     session
         .execute_action("QLAdd", &["ql201", "qlt201", "qlb201"])
         .expect("QLAdd");
+    session
+        .execute_action("QLAddScroll", &["ql202", "qlt202", "qlb202"])
+        .expect("QLAddScroll");
+    session
+        .execute_action("QLRemove", &["ql201"])
+        .expect("QLRemove normal");
+    session
+        .execute_action("QLRemove", &["ql202"])
+        .expect("QLRemove scroll");
     let save_dir = fixture.path("save_p1_g2");
     let before_quest = session.quest_log().clone();
     let before_macros = session.macros().clone();
@@ -374,10 +438,19 @@ fn p1_g2_macros_hex_charset_mcap_gainmp_and_save_sections() {
     assert_eq!(reloaded.hex_stones(), &before_hex);
     assert_eq!(reloaded.hex_compass(), &before_compass);
     assert_eq!(reloaded.charsets(), &before_charsets);
-    assert_eq!(
-        reloaded.quest_log().get("ql201").expect("quest").title,
-        "qlt201"
-    );
+    assert_eq!(reloaded.quest_log().len(), 2);
+    assert_eq!(reloaded.quest_log().active_count(), 0);
+    assert_eq!(reloaded.quest_log().completed_count(), 2);
+    let completed = reloaded.quest_log().get("ql201").expect("quest");
+    assert_eq!(completed.title, "qlt201");
+    assert_eq!(completed.body, "qlb201");
+    assert!(completed.is_completed());
+    assert_eq!((completed.field_a, completed.field_b), (0, 0));
+    let completed_scroll = reloaded.quest_log().get("ql202").expect("scroll quest");
+    assert_eq!(completed_scroll.title, "qlt202");
+    assert_eq!(completed_scroll.body, "qlb202");
+    assert!(completed_scroll.is_completed());
+    assert_eq!((completed_scroll.field_a, completed_scroll.field_b), (0, 1));
     assert_eq!(reloaded.macros().len(), 1);
     assert_eq!(
         reloaded

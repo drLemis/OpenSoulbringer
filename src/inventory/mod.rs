@@ -27,6 +27,7 @@ pub mod item_effects;
 pub mod item_use;
 pub mod obj;
 pub mod shop;
+pub mod spell;
 pub mod trade;
 
 pub use actions::{
@@ -78,7 +79,10 @@ pub use obj::{
 pub use shop::{
     CRUC_SHOP_ID, SHOP_IDENTIFY_PRICE_FACTOR, SHOP_REPAIR_PRICE_FACTOR, SHOP_STOCK_CAPACITY, Shop,
 };
+pub use spell::{SpellEffect, SpellElement, SpellSchool, item_spell_effect};
 pub use trade::{
-    BuyOutcome, SellEntryView, SellOutcome, ShopEntryView, ShopView, TradeError, available_stock,
-    build_shop_view, buy, list_sellable, list_stock, sell,
+    BuyOutcome, IdentifyEntryView, IdentifyOutcome, RepairEntryView, RepairOutcome, SellEntryView,
+    SellOutcome, ShopEntryView, ShopView, TradeError, available_stock, build_shop_view, buy,
+    identify, identify_item, list_identifiable, list_repairable, list_sellable, list_stock, repair,
+    repair_item, sell,
 };

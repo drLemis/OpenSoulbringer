@@ -190,23 +190,52 @@ fn run(data_root: &Path, out_dir: &Path) -> Result<(), Box<dyn std::error::Error
     } else if session.load_map("eriv").is_err() {
         session.load_map("demo")?;
     }
-    if session.quest_log().is_empty() {
+    let long_quest_body = concat!(
+        "The Ferryman, Allis Ham, asks for help driving the brigand away from the road. ",
+        "Trace the cart tracks north past the old milestone, question the woodcutter at the ",
+        "fork, and return with word of the camp before nightfall. This long sample entry ",
+        "wraps across many lines so the journal detail pane scrollbar and left/right body ",
+        "scrolling can be previewed in the demo capture.\n\n",
+        "Follow the east bank of the stream until the standing stones, then climb the ridge ",
+        "and watch the smoke from the treeline. Mark the camp on the map, avoid the patrols, ",
+        "and report back to the ferry landing with the details of what was found there. ",
+        "The remaining lines exist so a single entry fills more than one screen of text ",
+        "inside the original qst tile field."
+    );
+    let long_completed_body = concat!(
+        "Completed sample quest: the missing ledger was recovered from the cellar beneath ",
+        "the mill. The miller confirmed the pages were intact and paid the promised reward, ",
+        "so this entry stays in the journal with its title struck through. ",
+        "Extra text keeps the completed body long as well, so switching to the completed ",
+        "entry still exercises body wrapping and scroll clamping in the detail pane. ",
+        "The quest is marked complete with QLRemove and remains visible in the list."
+    );
+    let has_active_sample = session
+        .quest_log()
+        .entries()
+        .iter()
+        .any(|entry| entry.id == "ql_sample_active");
+    let has_completed_sample = session
+        .quest_log()
+        .entries()
+        .iter()
+        .any(|entry| entry.id == "ql_sample_completed");
+    if !has_active_sample {
+        let _ = session.execute_action(
+            "QLAdd",
+            &["ql_sample_active", "Drive Off Brigand", long_quest_body],
+        );
+    }
+    if !has_completed_sample {
         let _ = session.execute_action(
             "QLAdd",
             &[
-                "ql_sample_1",
-                "Drive Off Brigand",
-                "The Ferryman, Allis Ham, has asked me to drive off the brigand near his house.",
+                "ql_sample_completed",
+                "Recover The Miller's Ledger",
+                long_completed_body,
             ],
         );
-        let _ = session.execute_action(
-            "QLAdd",
-            &[
-                "ql_sample_2",
-                "Find Andrus",
-                "Follow the road north out of Madrigal until you reach a small cabin beside the road.",
-            ],
-        );
+        let _ = session.execute_action("QLRemove", &["ql_sample_completed"]);
     }
     println!(
         "session: {}{} characters, quest entries {}",
