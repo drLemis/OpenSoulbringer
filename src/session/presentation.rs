@@ -525,6 +525,11 @@ pub struct FilterControlRecord {
     pub nested: Vec<String>,
     pub active: bool,
     pub completed: bool,
+    /// True when the control was queued behind an active
+    /// `AddFilter <char> CompletesOnSightOfPlayer`. Its timeout does not run
+    /// until the character actually sees the player.
+    #[serde(default)]
+    pub requires_sight_of_player: bool,
 }
 
 /// One recorded `AddControl` entry.

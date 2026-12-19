@@ -1231,6 +1231,12 @@ impl GameSession {
                     .presentation
                     .sight_of_player
                     .contains(&character.to_ascii_lowercase());
+                let requires_sight_of_player = !sight_ready
+                    && self.presentation.filters.iter().any(|filter| {
+                        filter.active
+                            && filter.character.eq_ignore_ascii_case(&character)
+                            && filter.kind.eq_ignore_ascii_case("CompletesOnSightOfPlayer")
+                    });
                 let mut completed = false;
                 if sight_ready {
                     completed = true;
@@ -1246,6 +1252,7 @@ impl GameSession {
                     nested: rest.to_vec(),
                     active: !completed,
                     completed,
+                    requires_sight_of_player,
                 });
             }
             "setscriptflagcontrol" => {

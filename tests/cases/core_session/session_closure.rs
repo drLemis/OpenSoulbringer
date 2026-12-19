@@ -507,9 +507,24 @@ fn capture_notifications_filters_controls_and_sequences() {
         session.presentation().filter_controls[0].remaining_ticks,
         Some(30)
     );
+    assert!(session.presentation().filter_controls[0].requires_sight_of_player);
+    // The queued timeout action stays dormant until the sight filter completes:
+    // wall-clock time alone must not set the brigand sight flag or start the VIG.
+    for _ in 0..40 {
+        session.tick();
+    }
+    assert!(session.presentation().filters[0].active);
+    assert!(session.presentation().filter_controls[0].active);
+    assert_eq!(
+        session.presentation().filter_controls[0].remaining_ticks,
+        Some(30)
+    );
+    assert!(session.flag("gg_BrigSeesPlayer").is_none());
+    assert!(session.flag("gg_attack_count").is_none());
     assert!(session.notify_sight_of_player("TARGET"));
     assert!(session.presentation().filters[0].completed);
     assert!(session.presentation().filter_controls[0].completed);
+    assert!(!session.presentation().filter_controls[0].requires_sight_of_player);
     assert_eq!(session.flag("gg_BrigSeesPlayer"), Some(0));
     session.tick();
     assert_eq!(session.flag("gg_attack_count"), Some(1));
