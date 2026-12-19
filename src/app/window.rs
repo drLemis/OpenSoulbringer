@@ -4480,11 +4480,10 @@ fn draw_fallback_dialogue(
     hovered_row: Option<usize>,
     number_choices: bool,
 ) -> Result<(), String> {
-    if dialogue_view_from_session(session, hovered_row, number_choices).is_none() {
+    let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) else {
         return Ok(());
-    }
-    let count = session.dialogue().choice_count();
-    for index in 0..count {
+    };
+    for index in 0..dialogue.choices.len() {
         let row = UI_LAYOUT.dialogue.choice_row(index);
         let hovered = hovered_row == Some(index);
         draw_box(

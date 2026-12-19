@@ -58,17 +58,22 @@ snapshots for tests and the renderer.
 - `set_choice_to_exit()` sets `Choice = 0`.
 - `menu_exit()` returns true when `Choice == 0`.
 - `last_choice()` returns the `Choice` value for `SWITCH Choice`.
-- `clear_choices()` removes all rows.
+- `clear_choices()` removes all rows and clears hover state. Resolving a
+  choice menu (selection, cancellation, skip/abort, or terminal `GetChoice`
+  interruption/unknown-character path) also clears the rows while preserving
+  `Choice` and selection snapshot fields.
 - `add_choice(index, text_key)` appends a row in display order. `index` is the
   declared index byte. The list holds at most 16 rows.
 - `get_choice(char_id, portrait)` validates the character ID, updates the
   portrait, and activates the menu. It returns `WaitChoice` on success.
-- `select_choice_row(row)` writes the row's declared index into `Choice`.
+- `select_choice_row(row)` writes the row's declared index into `Choice`, then
+  clears the menu rows and closes the menu.
 - `select_choice_declared(index)` selects the first row with that declared
   index.
 - `choice_row_bounds(row)`, `hit_test_choice(y)`, `hover_choice_at(y)`, and
   `click_choice_at(y)` provide the selection and hit-test helpers.
-- `cancel_choice()` implements the skip/abort result of `0`.
+- `cancel_choice()` implements the skip/abort result of `0` and clears the
+  menu rows.
 - `ChoiceView` exposes `row`, `declared_index`, `text_key`, `text`, `y_top`,
   `y_bottom`, and `hovered`.
 
@@ -163,7 +168,7 @@ present in `script::commands::ACTION_COMMANDS`.
 | `SetChoiceToExit` | none | Sets `Choice = 0`. Returns `Completed`. |
 | `ClearChoices` | none | Removes all choice rows. Returns `Completed`. |
 | `AddChoice` | `<index> <text-id>` | Parses index in `0..=255`, adds a localized row. Returns `Completed`. |
-| `GetChoice` | `<char-id> [portrait]` | Returns `WaitChoice`. Unknown character writes `Choice = 0` and returns `Completed` with a warning. |
+| `GetChoice` | `<char-id> [portrait]` | Returns `WaitChoice` while the menu is active. Unknown character writes `Choice = 0`, clears rows, and returns `Completed` with a warning. |
 | `Widescreen` | `TRUE\|FALSE` | Sets the widescreen flag. Returns `Completed`. |
 | `PlayerControl` | `On\|Off` | Sets the player-control flag. Returns `Completed`. |
 | `FreezeC` | `<char-id>` | Adds a frozen character. Returns `Completed`. |
@@ -239,8 +244,18 @@ This timing is a deterministic stand-in. It is not measured audio length.
   `SetChoiceToExit`. `MENUEXIT` is true only when `Choice == 0`.
 - Choice rows keep display order. Selection writes the declared index byte,
   not the row number.
-- `GetChoice` validates the character ID. Unknown IDs write `0` and record the
-  original warning text.
+- `GetChoice` validates the character ID. Unknown IDs write `0`, clear rows,
+  and record the original warning text.
+- Original scripts build a fresh menu in each `WHILE !MenuExit` iteration:
+  `ClearChoices`, conditional `AddChoice` rows, `AddChoice 0 <exit-text>`,
+  `GetChoice`, then `SWITCH Choice`. The original engine does not clear the
+  row count on selection, `GetChoice` return, or dialogue end; scripts call
+  `ClearChoices` explicitly and the renderer draws rows only while the
+  menu-active byte (`0x0213f444`) is set. This implementation clears resolved
+  menu rows in `Dialogue` and also gates the text-overlay cache view by
+  `menu_active`, so stale rows never appear during later lines or
+  conversations while `Choice` and selected-row snapshot fields remain
+  intact.
 - Choice capacity is 16 rows. The message queue capacity is 16 entries of at
   most 255 bytes plus NUL.
 - `PostMsg` queues a topic. `MSG-<x>` matches queued `<x>` or `<x>` without its
@@ -404,6 +419,53 @@ part of a long split-subtitle line in order.
   `ah004b`/`ah004d`/`Hx0001` lines, headless GameSession part progression, and
   a Null-backend `AudioRuntime` run playing all three `ah004b` parts with real
   WAV durations and stopping on skip.
+
+## Choice Lifecycle Fix
+
+The previous renderer-only path left resolved choice rows in `DialogueView`
+and in the text overlay view. During later `Say` lines or a new conversation,
+the overlay mapped every stored row, so old choices appeared under unrelated
+dialogue text even though the menu was not active.
+
+Parity evidence:
+
+- `ghidra/notes/dialogue.md` and the original script corpus show the choice
+  count is cleared only by `ClearChoices` (`0x5ec460`) and `0x54aa80` (the
+  conversation-menu test helper at `0x4cd...`). `GetChoice`, selection hit
+  handling (`0x58def0`), and the end of a talk VIG do not clear the list.
+- Every shipped `GetChoice` site (65 in 65 menu loops) has a matching
+  `ClearChoices` at the start of the loop, followed by conditional
+  `AddChoice` rows and the exit row.
+- The draw routine (`0x549e40`) draws choice rows only when `0x0213f444`
+  is set; while speaking without an active menu it draws only the line
+  (`0x54a590`).
+
+Implementation:
+
+- `Dialogue::select_choice_row`, `Dialogue::cancel_choice`, and the terminal
+  `GetChoice` paths (skip/abort entry and unknown character) clear rows after
+  capturing the result/selection snapshot.
+- `clear_choices` and `ClearChoices` remain available and leave `Choice`
+  untouched. `ResetChoice`/`SetChoiceToExit` still only update `Choice`.
+- `dialogue_view_from_session` and `draw_fallback_dialogue` expose choice rows
+  only while `menu_active` is true.
+- Tests cover selection, `Leave` (`Choice=0`), cancellation, skip/abort entry,
+  unknown characters, repeated ask-again loop rebuilds, and sequential
+  conversations in `tests/cases/core_data/dialogue.rs`,
+  `dialogue_script.rs`, and `tests/cases/core_session/session_integration.rs`.
+
+Verification (2026-12-19):
+
+- `cargo test --test core_data -- --test-threads=1`: 248 passed.
+- `cargo test --test core_session -- --test-threads=1`: 136 passed.
+- `cargo test --test ui_text_cli -- --test-threads=1`: 129 passed.
+- `cargo test --test render_gpu fade_transitions -- --test-threads=1`: 5
+  passed.
+- `cargo test --lib -- --test-threads=1`: 214 passed, 1 ignored.
+- With `SOULBRINGER_GAME_DIR=E:\SteamLibrary\steamapps\common\Soulbringer`:
+  `dialogue_real_data` ignored suite 4 passed; `real_debug_dialogue_vigs_scripts_and_console_state`
+  1 passed.
+- `rustfmt --edition 2024 --check` passed on the changed Rust files.
 
 ## Remaining Work for Session Integration
 

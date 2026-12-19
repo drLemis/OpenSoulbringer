@@ -997,12 +997,17 @@ pub fn dialogue_view_from_session(
         return None;
     }
     let text = view.current_text.unwrap_or_default();
-    let choices = view
-        .choices
-        .iter()
-        .enumerate()
-        .map(|(index, choice)| choice_row_label(index, &choice.text, number_choices))
-        .collect();
+    // The original renderer draws choice rows only while the menu-active flag
+    // (`0x0213f444`) is set, never alongside a speaking line.
+    let choices = if view.menu_active {
+        view.choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| choice_row_label(index, &choice.text, number_choices))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Some(TextDialogueView {
         text,
         speaker_left: false,
