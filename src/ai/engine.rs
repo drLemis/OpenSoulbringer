@@ -95,10 +95,23 @@ pub struct AiConfig {
     pub walk_speed: f32,
     /// Run speed in world units per second at the 100 ms session tick.
     ///
-    /// The original controller factor is `2500.0f` (`0x1007d978`); calibrated
-    /// by `0.24` to `600.0` units/s (`60` units/tick), preserving the source
-    /// 1.25 walk:run ratio.
+    /// The original controller factor is `2500.0f` (`0x1007d978`); the
+    /// calibrated ambient default is `600.0` units/s (`60` units/tick) for
+    /// issue #112, preserving the source 1.25 walk:run ratio.
     pub run_speed: f32,
+    /// Scripted `MoveC`/`MoveCDir` walk speed in world units per second.
+    ///
+    /// `MoveC`/`MoveCDir` install the original approach controller, whose base
+    /// walk factor is `2000.0f` (`0x1007d974`) times the actor scale (default
+    /// `1.0`). Issue #122 keeps this source speed separate from the calibrated
+    /// ambient AI speed so cutscene markpoint walks are not slowed by the
+    /// #112 gameplay pacing scale.
+    pub scripted_walk_speed: f32,
+    /// Scripted `MoveC`/`MoveCDir` run speed in world units per second.
+    ///
+    /// Source base run factor `2500.0f` (`0x1007d978`), preserving the 1.25
+    /// source walk:run ratio for `MoveC ... run` and `SetWalkType ... run`.
+    pub scripted_run_speed: f32,
     /// Global speed scale (`[DAT_100a5c00+0x1c]` in the original speed
     /// formulas; default `1.0`).
     pub speed_scale: f32,
@@ -148,6 +161,8 @@ impl Default for AiConfig {
             max_inner_substeps: DEFAULT_MAX_INNER_SUBSTEPS,
             walk_speed: 480.0,
             run_speed: 600.0,
+            scripted_walk_speed: 2000.0,
+            scripted_run_speed: 2500.0,
             speed_scale: 1.0,
             arrival_radius: 70.0,
             default_engage_radius: 500.0,
@@ -1470,13 +1485,18 @@ fn update_look_at(
     }
 }
 
-fn actor_speed(actor: &AiActor, config: &AiConfig, force_run: Option<bool>) -> f32 {
+fn actor_speed(actor: &AiActor, config: &AiConfig, force_run: Option<bool>, scripted: bool) -> f32 {
+    let (walk_speed, run_speed) = if scripted {
+        (config.scripted_walk_speed, config.scripted_run_speed)
+    } else {
+        (config.walk_speed, config.run_speed)
+    };
     let base = match force_run {
-        Some(true) => config.run_speed,
-        Some(false) => config.walk_speed,
+        Some(true) => run_speed,
+        Some(false) => walk_speed,
         None => match actor.walk_mode {
-            WalkMode::Run => config.run_speed,
-            WalkMode::Walk | WalkMode::Other(_) => config.walk_speed,
+            WalkMode::Run => run_speed,
+            WalkMode::Walk | WalkMode::Other(_) => walk_speed,
         },
     };
     base * config.speed_scale
@@ -1502,6 +1522,7 @@ fn steer_toward(
         config,
         nav,
         true,
+        false,
         dt,
     )
 }
@@ -1528,6 +1549,7 @@ fn steer_toward_ignoring_steps(
         config,
         nav,
         false,
+        true,
         dt,
     )
 }
@@ -1542,6 +1564,7 @@ fn steer_toward_inner(
     config: &AiConfig,
     nav: Option<&dyn PathProvider>,
     enforce_step_limits: bool,
+    scripted_speed: bool,
     dt: f32,
 ) -> MoveOutcome {
     if !target.is_finite() || !actor.position.is_finite() {
@@ -1558,7 +1581,7 @@ fn steer_toward_inner(
         movement.reset();
         return MoveOutcome::Arrived;
     }
-    let speed = actor_speed(actor, config, force_run);
+    let speed = actor_speed(actor, config, force_run, scripted_speed);
     if !speed.is_finite() || speed <= 0.0 || !dt.is_finite() || dt <= 0.0 {
         actor.velocity = WorldPoint::ZERO;
         return MoveOutcome::Moving;

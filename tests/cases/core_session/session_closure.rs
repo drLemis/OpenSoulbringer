@@ -706,8 +706,9 @@ fn scripted_cutscene_moves_and_animates_during_waits_and_captures() {
     );
 
     // Arrival completes the controller and releases UUComplete, but the script
-    // still resumes on the next tick. Walk speed is calibrated to 48 units per
-    // 100 ms tick, so the 430-unit trip spans several ticks.
+    // still resumes on the next tick. Source scripted MoveC walk speed is 2000
+    // units/s = 200 units per 100 ms tick, so the ~432-unit trip after the
+    // arrival radius spans three ticks rather than teleporting.
     assert!(
         session.player_input_locked(),
         "scripted MoveC locks player input while ALLIS moves"
@@ -725,8 +726,8 @@ fn scripted_cutscene_moves_and_animates_during_waits_and_captures() {
         last_position = current;
     }
     assert!(
-        arrival_ticks >= 8,
-        "calibrated walk speed must not teleport across the map in {arrival_ticks} ticks"
+        arrival_ticks >= 3,
+        "scripted walk speed must not teleport across the map in {arrival_ticks} ticks"
     );
     assert!(!session.dialogue().has_pending_control("ALLIS"));
     assert!(session.flag("gg_step_capture").is_none());
@@ -1114,7 +1115,7 @@ fn scripted_cutscene_locks_player_input_moves_actors_and_restores_control() {
         .find_character_by_name("ALLIS")
         .expect("ALLIS")
         .position;
-    for _ in 0..4 {
+    for _ in 0..2 {
         skipped.tick();
     }
     let moved = skipped
@@ -1168,7 +1169,7 @@ fn scripted_cutscene_locks_player_input_moves_actors_and_restores_control() {
         completed.tick();
         ticks += 1;
     }
-    assert!(ticks >= 8, "calibrated MoveC must span several ticks");
+    assert!(ticks >= 2, "source scripted MoveC must span several ticks");
     assert!(completed.flag("gg_lock_move_done").is_some());
     assert!(completed.flag("gg_lock_done").is_some());
     assert!(!completed.player_input_locked());

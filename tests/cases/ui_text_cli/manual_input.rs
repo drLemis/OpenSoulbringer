@@ -297,14 +297,21 @@ fn pointer_hover_and_context_hit_testing_scales_with_render_size() {
 }
 
 #[test]
-fn player_and_npc_walk_run_speeds_are_calibrated_for_100ms_tick() {
+fn player_manual_and_scripted_walk_run_speeds_are_calibrated_for_100ms_tick() {
     let config = opensoulbringer::ai::AiConfig::default();
+    // Ambient AI controllers keep the #112 gameplay calibration.
     assert_eq!(config.walk_speed, 480.0);
     assert_eq!(config.run_speed, 600.0);
     assert_eq!(config.speed_scale, 1.0);
     assert!((config.run_speed / config.walk_speed - 1.25).abs() < 1e-6);
     assert!((config.walk_speed * 0.1 - 48.0).abs() < 1e-4);
     assert!((config.run_speed * 0.1 - 60.0).abs() < 1e-4);
+    // Scripted MoveC/MoveCDir use the source approach-controller factors.
+    assert_eq!(config.scripted_walk_speed, 2000.0);
+    assert_eq!(config.scripted_run_speed, 2500.0);
+    assert!((config.scripted_run_speed / config.scripted_walk_speed - 1.25).abs() < 1e-6);
+    assert!((config.scripted_walk_speed * 0.1 - 200.0).abs() < 1e-4);
+    assert!((config.scripted_run_speed * 0.1 - 250.0).abs() < 1e-4);
 
     // Player walk/run step per 100 ms tick: 48 / 72 units (1.5x run).
     let walk = click_move_step([0.0, 0.0], [1000.0, 0.0], false);
@@ -321,7 +328,8 @@ fn player_and_npc_walk_run_speeds_are_calibrated_for_100ms_tick() {
         run
     );
 
-    // NPC walking moves 48 units per tick and running 60 units per tick.
+    // Scripted MoveC walking moves 200 units per tick and running 250 units
+    // per tick from the source 2000/2500 units/s approach-controller speeds.
     let fixture = Fixture::new();
     fixture.write_text(
         "levels/demo/spos.dat",
@@ -329,7 +337,7 @@ fn player_and_npc_walk_run_speeds_are_calibrated_for_100ms_tick() {
             "100,200,0.5,64,64\r\nDM_start\r\nNULL\r\n",
             "150,250,0.25,64,64\r\npP_START\r\nNULL\r\n",
             "618,68,0.0,64,64\r\npFAR\r\nNULL\r\n",
-            "618,168,0.0,64,64\r\npFAR_RUN\r\nNULL\r\n",
+            "1118,168,0.0,64,64\r\npFAR_RUN\r\nNULL\r\n",
         ),
     );
     let mut session = session(&fixture, 104);
@@ -351,16 +359,16 @@ fn player_and_npc_walk_run_speeds_are_calibrated_for_100ms_tick() {
             .entities()
             .find_character_by_name("RUNNER")
             .expect("RUNNER");
-        let walked = 150 + tick as i32 * 48;
-        let ran = 150 + tick as i32 * 60;
+        let walked = 150 + tick as i32 * 200;
+        let ran = 150 + tick as i32 * 250;
         assert!(
             (i32::from(allis.position.x) - walked).abs() <= 1,
-            "tick {tick}: NPC walk x={} expected ~{walked}",
+            "tick {tick}: scripted walk x={} expected ~{walked}",
             allis.position.x
         );
         assert!(
             (i32::from(runner.position.x) - ran).abs() <= 1,
-            "tick {tick}: NPC run x={} expected ~{ran}",
+            "tick {tick}: scripted run x={} expected ~{ran}",
             runner.position.x
         );
     }

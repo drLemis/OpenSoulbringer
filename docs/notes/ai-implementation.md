@@ -44,9 +44,12 @@ References:
     `context+0x24` field), `max_outer_substeps: u32` (`16`),
     `max_inner_substeps: u32` (`64`).
   - `walk_speed: f32 = 480.0`, `run_speed: f32 = 600.0`,
+    `scripted_walk_speed: f32 = 2000.0`, `scripted_run_speed: f32 = 2500.0`,
     `speed_scale: f32 = 1.0` (source speed factors
-    `0x1007d974`/`0x1007d978` are `2000`/`2500`, calibrated by `0.24` to
-    `480`/`600` units/s = `48`/`60` units per 100 ms tick for issue #112;
+    `0x1007d974`/`0x1007d978` are `2000`/`2500`; issue #112 calibrated ambient
+    controllers by `0.24` to `480`/`600` units/s = `48`/`60` units per 100 ms
+    tick, while issue #122 keeps scripted `MoveC`/`MoveCDir` at the source
+    `2000`/`2500` units/s = `200`/`250` units per tick;
     `[DAT_100a5c00+0x1c]` remains modeled as `speed_scale`).
   - `arrival_radius: f32 = 70.0` (`0x42700000` observed in controller
     update), `default_engage_radius: f32 = 500.0`,
@@ -270,7 +273,7 @@ current sequence. Empty stack is idle.
 | `WanderButAttackOnSight`, `WanderButAttackIfProvoked`, `RestrictedWanderButAttackOnSight`, `RestrictedWanderButAttackIfProvoked`, `BrigandControl6` | `<actor>` | Wander with attack-on-sight flags; transitions to `AttackDemo2` when target alive/in sight, respecting `IfProvoked`; `Restricted`/Brigand sets restricted. |
 | `Follow` | `<actor> <targetChar> [distance]` | Replace with Follow targeting actor; default distance 500; sets actor target. |
 | `AttackDemo`, `AttackDemo2`, `AttackDemoIfProvoked`, `StaticAttack`, `MeleeAttack`, `StaticMeleeAttack`, `MeleeAttackBLands`, `StaticMeleeAttackBLands` | `<actor> [targetChar]` | Replace with Attack controller style; optional target resolves and sets actor target; `AttackDemoIfProvoked` sets `if_provoked_only`. Emits `AttackRequest` on windup completion. |
-| `MoveC`, `MoveCDir` | `<actor> <posName> [mode]` | Replace with MoveTo; mode `run` forces run, `walk`/`march`/`back` forces walk, other tokens preserved; clears target. `MoveCDir` applies the named point angle on arrival; `MoveC_1tel` unsupported (session teleport). |
+| `MoveC`, `MoveCDir` | `<actor> <posName> [mode]` | Replace with MoveTo; mode `run` forces run, `walk`/`march`/`back` forces walk, other tokens preserved; clears target. Uses the source approach-controller speeds `scripted_walk_speed`/`scripted_run_speed` `2000`/`2500` units/s (issue #122) while ambient controllers stay at the calibrated `480`/`600` units/s. `MoveCDir` applies the named point angle on arrival; `MoveC_1tel` unsupported (session teleport). |
 | `Face` | `<actor> <targetCharOrPos>` | Turn actor facing immediately; target can be actor name or named position. |
 | `LookAt`, `LookAtFollow`, `LookAtTurn`, `LookAtTurnFollow` | `<actor> <targetCharOrPos>` | Replace with LookAt controller; `Follow` variants track target each tick; non-follow completes after one update. |
 | `FreezeC` / `UnFreezeC` | `<actor>` | Set/clear `frozen`; freezing zeroes velocity. |
