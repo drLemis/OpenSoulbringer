@@ -31,8 +31,15 @@ ui_text_contrast = true
 
 Values outside `1.0..=2.0` or non-finite values fail config validation and
 `--set` parsing with the key in the error message. `--parity` rejects either
-option when it differs from its default. The in-game Options screen and launcher
-do not yet expose these two controls; edit the config or use `--set`.
+option when it differs from its default. The launcher GUI exposes both controls
+under `QoL` (`--tab qol`) → `Dialogue and UI`: `UI text scale` is a bounded
+`1.0..=2.0` slider with `1.00×`/`1.25×`/`1.50×`/`2.00×` presets (default
+`1.00×`) and `UI text contrast` is a checkbox (default off). Each control shows
+a parity badge (non-default values block `--parity`) and help text, and
+`Reset QoL to defaults` restores scale `1.0` and contrast `false`. Launcher
+edits persist to the base config or active profile and apply on the next
+launch. The in-game Options screen does not expose these two controls; edit the
+config or use `--set`.
 
 ## Text scale behavior
 
@@ -170,6 +177,10 @@ flags are preserved. Headless and replay frames are unaffected.
   lines; multi-line copyright, prompt/popup/name-entry fit; shop button/fallback
   alignment, wrapped HUD message boxes, and window status-line box growth;
   subtitle outline deduplication; journal contrast darkening.
+- `tests/cases/ui_text_cli/launcher_cli.rs` and `src/launcher/ui_pages.rs`
+  unit tests: launcher `--print-command` forwards readability `--set` overrides
+  and enforces `--parity`; UI text scale clamp/preset helpers stay in
+  `1.0..=2.0`.
 - `tests/cases/ui_text_cli/text.rs`, `ui_screens.rs`, `journal_ui.rs`,
   `spell_ui.rs`, `shop_ui.rs`, `debug_console.rs`: existing default frames and
   layout expectations remain unchanged.

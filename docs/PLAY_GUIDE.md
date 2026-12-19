@@ -482,18 +482,22 @@ launcher.
 
 Opt-in UI text readability uses `[qol] ui_text_scale` (default `1.0`, accepted
 `1.0..=2.0`; recommended `1.25`, `1.5`, `2.0`) and `ui_text_contrast`
-(default `false`). Enable them through `--set`, for example
+(default `false`). Enable them in the launcher under `QoL` (`--tab qol`) →
+`Dialogue and UI` (`UI text scale` slider with `1.00×`/`1.25×`/`1.50×`/`2.00×`
+presets and `UI text contrast` checkbox; launcher changes apply on the next
+launch), through `--set`, for example
 `opensoulbringer play --set qol.ui_text_scale=1.5 --set qol.ui_text_contrast=true`,
 or in `config.toml`. Scaled text reflows menus, dialogue, journal, inventory,
 slot list, shop, spell rows, HUD text, and console layouts; contrast adds a dark
 outline/shadow, darker journal text tint on the parchment, and main-menu backing
-boxes. Both options are off by default and block `--parity` when non-default.
-Non-default readability enables the sharp-bilinear present blit (taking
-precedence over `display.sharp_bilinear = false`) so scaled text stays crisp;
-default config keeps the original linear stretch. Wrapped diagnostic status
-banners grow upward within the canvas and console paging follows the scaled
-visible-line capacity. See `docs/notes/text-readability.md` for details,
-quantization, and layout limits.
+boxes. Both options are off by default and block `--parity` when non-default;
+the launcher shows a parity badge for each option (`Reset QoL to defaults`
+restores `1.0` and `false`). Non-default readability enables the sharp-bilinear
+present blit (taking precedence over `display.sharp_bilinear = false`) so scaled
+text stays crisp; default config keeps the original linear stretch. Wrapped
+diagnostic status banners grow upward within the canvas and console paging
+follows the scaled visible-line capacity. See `docs/notes/text-readability.md`
+for details, quantization, and layout limits.
 
 `F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
 and captured frames do not apply gamma.
