@@ -39,7 +39,7 @@ The full feature matrix is in `docs/FEATURE_MATRIX.md`.
 | `render3d` world and scene parity | Partial | `docs/notes/render3d-wave3.md`, `docs/notes/render-parity.md`; about 67.8% full-frame diff at the capture camera |
 | Audio | Partial | Windows `winmm` mixer, voice parts, script SFX and music, ambient and emitter `wsfx`, attached SFX, cutscene audio sync, focus mute. Linux and macOS use silent Null fallback in 0.1.0. 3D pan and reverb remain open. |
 | Text, UI, and screens | Partial | `docs/notes/ui-screens.md`, `docs/reference/manual-parity.md`; screens are functional, while exact panel art and text pixel parity are open |
-| Platform builds | Implemented for three desktop targets | Windows x64 static CRT ZIP, Linux x64 static musl tar.gz, macOS universal tar.gz workflow. See `docs/FEATURE_MATRIX.md` section 1. |
+| Platform builds | Implemented for three desktop targets | Windows x64 static CRT ZIP, Linux x64 glibc 2.31+ tar.gz, macOS universal tar.gz workflow. See `docs/FEATURE_MATRIX.md` section 1. |
 | Magic, shops, journal/VIG, epilogue/credits | Partial or open | Tracked in open Phase 8 issues #76, #77, #81, #82, #87 |
 | Parity campaign | Harness implemented; gate failing | `docs/PARITY_MATRIX.md`, `docs/BUGS.md`, `docs/notes/parity-report.md` |
 | Mod support and texture upscaling | Not implemented | Deferred Phase 9 work |
@@ -110,7 +110,8 @@ for release checks.
 - `.github/workflows/release.yml` builds Windows x64, Linux x64, and macOS
   universal archives on `v*` tags and publishes them with combined checksums.
 - `scripts/build_dist.ps1` builds the Windows static CRT ZIP.
-- `scripts/build_dist.sh` stages Linux x64 and macOS archives.
+- `scripts/build_dist.sh` stages Linux glibc 2.31+ and macOS archives. The
+  Linux release uses Zig through `cargo-zigbuild`.
 
 ## Known limitations and next steps
 

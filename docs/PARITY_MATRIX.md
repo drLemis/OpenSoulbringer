@@ -111,9 +111,10 @@ cargo test --lib --tests -- --test-threads=1
 
 The 0.1.0 release was verified on Windows x64 with the full default suite,
 real-data targeted checks, and an extracted archive smoke test. The Linux x64
-musl build passed an extracted archive smoke test. The macOS universal source
-path passed a compile check on the Apple target, and the release workflow
-builds the macOS artifact on a macOS runner.
+glibc 2.31-targeted build passed an extracted archive smoke test with headless
+play and replay frames. The macOS universal source path passed a compile check
+on the Apple target, and the release workflow builds the macOS artifact on a
+macOS runner.
 
 Real-data tests need `SOULBRINGER_GAME_DIR` set to a legal installation. Some
 local ignored real-data checks can fail when a local save slot is modified or

@@ -17,7 +17,7 @@ Status values:
 
 | Area | Windows x64 | Linux x64 | macOS universal | Notes |
 |---|---|---|---|---|
-| Build target | `x86_64-pc-windows-msvc` | `x86_64-unknown-linux-musl` | `x86_64-apple-darwin` + `aarch64-apple-darwin` | macOS uses a universal binary with `lipo` |
+| Build target | `x86_64-pc-windows-msvc` | `x86_64-unknown-linux-gnu` (glibc 2.31 target) | `x86_64-apple-darwin` + `aarch64-apple-darwin` | Linux uses `cargo-zigbuild` with glibc 2.31. macOS uses a universal binary with `lipo`. |
 | Release archive | `.zip` | `.tar.gz` | `.tar.gz` | Built from clean tagged source |
 | Renderer | Direct3D 12, Vulkan | Vulkan | Metal | `--backend auto` selects the native backend |
 | Windowed play | Win32 via `winit` | X11 or Wayland via `winit` | Cocoa via `winit` | Windowed play needs a desktop session |
@@ -31,9 +31,10 @@ Status values:
 Platform notes for 0.1.0:
 
 - Windows x64 is the primary development and validation platform.
-- Linux x64 uses a statically linked musl binary, so it does not depend on a
-  specific glibc version. The runtime needs Vulkan and a desktop session for
-  windowed play.
+- Linux x64 targets glibc 2.31 or newer. The runtime needs glibc, a Vulkan
+  loader and driver, and an X11 or Wayland desktop session for windowed play.
+  The build uses Zig through `cargo-zigbuild` so the binary does not depend on
+  the build machine's newer glibc.
 - macOS universal covers Intel and Apple Silicon. The release workflow builds
   both architectures and joins them with `lipo`.
 - Linux and macOS use a silent audio backend in 0.1.0. The game runs, but SFX,

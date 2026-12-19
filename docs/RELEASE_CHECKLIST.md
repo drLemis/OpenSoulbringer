@@ -53,11 +53,15 @@ The default output is `dist/opensoulbringer-0.1.0-windows-x64/` and
 `pwsh -NoProfile -File scripts\build_dist.ps1 -Crt dynamic`. The default
 static CRT needs no Visual C++ redistributable.
 
-### Linux x64 (static musl tar.gz)
+### Linux x64 (glibc 2.31+ tar.gz)
+
+The Linux release uses `cargo-zigbuild` with Zig so the binary targets glibc
+2.31 or newer regardless of the build host.
 
 ```bash
-rustup target add x86_64-unknown-linux-musl
-scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64
+cargo install --locked cargo-zigbuild
+# Install Zig 0.14.1 and put zig on PATH first.
+scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31
 ```
 
 The output is `dist/opensoulbringer-0.1.0-linux-x64/` and
@@ -181,9 +185,11 @@ developer PATH entries, or developer environment variables for this test.
 - [ ] Windows x64: full default test suite passes, static archive launches
       without the Visual C++ redistributable, and real `winmm` audio is
       available when a device exists.
-- [ ] Linux x64: archive reports a static musl binary with no glibc version
-      dependency, headless commands run on the target host, and windowed play
-      is checked on X11 or Wayland with Vulkan when a desktop is available.
+- [ ] Linux x64: archive reports `runtime = "glibc-2.31"`, required GLIBC
+      symbols stay at 2.31 or lower (`objdump -T opensoulbringer | grep
+      GLIBC_`), headless play and replay frames pass on a Vulkan-equipped
+      host, and windowed play is checked on X11 or Wayland when a desktop is
+      available.
 - [ ] macOS universal: `lipo -info` reports both `x86_64` and `arm64` slices
       for both executables, Metal renderer initialization works on a macOS
       host, and the version and headless commands pass.

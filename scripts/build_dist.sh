@@ -17,6 +17,9 @@ Options:
                          or macos-universal.
   --target <TRIPLE>      Rust target triple for the cargo build.
   --target-dir <DIR>     Cargo target directory (default: target).
+  --zigbuild-glibc <VER> Build Linux glibc binaries with cargo-zigbuild and
+                         Zig for the given glibc version (for example 2.31).
+                         Requires the Zig compiler on PATH and cargo-zigbuild.
   --binary-dir <DIR>     Use prebuilt binaries from this directory instead of
                          a cargo build. Required for macos-universal.
   --skip-build           Reuse existing release binaries from the computed
@@ -25,8 +28,7 @@ Options:
   -h, --help             Show this help.
 
 Examples:
-  rustup target add x86_64-unknown-linux-musl
-  scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64
+  scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31
 
   scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal
 EOF
@@ -35,6 +37,7 @@ EOF
 platform=""
 target=""
 target_dir="target"
+zigbuild_glibc=""
 binary_dir=""
 skip_build=0
 skip_archive=0
@@ -51,6 +54,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --target-dir)
             target_dir="${2:-}"
+            shift 2
+            ;;
+        --zigbuild-glibc)
+            zigbuild_glibc="${2:-}"
             shift 2
             ;;
         --binary-dir)
@@ -125,26 +132,54 @@ if [[ -z "$platform" ]]; then
     fi
 fi
 
+if [[ -n "$zigbuild_glibc" ]]; then
+    case "$platform" in
+        linux-x64) target="${target:-x86_64-unknown-linux-gnu}" ;;
+        linux-arm64) target="${target:-aarch64-unknown-linux-gnu}" ;;
+        *)
+            echo "error: --zigbuild-glibc is supported only for linux-x64 and linux-arm64" >&2
+            exit 2
+            ;;
+    esac
+    case "$target" in
+        *-linux-gnu) ;;
+        *)
+            echo "error: --zigbuild-glibc requires a *-linux-gnu target, got '$target'" >&2
+            exit 2
+            ;;
+    esac
+fi
+
 case "$platform" in
     linux-x64)
         platform_title="Linux x64"
-        platform_requirement="- Linux x64 with a Vulkan loader and driver."
         graphics_requirement="- Vulkan graphics adapter for windowed play."
         platform_notes="This archive contains the Linux x64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
-        runtime_kind="host-static-or-native"
-        runtime_label="Linux x64 binary"
+        runtime_kind="native-glibc"
+        runtime_label="Linux x64 glibc binary"
+        if [[ -n "$zigbuild_glibc" ]]; then
+            platform_requirement="- Linux x64 with glibc $zigbuild_glibc or newer, a Vulkan loader, and a Vulkan driver."
+            platform_notes="This archive contains the Linux x64 engine and launcher binaries. The binary targets glibc $zigbuild_glibc or newer. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
+            runtime_kind="glibc-$zigbuild_glibc"
+            runtime_label="GNU/Linux binary targeting glibc $zigbuild_glibc"
+            runtime_requirement="- GNU/Linux x86_64 with glibc $zigbuild_glibc or newer."
+        fi
         launcher_command="     ./opensoulbringer-launcher"
         launcher_checks=$'     ./opensoulbringer-launcher --validate-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --print-command --config config.example.toml --data-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --help'
         engine_commands=$'     ./opensoulbringer --version\n     ./opensoulbringer --help\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "/tmp/opensb-save"\n     ./opensoulbringer replay --data-root "/path/to/Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "/tmp/opensb-check" --frames-dir "/tmp/opensb-check" --parity --quiet\n     ./opensoulbringer inspect --help'
         quick_start_commands=$'```bash\n./opensoulbringer-launcher --data-root "/path/to/Soulbringer"\n./opensoulbringer play --data-root "/path/to/Soulbringer" --save-dir "$HOME/opensoulbringer-save"\n```'
         engine_command_examples=$'```bash\n./opensoulbringer --version\n./opensoulbringer --help\n./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv\n./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "/tmp/opensb-save"\n./opensoulbringer replay --data-root "/path/to/Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "/tmp/opensb-check" --frames-dir "/tmp/opensb-check" --parity --quiet\n./opensoulbringer inspect --help\n```'
         verification_examples=$'```bash\nsha256sum opensoulbringer opensoulbringer-launcher\ncat SHA256SUMS.txt\n```'
-        if [[ "$target" == *musl* ]]; then
-            runtime_kind="musl-static"
-            runtime_label="Statically linked musl binary"
-            runtime_requirement="- Statically linked musl binary. No specific glibc version is required."
-        else
-            runtime_requirement="- Native Linux binary built for this system. It may require a compatible glibc and system libraries."
+        if [[ -z "$zigbuild_glibc" ]]; then
+            if [[ "$target" == *musl* ]]; then
+                platform_requirement="- Linux x64 with a Vulkan loader and driver."
+                runtime_kind="musl-static"
+                runtime_label="Statically linked musl binary"
+                runtime_requirement="- Statically linked musl binary. No specific glibc version is required."
+            else
+                platform_requirement="- Linux x64 with a Vulkan loader and driver."
+                runtime_requirement="- Native Linux binary built for this system. It may require a compatible glibc and system libraries."
+            fi
         fi
         ;;
     linux-arm64)
@@ -152,8 +187,15 @@ case "$platform" in
         platform_requirement="- Linux ARM64 with a Vulkan loader and driver."
         graphics_requirement="- Vulkan graphics adapter for windowed play."
         platform_notes="This archive contains the Linux ARM64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
-        runtime_kind="musl-static"
-        runtime_label="Statically linked musl ARM64 binary"
+        runtime_kind="native-glibc"
+        runtime_label="Linux ARM64 glibc binary"
+        runtime_requirement="- GNU/Linux ARM64 with a compatible glibc, Vulkan loader, and Vulkan driver."
+        if [[ -n "$zigbuild_glibc" ]]; then
+            platform_requirement="- Linux ARM64 with glibc $zigbuild_glibc or newer, a Vulkan loader, and a Vulkan driver."
+            runtime_kind="glibc-$zigbuild_glibc"
+            runtime_label="GNU/Linux ARM64 binary targeting glibc $zigbuild_glibc"
+            runtime_requirement="- GNU/Linux ARM64 with glibc $zigbuild_glibc or newer."
+        fi
         launcher_command="     ./opensoulbringer-launcher"
         launcher_checks=$'     ./opensoulbringer-launcher --validate-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --print-command --config config.example.toml --data-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --help'
         engine_commands=$'     ./opensoulbringer --version\n     ./opensoulbringer --help\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "/tmp/opensb-save"\n     ./opensoulbringer replay --data-root "/path/to/Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "/tmp/opensb-check" --frames-dir "/tmp/opensb-check" --parity --quiet\n     ./opensoulbringer inspect --help'
@@ -220,12 +262,27 @@ else
 fi
 
 if [[ $skip_build -eq 0 ]]; then
-    echo "Building OpenSoulbringer $version for $platform..."
-    build_args=(build --locked --release --features launcher --bin opensoulbringer --bin opensoulbringer-launcher)
-    if [[ -n "$target" ]]; then
-        build_args+=(--target "$target")
+    if [[ -n "$zigbuild_glibc" ]]; then
+        if ! command -v zig >/dev/null 2>&1; then
+            echo "error: --zigbuild-glibc requires zig on PATH" >&2
+            exit 1
+        fi
+        if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+            echo "error: --zigbuild-glibc requires cargo-zigbuild (cargo install cargo-zigbuild)" >&2
+            exit 1
+        fi
+        echo "Building OpenSoulbringer $version for $platform (cargo zigbuild glibc $zigbuild_glibc)..."
+        CARGO_TARGET_DIR="$target_dir" cargo zigbuild --locked --release --features launcher \
+            --bin opensoulbringer --bin opensoulbringer-launcher \
+            --target "$target.$zigbuild_glibc"
+    else
+        echo "Building OpenSoulbringer $version for $platform..."
+        build_args=(build --locked --release --features launcher --bin opensoulbringer --bin opensoulbringer-launcher)
+        if [[ -n "$target" ]]; then
+            build_args+=(--target "$target")
+        fi
+        CARGO_TARGET_DIR="$target_dir" cargo "${build_args[@]}"
     fi
-    CARGO_TARGET_DIR="$target_dir" cargo "${build_args[@]}"
 fi
 
 for path in "$engine_source" "$launcher_source"; do

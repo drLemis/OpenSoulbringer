@@ -36,7 +36,7 @@ game. The 0.1.0 build and packaging scripts cover these targets.
 | Platform | Target | Renderer | Status in 0.1.0 |
 |---|---|---|---|
 | Windows 10 or 11 x64 | `x86_64-pc-windows-msvc` | Direct3D 12 or Vulkan | Primary platform. Full test suite, release build, and archive smoke test pass. Real `winmm` audio works. |
-| Linux x64 | `x86_64-unknown-linux-musl` | Vulkan | Static musl build. Windowed play uses X11 or Wayland. Audio uses the silent fallback. |
+| Linux x64 | `x86_64-unknown-linux-gnu` (glibc 2.31+) | Vulkan | GNU/Linux build targeting glibc 2.31 or newer. Windowed play uses X11 or Wayland. Audio uses the silent fallback. |
 | macOS Intel and Apple Silicon | Universal `x86_64` + `aarch64` | Metal | Apple target compile check passes. The release workflow builds a universal archive on macOS. Audio uses the silent fallback. |
 
 Other platform notes:
@@ -244,9 +244,9 @@ pwsh -NoProfile -File scripts\build_dist.ps1
 Linux and macOS staging script:
 
 ```bash
-# Native Linux x64 build (use the musl target for the portable static binary).
-rustup target add x86_64-unknown-linux-musl
-scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64
+# Linux x64 build targeting glibc 2.31 or newer.
+# Requires zig on PATH and cargo-zigbuild (cargo install --locked cargo-zigbuild).
+scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31
 
 # macOS universal staging after building both targets with cargo and lipo.
 scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal

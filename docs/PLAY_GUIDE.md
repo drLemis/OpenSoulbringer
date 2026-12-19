@@ -46,8 +46,9 @@ to the configured save folder.
 The engine needs FFmpeg for the intro video and other Bink cutscenes. Set
 `OPENSOULBRINGER_FFMPEG`, place `ffmpeg` (`ffmpeg.exe` on Windows) beside the
 engine executable, or add `ffmpeg` to `PATH`. Windowed play needs Direct3D 12
-or Vulkan on Windows, Vulkan on Linux, and Metal on macOS. Linux and macOS
-builds use a silent audio fallback in 0.1.0. Real audio output works on
+or Vulkan on Windows, Vulkan on Linux, and Metal on macOS. The Linux x64
+archive needs glibc 2.31 or newer and a Vulkan loader and driver. Linux and
+macOS builds use a silent audio fallback in 0.1.0. Real audio output works on
 Windows.
 
 ## 2. Start play and skip the intro

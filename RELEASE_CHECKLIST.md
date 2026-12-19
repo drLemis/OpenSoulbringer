@@ -12,8 +12,8 @@ Summary for a `v0.1.0` tag:
 - Run formatting, Clippy, the default suite, tool tests, targeted real-data
   checks, and the parity gate. Record known parity failures.
 - Build Windows x64 with `pwsh -NoProfile -File scripts\build_dist.ps1`.
-- Build Linux x64 with
-  `scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64`.
+- Build Linux x64 with Zig and `cargo-zigbuild`:
+  `scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31`.
 - Build macOS universal with `lipo` and
   `scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal`.
 - Confirm each archive has `LICENSE`, the tracked docs, `version.json` with

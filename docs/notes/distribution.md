@@ -17,7 +17,7 @@ distribution scripts do not duplicate their prose.
 | Platform | Target | Build and stage command | Archive |
 |---|---|---|---|
 | Windows x64 | `x86_64-pc-windows-msvc` static CRT | `pwsh -NoProfile -File scripts\build_dist.ps1` | `.zip` |
-| Linux x64 | `x86_64-unknown-linux-musl` | `scripts/build_dist.sh --target x86_64-unknown-linux-musl --platform linux-x64` | `.tar.gz` |
+| Linux x64 | `x86_64-unknown-linux-gnu` with glibc 2.31 target | `scripts/build_dist.sh --target x86_64-unknown-linux-gnu --platform linux-x64 --zigbuild-glibc 2.31` | `.tar.gz` |
 | macOS universal | `x86_64-apple-darwin` + `aarch64-apple-darwin` | Build both targets, combine with `lipo`, then `scripts/build_dist.sh --skip-build --binary-dir stage --platform macos-universal` | `.tar.gz` |
 
 Release metadata:
@@ -34,6 +34,12 @@ Release metadata:
   output when the target can run on the host, and verify every checksum line.
 - The scripts never copy original game data, saves, captures, or local
   machine paths.
+- Linux builds use `cargo-zigbuild` with Zig 0.14.1 to target glibc 2.31.
+  A static musl build was tested and rejected for the release because wgpu
+  loads the system Vulkan loader and drivers through dynamic loading. The
+  static musl process could not load glibc-linked Vulkan drivers. The glibc
+  2.31-targeted build loads system Vulkan, shows no required GLIBC symbol
+  newer than 2.30, and runs replay rendering on the Linux test host.
 
 Platform defaults added for 0.1.0:
 
@@ -52,9 +58,10 @@ Platform defaults added for 0.1.0:
 Verification records for a release candidate are listed in the release notes
 and checklist run. The Windows and Linux scripts were run from a clean tree,
 and extracted archives were smoke-tested with temporary profile, log, and save
-directories. The Apple target passed a compile check on the Apple target, and
-the release workflow performs the dual-architecture universal build on a macOS
-runner.
+directories. The Linux archive passed version, launcher, headless play, and
+Vulkan replay frame checks. The Apple target passed a compile check on the
+Apple target, and the release workflow performs the dual-architecture universal
+build on a macOS runner.
 
 The older preview-build records below describe the first Windows preview and
 are kept as history.
