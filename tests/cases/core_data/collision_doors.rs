@@ -415,3 +415,166 @@ fn door_exit_teleport_steps_forward_clear_of_closed_leaf_and_restores_input() {
         "door exit transition lock is deterministic"
     );
 }
+
+#[test]
+fn cross_map_door_exit_uses_arrival_offset_clear_of_closed_polygon_leaf() {
+    fn write_cross_map_fixture(fixture: &Fixture) {
+        write_test_level(fixture, &flat_cells(), empty_dat(), "");
+        fixture.write_text(
+            "levels/demo/tele.dat",
+            concat!(
+                "100,100,0.0,64,64\r\n",
+                "DM_door_out\r\n",
+                "t_TD_door_in\r\n",
+            ),
+        );
+        fixture.write_text(
+            "levels/thard/tele.dat",
+            concat!(
+                "384,384,0.0,256,256\r\n",
+                "TD_door_in\r\n",
+                "t_DM_door_out\r\n",
+            ),
+        );
+        fixture.write_text(
+            "levels/thard/doors.dat",
+            concat!(
+                "DOOR dcross 1 1 0 0.03 1 0 thard\r\n",
+                "0 512 0 512 512 0 512 0 0\r\n",
+            ),
+        );
+        fixture.write_text(
+            "levels/thard/thar.dat",
+            concat!(
+                "SJLRESOURCEFILEV1.0\r\n",
+                "MODELS=1\r\n",
+                "MODEL=door.ob\r\n",
+                "O=0,X=512,Y=512,H=0,RX=0.000000,SX=1.000000,SY=1.000000,SZ=1.000000,DF=0,COL=0\r\n",
+            ),
+        );
+        fixture.write_text(
+            "levels/thard/door.col",
+            concat!(
+                "door.col\r\n\r\nPOLYS: 1\r\n\r\nPOLYS:\r\n\r\n4\r\n",
+                "249,-10\r\n-9,-11\r\n-9,9\r\n248,11\r\n\r\n",
+                "FLAGS:\r\n\r\nCAN_COLLIDE\r\nIS_DOOR\r\n",
+            ),
+        );
+    }
+
+    let run = || {
+        let fixture = Fixture::new();
+        write_cross_map_fixture(&fixture);
+        let mut session = GameSession::new(
+            SessionConfig::new(&fixture.root)
+                .with_seed(7)
+                .without_scripts(),
+        )
+        .expect("session");
+        session.load_map("demo").expect("load demo");
+        session.tick();
+
+        place_player(&mut session, 132, 132);
+        session.tick();
+        assert_eq!(session.map().expect("world").entry().level, "thard");
+        // The destination record center (512,512) lies inside the closed
+        // door1-style polygon leaf; original FUN_00549c8c angle 0 places the
+        // arrival at the south quarter (512,576).
+        let world = session.map().expect("world");
+        let door_collider = world.collider_for_object(0).expect("door collider").clone();
+        let center = [512.0, 512.0];
+        assert!(door_collider.blocked_by_segment(
+            center,
+            [center[0] + 0.01, center[1]],
+            opensoulbringer::combat::CHARACTER_COLLISION_RADIUS,
+        ));
+        let arrival = session.last_map_arrival().expect("arrival").clone();
+        assert_eq!(arrival.from_map, "demo");
+        assert_eq!(arrival.to_map, "thard");
+        assert_eq!(arrival.entry, "t_TD_door_in");
+        assert!(arrival.fade_started);
+        assert_eq!(session.game_snapshot().save.last_teleport, "t_TD_door_in");
+        let door = session
+            .entities()
+            .door_by_map_name("thard", "dcross")
+            .expect("dcross")
+            .clone();
+        assert_eq!(door.state, DoorState::Closed);
+        assert_eq!(door.closed_ratio, 1.0);
+
+        let placed = player_xy(&session);
+        assert_eq!(placed, (512, 576));
+        let world = session.map().expect("world");
+        assert!(world.walkable_for_actor_at(placed.0, placed.1));
+        let arrival_point = [placed.0 as f32, placed.1 as f32];
+        assert!(!door_collider.blocked_by_segment(
+            arrival_point,
+            [arrival_point[0] + 0.01, arrival_point[1]],
+            opensoulbringer::combat::CHARACTER_COLLISION_RADIUS,
+        ));
+        assert!(
+            !door_collider
+                .proxy_circles_with_pose(
+                    opensoulbringer::combat::CHARACTER_COLLISION_RADIUS,
+                    512.0,
+                    512.0,
+                    0.0,
+                )
+                .into_iter()
+                .any(|(center, radius)| {
+                    let dx = arrival_point[0] - center.x;
+                    let dy = arrival_point[1] - center.y;
+                    dx * dx + dy * dy <= radius * radius
+                }),
+            "cross-map arrival must be outside closed door proxies"
+        );
+
+        assert!(session.transition_input_locked());
+        assert!(session.player_input_locked());
+        let locked_blocked = !session.move_player(0, 64);
+        let mut lock_states = vec![session.transition_input_locked()];
+        for _ in 0..opensoulbringer::session::TRANSITION_INPUT_LOCK_TICKS {
+            session.tick();
+            lock_states.push(session.transition_input_locked());
+        }
+        assert_eq!(session.transition_input_lock_ticks(), 0);
+        assert!(!session.player_input_locked());
+        assert!(!session.presentation().fade.active);
+        assert_eq!(player_xy(&session), placed);
+        for _ in 0..5 {
+            session.tick();
+        }
+        assert_eq!(session.map().expect("world").entry().level, "thard");
+        assert_eq!(
+            player_xy(&session),
+            placed,
+            "must not bounce back into the demo return trigger"
+        );
+        let restored_move = session.move_player(0, 64);
+        let moved = player_xy(&session);
+        (
+            placed,
+            locked_blocked,
+            lock_states,
+            restored_move,
+            moved,
+            session.map().expect("world").entry().level.clone(),
+        )
+    };
+
+    let (placed, locked_blocked, lock_states, restored_move, moved, level) = run();
+    assert_eq!(placed, (512, 576));
+    assert!(locked_blocked, "transition lock suppresses player movement");
+    assert!(lock_states[0]);
+    assert!(lock_states[1..].iter().any(|locked| *locked));
+    assert_eq!(lock_states.last().copied(), Some(false));
+    assert!(restored_move);
+    assert_eq!(moved, (512, 640));
+    assert_eq!(level, "thard");
+
+    let repeat = run();
+    assert_eq!(repeat.0, placed);
+    assert_eq!(repeat.2, lock_states);
+    assert_eq!(repeat.4, moved);
+    assert_eq!(repeat.5, level);
+}
