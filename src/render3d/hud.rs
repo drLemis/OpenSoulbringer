@@ -32,8 +32,8 @@ use crate::renderer::{
     TextureId, UvRect,
 };
 use crate::text::{
-    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextStyle, draw_layout, layout_text,
-    measure_text,
+    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextStyle, UI_HEIGHT, UI_LAYOUT, UI_WIDTH,
+    draw_layout, layout_text, measure_text,
 };
 
 use super::Render3dError;
@@ -341,6 +341,268 @@ impl Default for HudState {
     fn default() -> Self {
         Self::reference_arrival()
     }
+}
+
+/// Live action-sidebar panel in 640x480 canvas units.
+pub const HUD_SIDEBAR_PANEL: Rect = Rect::new(539.0, 38.0, 96.0, 348.0);
+
+/// Combo editor overlay panel in 640x480 canvas units.
+pub const HUD_COMBO_EDITOR_PANEL: Rect = Rect::new(64.0, 40.0, 512.0, 400.0);
+
+/// One live combo button rectangle along the top center of the canvas.
+pub fn hud_combo_button_rects(count: usize) -> Vec<Rect> {
+    let count = count.min(10);
+    if count == 0 {
+        return Vec::new();
+    }
+    let button_w = 24.0;
+    let gap = 4.0;
+    let total = count as f32 * button_w + (count.saturating_sub(1)) as f32 * gap;
+    let start_x = (UI_WIDTH - total) * 0.5;
+    (0..count)
+        .map(|index| {
+            Rect::new(
+                start_x + index as f32 * (button_w + gap),
+                4.0,
+                button_w,
+                18.0,
+            )
+        })
+        .collect()
+}
+
+/// Live sidebar action row rectangle; aligned to the source-backed move-slot
+/// hit rectangles.
+pub fn hud_sidebar_action_row_rect(index: usize) -> Rect {
+    UI_LAYOUT.hud.hit_move_slots[index.min(UI_LAYOUT.hud.hit_move_slots.len() - 1)]
+}
+
+/// Combo editor name display/edit row.
+pub fn hud_combo_editor_name_rect() -> Rect {
+    Rect::new(
+        HUD_COMBO_EDITOR_PANEL.x + 12.0,
+        HUD_COMBO_EDITOR_PANEL.y + 28.0,
+        HUD_COMBO_EDITOR_PANEL.width - 24.0,
+        18.0,
+    )
+}
+
+/// Combo editor combo-name list row.
+pub fn hud_combo_editor_names_rect() -> Rect {
+    Rect::new(
+        HUD_COMBO_EDITOR_PANEL.x + 12.0,
+        HUD_COMBO_EDITOR_PANEL.y + 48.0,
+        HUD_COMBO_EDITOR_PANEL.width - 24.0,
+        16.0,
+    )
+}
+
+/// One combo editor action row.
+pub fn hud_combo_editor_action_row_rect(index: usize) -> Rect {
+    Rect::new(
+        HUD_COMBO_EDITOR_PANEL.x + 10.0,
+        HUD_COMBO_EDITOR_PANEL.y + 70.0 + index as f32 * 19.0,
+        HUD_COMBO_EDITOR_PANEL.width - 20.0,
+        18.0,
+    )
+}
+
+/// Clickable loop-marker rect beside one combo editor action row.
+pub fn hud_combo_editor_loop_rect(index: usize) -> Rect {
+    Rect::new(
+        HUD_COMBO_EDITOR_PANEL.x + 2.0,
+        HUD_COMBO_EDITOR_PANEL.y + 71.0 + index as f32 * 19.0,
+        8.0,
+        14.0,
+    )
+}
+
+/// Semantic HUD button or panel action under a pointer click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudClickAction {
+    Compass,
+    Inventory,
+    HitPointsGauge,
+    ManaGauge,
+    Options,
+    EnemyGauge,
+    EnemyHitPointsGauge,
+    Character,
+    RightOrb,
+    WeaponPrev,
+    WeaponBox,
+    WeaponNext,
+    Category(usize),
+    ActionSlot(usize),
+    ComboEditor,
+    ComboButton(usize),
+    SidebarCategoryPrev,
+    SidebarCategoryNext,
+    SidebarObjectPrev,
+    SidebarObjectNext,
+    ComboEditorName,
+    ComboEditorPrevCombo,
+    ComboEditorNextCombo,
+    ComboEditorAction(usize),
+    ComboEditorLoop(usize),
+}
+
+/// Result of HUD pointer hit testing. `Consumed` means the click is on a HUD
+/// area that has no action but must not reach world click handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudHit {
+    Action(HudClickAction),
+    Consumed,
+}
+
+/// Source-backed coarse HUD test (`0x5171E8`): right column `x > 5/6 W` or
+/// bottom bar `y > 7/8 H` in 640x480 canvas units.
+pub fn hud_coarse_contains(pointer: (f32, f32)) -> bool {
+    pointer.0 > UI_WIDTH * 5.0 / 6.0 || pointer.1 > UI_HEIGHT * 7.0 / 8.0
+}
+
+fn combo_editor_hit(x: f32, y: f32, editor: &HudComboEditor) -> HudHit {
+    if !HUD_COMBO_EDITOR_PANEL.contains(x, y) {
+        return HudHit::Consumed;
+    }
+    if hud_combo_editor_name_rect().contains(x, y) {
+        return HudHit::Action(HudClickAction::ComboEditorName);
+    }
+    let names = hud_combo_editor_names_rect();
+    if names.contains(x, y) {
+        return HudHit::Action(if x < names.x + names.width * 0.5 {
+            HudClickAction::ComboEditorPrevCombo
+        } else {
+            HudClickAction::ComboEditorNextCombo
+        });
+    }
+    for row_index in 0..editor.actions.len().min(15) {
+        if hud_combo_editor_loop_rect(row_index).contains(x, y) {
+            return HudHit::Action(HudClickAction::ComboEditorLoop(row_index));
+        }
+        if hud_combo_editor_action_row_rect(row_index).contains(x, y) {
+            return HudHit::Action(HudClickAction::ComboEditorAction(row_index));
+        }
+    }
+    HudHit::Consumed
+}
+
+/// Hit-test a pointer in 640x480 canvas units against the visible HUD,
+/// live action sidebar, combo buttons, combo editor, and the source-backed
+/// right-column/bottom-bar hit rectangles.
+///
+/// Returns `None` only when the pointer is outside every HUD region, which is
+/// the only case where world click-to-move/interact/attack may handle it.
+pub fn hud_hit_test(pointer: (f32, f32), state: Option<&HudState>) -> Option<HudHit> {
+    let (x, y) = pointer;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    if let Some(editor) = state.and_then(|state| state.combo_editor.as_ref()) {
+        return Some(combo_editor_hit(x, y, editor));
+    }
+
+    // Bottom bar: interactive buttons first, then non-interactive gauges.
+    let hud = UI_LAYOUT.hud;
+    for (rect, action) in [
+        (hud.hit_compass, HudClickAction::Compass),
+        (hud.hit_inventory, HudClickAction::Inventory),
+        (hud.hit_hit_points, HudClickAction::HitPointsGauge),
+        (hud.hit_mana, HudClickAction::ManaGauge),
+        (hud.hit_options, HudClickAction::Options),
+        (hud.hit_enemy, HudClickAction::EnemyGauge),
+        (hud.hit_enemy_hp, HudClickAction::EnemyHitPointsGauge),
+        (hud.hit_character, HudClickAction::Character),
+        (hud.hit_right_orb, HudClickAction::RightOrb),
+    ] {
+        if rect.contains(x, y) {
+            return Some(HudHit::Action(action));
+        }
+    }
+
+    // Live combo buttons along the top center.
+    if let Some(sidebar) = state.and_then(|state| state.sidebar.as_ref()) {
+        for (index, rect) in hud_combo_button_rects(sidebar.combo_buttons.len())
+            .into_iter()
+            .enumerate()
+        {
+            if rect.contains(x, y) {
+                return Some(HudHit::Action(HudClickAction::ComboButton(index)));
+            }
+        }
+    }
+
+    // Right-column weapon selector arrows and weapon box.
+    for (rect, action) in [
+        (hud.hit_weapon[0], HudClickAction::WeaponPrev),
+        (hud.hit_weapon[1], HudClickAction::WeaponBox),
+        (hud.hit_weapon[2], HudClickAction::WeaponNext),
+    ] {
+        if rect.contains(x, y) {
+            return Some(HudHit::Action(action));
+        }
+    }
+
+    // Live sidebar action rows and source-backed move slots share geometry.
+    for (index, rect) in hud.hit_move_slots.iter().copied().enumerate() {
+        if rect.contains(x, y) {
+            return Some(HudHit::Action(HudClickAction::ActionSlot(index)));
+        }
+    }
+
+    // Six category icons (two rows of three, in SidebarCategory::ALL order).
+    for (index, rect) in hud.hit_icons.iter().copied().enumerate() {
+        if rect.contains(x, y) {
+            return Some(HudHit::Action(HudClickAction::Category(index)));
+        }
+    }
+
+    // COMBO row opens the combo editor; ten lower slots map to combo buttons.
+    if hud.hit_combo.contains(x, y) {
+        return Some(HudHit::Action(HudClickAction::ComboEditor));
+    }
+    for (index, rect) in hud.hit_slots.iter().copied().enumerate() {
+        if rect.contains(x, y) {
+            return Some(HudHit::Action(HudClickAction::ComboButton(index)));
+        }
+    }
+
+    // Live sidebar category/object header rows (the portions not covered by
+    // the icon hit grid are still clickable for prev/next selection).
+    if state.and_then(|state| state.sidebar.as_ref()).is_some() {
+        let category_row = Rect::new(
+            HUD_SIDEBAR_PANEL.x + 4.0,
+            HUD_SIDEBAR_PANEL.y + 3.0,
+            HUD_SIDEBAR_PANEL.width - 8.0,
+            16.0,
+        );
+        if category_row.contains(x, y) {
+            return Some(HudHit::Action(
+                if x < category_row.x + category_row.width * 0.5 {
+                    HudClickAction::SidebarCategoryPrev
+                } else {
+                    HudClickAction::SidebarCategoryNext
+                },
+            ));
+        }
+        let object_row = Rect::new(
+            HUD_SIDEBAR_PANEL.x + 4.0,
+            HUD_SIDEBAR_PANEL.y + 20.0,
+            HUD_SIDEBAR_PANEL.width - 8.0,
+            16.0,
+        );
+        if object_row.contains(x, y) {
+            return Some(HudHit::Action(
+                if x < object_row.x + object_row.width * 0.5 {
+                    HudClickAction::SidebarObjectPrev
+                } else {
+                    HudClickAction::SidebarObjectNext
+                },
+            ));
+        }
+    }
+
+    hud_coarse_contains(pointer).then_some(HudHit::Consumed)
 }
 
 /// Loaded HUD assets: textures, fonts, localized UI strings, and cursor page.
@@ -741,18 +1003,8 @@ fn draw_hud_sidebar(
 ) -> Result<(), Render3dError> {
     // Round combo buttons along the top center (keys 1..9 then 0).
     if !sidebar.combo_buttons.is_empty() {
-        let count = sidebar.combo_buttons.len().min(10);
-        let button_w = 24.0;
-        let gap = 4.0;
-        let total = count as f32 * button_w + (count.saturating_sub(1)) as f32 * gap;
-        let start_x = (640.0 - total) * 0.5;
-        for (index, button) in sidebar.combo_buttons.iter().take(count).enumerate() {
-            let rect = Rect::new(
-                start_x + index as f32 * (button_w + gap),
-                4.0,
-                button_w,
-                18.0,
-            );
+        let rects = hud_combo_button_rects(sidebar.combo_buttons.len());
+        for (button, rect) in sidebar.combo_buttons.iter().take(10).zip(rects) {
             let fill = if button.active {
                 Color::rgb(40, 150, 72)
             } else if button.selected {
@@ -782,7 +1034,7 @@ fn draw_hud_sidebar(
     }
 
     // Right-column action panel.
-    let panel = Rect::new(539.0, 38.0, 96.0, 348.0);
+    let panel = HUD_SIDEBAR_PANEL;
     draw_ui_box(
         renderer,
         panel,
@@ -808,17 +1060,11 @@ fn draw_hud_sidebar(
         Color::WHITE,
     )?;
     for (index, action) in sidebar.actions.iter().take(5).enumerate() {
-        let row = Rect::new(inner_x, panel.y + 40.0 + index as f32 * 22.0, inner_w, 20.0);
+        let row = hud_sidebar_action_row_rect(index);
         if action.selected {
-            renderer.draw_ui_rect(
-                Rect::new(row.x - 1.0, row.y, row.width + 2.0, row.height),
-                Color::rgb(42, 98, 204),
-            )?;
+            renderer.draw_ui_rect(row, Color::rgb(42, 98, 204))?;
         } else if action.enabled {
-            renderer.draw_ui_rect(
-                Rect::new(row.x - 1.0, row.y, row.width + 2.0, row.height),
-                Color::rgba(30, 28, 34, 180),
-            )?;
+            renderer.draw_ui_rect(row, Color::rgba(30, 28, 34, 180))?;
         }
         let slot = action
             .slot
@@ -842,7 +1088,7 @@ fn draw_hud_sidebar(
             assets,
             FontRole::Interface,
             &text,
-            Rect::new(row.x + 2.0, row.y + 2.0, row.width - 4.0, 16.0),
+            Rect::new(row.x + 2.0, row.y + 1.0, row.width - 4.0, row.height - 2.0),
             color,
         )?;
     }
@@ -858,7 +1104,7 @@ fn draw_hud_combo_editor(
         Rect::new(0.0, 0.0, 640.0, 480.0),
         Color::rgba(0, 0, 0, 170),
     )?;
-    let panel = Rect::new(64.0, 40.0, 512.0, 400.0);
+    let panel = HUD_COMBO_EDITOR_PANEL;
     draw_ui_box(
         renderer,
         panel,
@@ -891,7 +1137,7 @@ fn draw_hud_combo_editor(
         assets,
         FontRole::Interface,
         &combo_display,
-        Rect::new(panel.x + 12.0, panel.y + 28.0, panel.width - 24.0, 18.0),
+        hud_combo_editor_name_rect(),
         Color::WHITE,
     )?;
     let names = editor.combo_names.join("  ");
@@ -900,7 +1146,7 @@ fn draw_hud_combo_editor(
         assets,
         FontRole::Interface,
         &names,
-        Rect::new(panel.x + 12.0, panel.y + 48.0, panel.width - 24.0, 16.0),
+        hud_combo_editor_names_rect(),
         Color::rgb(190, 184, 160),
     )?;
     if editor.actions.is_empty() {
@@ -914,12 +1160,7 @@ fn draw_hud_combo_editor(
         )?;
     }
     for (row_index, action) in editor.actions.iter().take(15).enumerate() {
-        let row = Rect::new(
-            panel.x + 10.0,
-            panel.y + 70.0 + row_index as f32 * 19.0,
-            panel.width - 20.0,
-            18.0,
-        );
+        let row = hud_combo_editor_action_row_rect(row_index);
         if action.selected {
             renderer.draw_ui_rect(row, Color::rgb(42, 98, 204))?;
         }
@@ -947,8 +1188,9 @@ fn draw_hud_combo_editor(
         )?;
     }
     if let Some(loop_start) = editor.loop_start {
+        let marker = hud_combo_editor_loop_rect(loop_start);
         renderer.draw_ui_rect(
-            Rect::new(panel.x + 4.0, panel.y + 74.0 + loop_start as f32 * 19.0, 3.0, 11.0),
+            Rect::new(marker.x + 2.0, marker.y + 3.0, 3.0, 11.0),
             Color::rgb(236, 190, 64),
         )?;
     }

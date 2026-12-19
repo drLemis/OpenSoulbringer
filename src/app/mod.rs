@@ -24,6 +24,7 @@
 pub mod camera;
 pub mod cli;
 pub mod common;
+pub mod hud_click;
 pub mod input;
 pub mod inventory_view;
 pub mod parity;
