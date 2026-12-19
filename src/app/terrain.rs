@@ -44,7 +44,7 @@ use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
 
 use super::common::{
     compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
-    hud_visible_from_session, hud_weapon_from_session,
+    hud_visible_from_session, hud_weapon_from_session, world_markers_visible_from_session,
 };
 use super::parity::{action_sidebar_view, combo_editor_view};
 use super::presentation::{
@@ -1617,6 +1617,9 @@ impl TerrainView {
         renderer: &mut Renderer,
         session: &GameSession,
     ) -> Result<(), String> {
+        if !world_markers_visible_from_session(session) {
+            return Ok(());
+        }
         let Some(target) = session.world_target() else {
             return Ok(());
         };
@@ -1677,7 +1680,9 @@ impl TerrainView {
         hovered: Option<CharacterId>,
         selected: Option<CharacterId>,
     ) -> Result<(), String> {
-        if self.camera_source != CameraSource::Follow {
+        if self.camera_source != CameraSource::Follow
+            || !world_markers_visible_from_session(session)
+        {
             return Ok(());
         }
         let world = session.map();
@@ -1886,8 +1891,10 @@ impl TerrainView {
                 fallback_markers.push((character.script_id, character.anchor));
             }
         }
-        for (script_id, anchor) in fallback_markers {
-            draw_fallback_marker(renderer, &script_id, anchor)?;
+        if world_markers_visible_from_session(session) {
+            for (script_id, anchor) in fallback_markers {
+                draw_fallback_marker(renderer, &script_id, anchor)?;
+            }
         }
         Ok(())
     }

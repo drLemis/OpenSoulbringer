@@ -230,6 +230,12 @@ pub fn run(args: &ReplayArgs) -> AppResult<()> {
             // pan start pose and cut state stale between frames.
             view.sync_camera(&mut renderer, &session);
         }
+        if ui_state.in_game && ui_state.screens.is_empty() {
+            // Match the windowed loop's transient nearest-target refresh so
+            // replay frames include the same world markers outside cutscenes
+            // and suppress them during cutscenes/dialogue.
+            session.refresh_world_target();
+        }
 
         if checkpoint_set.contains(&tick) {
             if let Some(dir) = checkpoint_dir_ref {

@@ -849,6 +849,14 @@ pub fn hud_visible_from_session(session: &GameSession) -> bool {
         && !dialogue.menu_active()
 }
 
+/// True when interactive world overlays (target marker, hover/selection
+/// brackets, fallback markers, and light-radius helper) may draw. Cutscenes,
+/// dialogue, `PlayerControl off`, and scripted player control hide them along
+/// with the HUD; normal gameplay restores them.
+pub fn world_markers_visible_from_session(session: &GameSession) -> bool {
+    hud_visible_from_session(session) && !session.player_input_locked()
+}
+
 /// Draw the full-canvas fade overlay from `session.presentation().fade`.
 ///
 /// The overlay is black with alpha derived from the fade level (`0..=100`).
