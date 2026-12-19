@@ -1,6 +1,6 @@
-# OpenSoulbringer 0.1.0 Parity Matrix
+# OpenSoulbringer 0.2.0 Parity Matrix
 
-Status: 0.1.0 release matrix, 2026-12-19. This document separates pixel parity
+Status: 0.2.0 release matrix, 2026-12-19. This document separates pixel parity
 from behavioral, data, and save parity. The release is playable, but it is not
 parity-complete.
 
@@ -46,7 +46,7 @@ The source is `docs/reference/manual-parity.md` plus the current play guide.
 Status values are **match**, **implemented with gaps**, **partial**, and
 **unverified**.
 
-| Area | Manual or original fact | 0.1.0 status | Main gap |
+| Area | Manual or original fact | 0.2.0 status | Main gap |
 |---|---|---|---|
 | Main menu | Five entries in fixed order | Match | Pixel parity open |
 | Options controls | Eight original controls with value lists | Implemented with gaps | Blood and Effects values persist but no renderer consumes them yet |
@@ -80,7 +80,7 @@ Status values are **match**, **implemented with gaps**, **partial**, and
 
 ## 3. Data, script, and save parity
 
-| Area | 0.1.0 status | Evidence |
+| Area | 0.2.0 status | Evidence |
 |---|---|---|
 | Original data root access | Read-only validation, no launcher writes | `docs/DATA_POLICY.md` and setup tests |
 | Normal-play script closure | 267 of 267 corpus action commands routed, zero all-map setup errors, 12 zero-use engine-only commands are explicit rejects | `docs/notes/script-closure.md`, `docs/notes/script-closure-implementation.md` |
@@ -109,12 +109,10 @@ Default suite command:
 cargo test --lib --tests -- --test-threads=1
 ```
 
-The 0.1.0 release was verified on Windows x64 with the full default suite,
-real-data targeted checks, and an extracted archive smoke test. The Linux x64
-glibc 2.31-targeted build passed an extracted archive smoke test with headless
-play and replay frames. The macOS universal source path passed a compile check
-on the Apple target, and the release workflow builds the macOS artifact on a
-macOS runner.
+The 0.2.0 release is verified on Windows x64 with the full default suite and
+targeted real-data checks. The GitHub Actions Release workflow builds and
+publishes the Windows x64, Linux x64, and macOS universal archives from the
+`v0.2.0` tag, including the combined `SHA256SUMS.txt`.
 
 Real-data tests need `SOULBRINGER_GAME_DIR` set to a legal installation. Some
 local ignored real-data checks can fail when a local save slot is modified or
@@ -123,7 +121,7 @@ for release checks.
 
 ## 5. Parity release gate
 
-| Gate item | 0.1.0 result |
+| Gate item | 0.2.0 result |
 |---|---|
 | 2% frame parity on all manifest checkpoints | Not met |
 | All manifest original captures present | Not met, 8 pending |
@@ -131,10 +129,10 @@ for release checks.
 | Script closure for normal play | Met |
 | Deterministic replay and parity guard | Met |
 | Save integrity and untouched original round trip | Met for tested slots |
-| Multi-platform release artifacts | Windows x64 and Linux x64 built, macOS universal workflow defined |
+| Multi-platform release artifacts | Built by the GitHub Actions Release workflow for Windows x64, Linux x64, and macOS universal |
 | Real audio on all platforms | Not met, Windows only |
 
-Do not describe 0.1.0 as parity-complete. Use "playable preview" in release
+Do not describe 0.2.0 as parity-complete. Use "playable preview" in release
 notes and documentation until the frame gate, missing systems, and platform
 gaps close.
 

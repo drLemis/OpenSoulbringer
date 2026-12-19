@@ -1,7 +1,7 @@
 # OpenSoulbringer Data Policy
 
 Status: release policy, 2026-12-19. This policy applies to the OpenSoulbringer
-source tree and to all 0.1.0 release folders and archives for Windows x64,
+source tree and to all 0.2.0 release folders and archives for Windows x64,
 Linux x64, and macOS universal.
 
 ## Original game data

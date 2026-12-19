@@ -97,16 +97,16 @@ the game installation.
 
 ## Release status
 
-This 0.1.0 release is a playable preview, not parity-complete. The default
+This 0.2.0 release is a playable preview, not parity-complete. The default
 test suite passes and the main game loop is playable. The 2% frame-parity gate
 is not met. `FEATURE_MATRIX.md` and `PARITY_MATRIX.md` list exact status.
 
-Key limitations in 0.1.0:
+Key limitations in 0.2.0:
 
 - Pixel parity gate not met. The `eriv` capture-camera frame differs by about
   67.8%, and the main-menu sample differs by about 34.0%.
-- Magic, shop UI, journal/VIG completion, epilogue/credits, and full parity
-  closure remain open work.
+- Epilogue and credits, exact magic/trade/journal fidelity polish, and full
+  parity closure remain open work.
 - Real audio output is available on Windows only. Linux and macOS builds use
   a silent Null audio fallback in this release.
 - Cutscene video and intro decoding need an external FFmpeg executable.

@@ -48,7 +48,7 @@ The engine needs FFmpeg for the intro video and other Bink cutscenes. Set
 engine executable, or add `ffmpeg` to `PATH`. Windowed play needs Direct3D 12
 or Vulkan on Windows, Vulkan on Linux, and Metal on macOS. The Linux x64
 archive needs glibc 2.31 or newer and a Vulkan loader and driver. Linux and
-macOS builds use a silent audio fallback in 0.1.0. Real audio output works on
+macOS builds use a silent audio fallback in 0.2.0. Real audio output works on
 Windows.
 
 ## 2. Start play and skip the intro
@@ -652,7 +652,7 @@ gameplay/VIG polling without script errors. See
   surface geometry and `SetWeather` field curves remain open research.
 - Audio uses the configured Windows `winmm` device when available. Without a
   device, the engine continues with a silent backend. Linux and macOS builds
-  use the silent Null backend in 0.1.0.
+  use the silent Null backend in 0.2.0.
 - If the window cannot open on a locked desktop, use `--headless` for smoke
   checks or try again on an interactive desktop. Linux windowed play needs an
   X11 or Wayland desktop session. macOS windowed play needs a Metal-capable

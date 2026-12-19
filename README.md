@@ -15,11 +15,11 @@ supply your own legal installation.
 
 ## Download latest
 
-[![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-windows-x64.zip)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.2.0-windows-x64.zip)
 
-[![Download for Linux](https://img.shields.io/badge/Download-Linux%20x64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-linux-x64.tar.gz)
+[![Download for Linux](https://img.shields.io/badge/Download-Linux%20x64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.2.0-linux-x64.tar.gz)
 
-[![Download for macOS](https://img.shields.io/badge/Download-macOS%20Universal-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-macos-universal.tar.gz)
+[![Download for macOS](https://img.shields.io/badge/Download-macOS%20Universal-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.2.0-macos-universal.tar.gz)
 
 [![All releases](https://img.shields.io/badge/All%20releases-GitHub-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest)
 
@@ -27,11 +27,11 @@ Archives contain the engine, launcher, `LICENSE`, `version.json`,
 `SHA256SUMS.txt`, and release docs. No original game data is included.
 Checksums and release notes are on the [Releases page](https://github.com/drLemis/OpenSoulbringer/releases/latest).
 
-Quick links: [Play Guide](docs/PLAY_GUIDE.md) | [Feature Matrix](docs/FEATURE_MATRIX.md) | [Parity Matrix](docs/PARITY_MATRIX.md) | [Release Notes](docs/releases/v0.1.0.md) | [Report an Issue](https://github.com/drLemis/OpenSoulbringer/issues)
+Quick links: [Play Guide](docs/PLAY_GUIDE.md) | [Feature Matrix](docs/FEATURE_MATRIX.md) | [Parity Matrix](docs/PARITY_MATRIX.md) | [Release Notes](docs/releases/v0.2.0.md) | [Report an Issue](https://github.com/drLemis/OpenSoulbringer/issues)
 
-## 0.1.0 release status
+## 0.2.0 release status
 
-Version 0.1.0 is a playable preview release, not a parity-complete release.
+Version 0.2.0 is a playable preview release, not a parity-complete release.
 The main game loop is playable from the launcher or engine command line. The
 default test suite passes and the deterministic replay tools work. The 2%
 frame-parity gate is not met yet.
@@ -43,8 +43,8 @@ frame-parity gate is not met yet.
 | Pixel parity gate | Not met: `eriv` capture frame about 67.8%, main-menu sample about 34.0% |
 | Original script closure for normal play | Met: 267 of 267 corpus action commands routed |
 | Multi-platform desktop builds | Windows x64, Linux x64, and macOS universal |
-| Real audio output | Windows only in 0.1.0, Linux and macOS use a silent fallback |
-| Remaining major systems | Magic, shop UI, journal and VIG completion, epilogue and credits, parity closure |
+| Real audio output | Windows only in 0.2.0, Linux and macOS use a silent fallback |
+| Remaining major systems | Epilogue and credits, exact magic/trade/journal fidelity polish, parity closure |
 
 See `docs/FEATURE_MATRIX.md` for the full feature matrix and
 `docs/PARITY_MATRIX.md` for the full parity matrix.
@@ -52,22 +52,22 @@ See `docs/FEATURE_MATRIX.md` for the full feature matrix and
 ## Platforms
 
 Tier 1 release targets are the three desktop systems that run the windowed
-game. The 0.1.0 build and packaging scripts cover these targets.
+game. The 0.2.0 build and packaging scripts cover these targets.
 
-| Platform | Target | Renderer | Status in 0.1.0 |
+| Platform | Target | Renderer | Status in 0.2.0 |
 |---|---|---|---|
-| Windows 10 or 11 x64 | `x86_64-pc-windows-msvc` | Direct3D 12 or Vulkan | Primary platform. Full test suite, release build, and archive smoke test pass. Real `winmm` audio works. |
-| Linux x64 | `x86_64-unknown-linux-gnu` (glibc 2.31+) | Vulkan | GNU/Linux build targeting glibc 2.31 or newer. Windowed play uses X11 or Wayland. Audio uses the silent fallback. |
-| macOS Intel and Apple Silicon | Universal `x86_64` + `aarch64` | Metal | Apple target compile check passes. The release workflow builds a universal archive on macOS. Audio uses the silent fallback. |
+| Windows 10 or 11 x64 | `x86_64-pc-windows-msvc` | Direct3D 12 or Vulkan | Primary platform. Full test suite and release build pass. The release workflow builds the archive. Real `winmm` audio works. |
+| Linux x64 | `x86_64-unknown-linux-gnu` (glibc 2.31+) | Vulkan | GNU/Linux build targeting glibc 2.31 or newer. Windowed play uses X11 or Wayland. The release workflow builds the archive. Audio uses the silent fallback. |
+| macOS Intel and Apple Silicon | Universal `x86_64` + `aarch64` | Metal | The release workflow builds a universal archive on macOS. Audio uses the silent fallback. |
 
 Other platform notes:
 
 - Linux x64 also covers Steam Deck and SteamOS in desktop mode. Those systems
   need a working Vulkan driver and a desktop session.
 - Windows ARM64 can run the Windows x64 build through x64 emulation. A native
-  ARM64 build is not a 0.1.0 release target.
+  ARM64 build is not a 0.2.0 release target.
 - Linux ARM64, FreeBSD, and mobile systems are source-build experiments or
-  out of scope for 0.1.0.
+  out of scope for 0.2.0.
 - macOS builds need macOS 12 or newer for the universal binary target used by
   the release workflow.
 - The optional launcher GUI uses `eframe` with the Glow backend and `rfd` for
@@ -103,8 +103,9 @@ Example engine launch:
 Play controls, screens, camera modes, combat rules, and save behavior are in
 `docs/PLAY_GUIDE.md`. Press `Esc` for Options, `I` for Inventory, `C` for
 Character, `J` for Journal, `M` for Combos, `F5` for Save, and `F6` for Load.
-New Game starts on the `eriv` boat and runs the ferry intro. The `.` key skips
-an active cutscene. Left click moves or acts on the hovered world target.
+New Game starts on the `eriv` boat and runs the ferry intro. The `.` key
+fast-forwards an active cutscene and applies its remaining effects. Left click
+moves or acts on the hovered world target.
 Right mouse drag orbits the camera.
 
 ### Launcher and configuration
@@ -190,12 +191,13 @@ implemented**. The authoritative matrix is `docs/FEATURE_MATRIX.md`.
 | Data formats and scripts | Implemented | Reads original data root, scripts, maps, textures, sprites, objects, saves, localization, and audio assets. Script closure covers normal play. |
 | Launcher, config, and replay | Implemented | Headless launcher, GUI setup wizard, schema 1 TOML profiles, deterministic replay, data inspection, parity guard, diagnostics |
 | Movement, camera, and input | Implemented | Keyboard and click movement, collision, follow and script cameras, HUD clicks, cursor states, stable RMB drag, movement-click sparkle |
-| World interaction and inventory | Partial | Pickup, drop, examine, containers, doors, keys, carts, equip, unequip, filters, character advancement. Item icons, bags, container browsing, and shop UI remain open. |
-| Dialogue and cutscenes | Partial | Voiced dialogue with part timing and choices, scripted camera and fades, cutscene skip, intro video. Some art, timing, and animation details remain approximate. |
-| Combat and combos | Partial | Targeting, action profiles, attack animation phases, enemy aggro and retaliation, action sidebar, 15-action combos, death and game-over flow. Magic integration and exact combat fidelity remain open. |
-| RPG systems | Partial | Inventory, equipment, character stats, and quest log work. Magic, full spellbooks, Seculorum, shops, trade UI, and journal/VIG completion remain open. |
+| World interaction and inventory | Partial | Pickup, drop, examine, containers, doors, keys, carts, equip, unequip, filters, character advancement, and shop/trade screens. Item icons, bags, container browsing, and exact screen art remain open. |
+| Dialogue and cutscenes | Partial | Voiced dialogue with part timing and choices, stale-row cleanup, scripted camera and fades, fast-forward cutscene skip, intro video, and smooth windowed presentation interpolation. Some art, timing, and animation details remain approximate. |
+| Combat and combos | Partial | Targeting, action profiles, attack animation phases, enemy aggro and retaliation, action sidebar, 15-action combos, death and game-over flow. Exact timing, collision shapes, and status fidelity remain open. |
+| RPG systems | Partial | Inventory, equipment, character stats, journal and typed quest log, all-map VIG polling, 13-school spell catalog and spell screen, casting and statuses, Seculorum, and shop/trade screens. Exact magic and trade fidelity, teacher flow, and quantity dialogs remain open. |
 | Saves | Partial | Slot screens, confirmation flow, atomic writes, backups, quicksave, untouched original save preservation, generated `s_live.json` sidecar. `s_ai.sav` body remains opaque or minimal. |
-| Audio | Partial | Windows `winmm` mixer with music, SFX, voice, ambient `wsfx`, and cutscene audio sync. Linux and macOS use silent audio in 0.1.0. 3D pan and reverb remain open. |
+| Audio | Partial | Windows `winmm` mixer with music, SFX, voice, ambient `wsfx`, and cutscene audio sync. Linux and macOS use silent audio in 0.2.0. 3D pan and reverb remain open. |
+| Debug console and presentation options | Implemented | Paused in-game debug console (`docs/notes/debug-console.md`), opt-in UI text scale and contrast with launcher controls (`docs/notes/text-readability.md`), and smooth windowed interpolation | Default present parity is unchanged |
 | Rendering and HUD | Partial | Full scene composition, character profiles, snow, HUD, cursor, fade overlay, and launcher present pass. Pixel parity remains open. |
 | Mod support and texture upscaling | Not implemented | Deferred to later work. |
 
@@ -213,8 +215,8 @@ tolerance 2. The authoritative matrix is `docs/PARITY_MATRIX.md`.
 | Synthetic CPU reference vs GPU scene | 0.0% | Pass |
 
 Behavioral parity is broader than the frame gate. Most manual quick-start
-actions work in 0.1.0. The full manual route still needs magic, shop UI,
-journal and VIG completion, epilogue and credits, and final acceptance work.
+actions work in 0.2.0. The full manual route still needs epilogue and credits,
+exact magic/trade/journal fidelity polish, and final acceptance work.
 The active pixel residuals are tracked in `docs/BUGS.md`. The full manual
 audit is in `docs/reference/manual-parity.md`.
 
@@ -310,7 +312,7 @@ diagnostics.
 - `docs/FEATURE_MATRIX.md` - feature status by system and platform.
 - `docs/PARITY_MATRIX.md` - frame and behavior parity status, gate results,
   and open blockers.
-- `docs/releases/v0.1.0.md` - 0.1.0 release notes.
+- `docs/releases/v0.2.0.md` - 0.2.0 release notes.
 - `docs/STATUS.md` - current development dashboard and verification commands.
 - `docs/ARCHITECTURE.md` - module map, dependency direction, and test seams.
 - `docs/FORMATS.md` and `docs/SCRIPT_LANG.md` - data format and script
