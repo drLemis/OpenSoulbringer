@@ -364,7 +364,12 @@ to session/entity/combat layers or are unmodeled control wrappers.
      `DAMAGED-`, interrupts controllers/target). On HP reaching 0: call
      `engine.notify_death(actor_id, code)` with the selected death/hurt code.
    - When combat acquires target/aggro: `set_target`/`notify_provoked`; call
-     `set_busy_guard` when the engine/script guard wrapper is active.
+     `set_busy_guard` when the engine/script guard wrapper is active. Session
+     integration (#124) feeds `attack_on_sight` wander actors the player target
+     on sight, executes `SwitchOnSightOfPlayer` attack subcommands, and
+     reinstalls a looping `AttackDemo2` controller for hostile actors left idle
+     after `notify_damaged` clears controllers. See
+     `docs/notes/close-range-combat.md`.
 5. **Script VM bridge**:
    - Convert `crate::script::host::Value` args to string slices (words and
      integers). Builder `NamedPositions` from `spos.dat`, `tele.dat`, and

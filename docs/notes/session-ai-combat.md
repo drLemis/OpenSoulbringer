@@ -121,7 +121,7 @@ side effects are mirrored after those handlers run.
 | `FreezeC`, `UnFreezeC` | Dialogue handler | Existing dialogue handler sets `character.ai.frozen`; session then syncs the AI actor. |
 | `StopC`, `SetWalkType`, `CanBeHit`, `CannotBeHit`, `Lock`, `UnLock` | Entity handler | Entity result updates `character.ai`; session syncs the actor and applies `StopC` controller clearing. |
 | `AddControl` | AI engine if subcommand applies, else session control-hook fallback | Supported subcommands (`EngagePoint`, `AttackDemo2`, `MoveC`, ...) schedule an AI controller. Unsupported wrapper subcommands (`Filter`, `Capture`, `DelayControl`, ...) fall back to the existing recorded control hook so original `eriv` SETUP still records no script errors. |
-| `AddFilter`, `WaitUntilDamaged`, other existing session hooks | Existing session hook handlers | Kept before/alongside AI/combat routing to preserve original script behavior. |
+| `AddFilter`, `WaitUntilDamaged`, other existing session hooks | Existing session hook handlers | Kept before/alongside AI/combat routing to preserve original script behavior. `SwitchOnSightOfPlayer <char> <AttackStyle>` now installs the matching AI attack controller targeting the player when sight fires. |
 | Other known AI commands with explicit reasons (`Capture`, `SpiderAttack`, `RunAwayFrom`, `MoveC_1tel`, `SequenceRandomlySelects`, `Filter`, ...) | AI engine returns `AiError::UnsupportedCommand` → `SessionError::Ai` | Recorded as `ScriptErrorRecord` during script execution; direct calls return `SessionError::Ai`. |
 | `PlayMusic` and other non-AI/non-combat unimplemented actions | Existing `SessionError::UnsupportedCommand` | Unchanged. |
 
@@ -188,7 +188,19 @@ and `&mut AiEngine`:
    hit, the bridge calls `AiEngine::notify_provoked(target, attacker)` so the
    target is provoked and targets its attacker.
 7. `tick_combat_phase` advances combat timers (`tick(100.0)` ms) and drains
-   combat events into session events/reward bookkeeping.
+   combat events into session events/reward bookkeeping. Draining repeats in
+   bounded passes so `DamageApplied`/`DeathAnimation` events produced by a
+   pending action hit are delivered in the same tick (#124).
+8. **Enemy awareness/retaliation (#124):** `tick_ai_phase` gives
+   `attack_on_sight` wander actors the living player target within
+   `sight_range` (the AI controller performs the LOS check and transitions to
+   `AttackDemo2`). `SwitchOnSightOfPlayer` attack subcommands install the
+   matching AI attack controller. Hostile actors are tagged
+   `combat_retaliate` before damage; after non-lethal damage (which clears
+   controllers via `AI+0xa4`) the session installs a looping `AttackDemo2`
+   controller with resolved action/fallback timing, and recovers tagged idle
+   provoked actors in `tick_ai_phase`. The player is never given an AI
+   controller. See `docs/notes/close-range-combat.md`.
 
 ## 6. Tick order and timing
 

@@ -67,11 +67,23 @@ Evidence:
 
 - `MELEE_ATTACK_REACH = 70.0` is used by `PLAYER_ATTACK_RANGE` and compared
   with the AI request range.
+- `melee_contact_reach(reach)` adds `MELEE_CONTACT_REACH_MARGIN = 40.0`
+  (`2 * CHARACTER_COLLISION_RADIUS + 8`) so melee acceptance uses up to `110`
+  center units (#124). Whole-step movement rejection can leave the player
+  `80` units away walking or up to `104` units running; the margin covers those
+  collision residues without approaching the `1200` wrapper distance. Player
+  selection, target HUD in-range state, legacy attacks, and action-profile
+  melee validation use the same helper; ranged profiles use their decoded
+  range unchanged.
 - `MELEE_ATTACK_HALF_ARC = PI / 3` gives a 120-degree total swing cone.
 - `check_attack_range_and_arc` checks world-space distance and facing arc.
 - `line_of_sight_clear` uses `ai::direct_segment_hit` with `CollisionProxy`
   narrow-phase box and circle shapes.
 - `check_attack_geometry` combines range, arc, and line of sight.
+
+Hover/click hostility now also treats actors with attack-on-sight, provoked,
+damaged, engaging, or attacking AI state as attackable (`character_is_attackable`),
+not only `Alignment::Bad` or the current selected target.
 
 Player attacks check current player facing, range, and line of sight before
 they start a combat slot or apply damage. A miss returns `TargetOutOfRange`,
@@ -135,8 +147,10 @@ supercover cell, so a long step cannot tunnel across a wall cell.
 - target select, nearest tie-break, left/right cycle, cancel, dead/unknown
   outcomes, and HUD target info
 - range mismatch regression: a 418-unit target was inside the old 1200-unit
-  heuristic but is outside the unified 70-unit reach and stays unharmed
+  heuristic but is outside the melee contact reach and stays unharmed
 - exact-reach hit, blocked line-of-sight miss, and player arc miss
+- adjacent contact-range behavior and full combat-loop coverage live in
+  `tests/cases/core_data/combat_loop.rs` (#124)
 - attack line of sight blocked by characters, objects, doors, and carts, plus
   open-door clearing
 - movement blocked by characters, objects, closed doors, and carts, plus

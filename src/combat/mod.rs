@@ -23,7 +23,7 @@ mod types;
 pub use actions::{
     ACTION_ANIMATION_FRAME_MS, ACTION_FALLBACK_RANGED_REACH, AbilityTimingData,
     ActionAnimationSelection, AttackActionError, AttackActionKind, AttackActionProfile,
-    AttackHitShape,
+    AttackHitShape, UNARMED_ACTION_ID, UNARMED_ANIMATION_CLIP,
 };
 pub use damage::{
     CONTACT_198_BASE_DAMAGE, CONTACT_198_WEIGHTS, CONTACT_C8_BASE_DAMAGE, CONTACT_C8_WEIGHTS,
@@ -34,8 +34,9 @@ pub use error::CombatError;
 pub use rng::{CombatRng, MsVcRand, StubRng};
 pub use spatial::{
     ATTACK_RANGE_EPSILON, AttackGeometryMiss, CART_COLLISION_RADIUS, CHARACTER_COLLISION_RADIUS,
-    DOOR_COLLISION_RADIUS, MELEE_ATTACK_HALF_ARC, MELEE_ATTACK_REACH, OBJECT_COLLISION_RADIUS,
-    check_attack_geometry, check_attack_range_and_arc, line_of_sight_clear,
+    DOOR_COLLISION_RADIUS, MELEE_ATTACK_HALF_ARC, MELEE_ATTACK_REACH, MELEE_CONTACT_REACH_MARGIN,
+    OBJECT_COLLISION_RADIUS, check_attack_geometry, check_attack_range_and_arc,
+    line_of_sight_clear, melee_contact_reach,
 };
 pub use state::{
     ATTACK_COMMANDS, ATTACK_WRAPPER_ATTACK_DISTANCE, ATTACK_WRAPPER_COOLDOWN_JITTER_MS,

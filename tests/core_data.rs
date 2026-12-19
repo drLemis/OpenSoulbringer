@@ -13,6 +13,8 @@ mod ai_script;
 mod animation;
 #[path = "cases/core_data/combat_action_timing.rs"]
 mod combat_action_timing;
+#[path = "cases/core_data/combat_loop.rs"]
+mod combat_loop;
 #[path = "cases/core_data/combat_targeting.rs"]
 mod combat_targeting;
 #[path = "cases/core_data/collision_doors.rs"]

@@ -1,6 +1,5 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
 use crate::common::Fixture;
 use opensoulbringer::app::input::{BindingMap, InputAction};
 use opensoulbringer::app::inventory_view::InventoryViewOptions;
@@ -67,11 +66,34 @@ fn real_data_equipped_armor_and_weapon_change_defense_and_damage() {
         session
     };
 
+    fn resolve_attack_damage(session: &mut GameSession) -> i32 {
+        match session.player_attack_nearest() {
+            PlayerAttackOutcome::Hit { damage, .. } => damage,
+            PlayerAttackOutcome::Started { .. } => {
+                let before = session
+                    .entities()
+                    .find_character_by_name("TARGET")
+                    .expect("TARGET")
+                    .hp;
+                for _ in 0..10 {
+                    session.tick();
+                    let after = session
+                        .entities()
+                        .find_character_by_name("TARGET")
+                        .expect("TARGET")
+                        .hp;
+                    if after < before {
+                        return i32::from(before - after);
+                    }
+                }
+                panic!("real attack active window did not damage TARGET");
+            }
+            other => panic!("expected real player attack, got {other:?}"),
+        }
+    }
+
     let mut baseline = make_session(11);
-    let baseline_damage = match baseline.player_attack_nearest() {
-        PlayerAttackOutcome::Hit { damage, .. } => damage,
-        other => panic!("expected baseline real hit, got {other:?}"),
-    };
+    let baseline_damage = resolve_attack_damage(&mut baseline);
 
     let mut equipped = make_session(11);
     award(&mut equipped, "ar_plt_hd_merc", "Merc Helm");
@@ -88,10 +110,7 @@ fn real_data_equipped_armor_and_weapon_change_defense_and_damage() {
     let bonuses = equipped.equipment_bonuses("P").expect("bonuses");
     assert!(bonuses.effective_defense > 0, "helm must add defense");
     assert!(bonuses.weapon_damage_bonus > 0, "longsword must add damage");
-    let equipped_damage = match equipped.player_attack_nearest() {
-        PlayerAttackOutcome::Hit { damage, .. } => damage,
-        other => panic!("expected armed real hit, got {other:?}"),
-    };
+    let equipped_damage = resolve_attack_damage(&mut equipped);
     assert!(
         equipped_damage > baseline_damage,
         "equipped longsword must increase damage: baseline={baseline_damage} equipped={equipped_damage}"

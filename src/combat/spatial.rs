@@ -47,6 +47,29 @@ pub const CART_COLLISION_RADIUS: f32 = 32.0;
 /// Tolerance for range comparisons, matching the AI attack bridge check.
 pub const ATTACK_RANGE_EPSILON: f32 = 1.0e-3;
 
+/// Extra center-distance allowance for melee body contact.
+///
+/// Movement rejects a whole blocked step, so the player can stop one
+/// `48`/`72`-unit movement step outside the `32`-unit combined body radius
+/// (`80` units walking, `104` running). Adding both body radii plus an
+/// `8`-unit fixed-tick residue margin to the `70`-unit swing reach keeps
+/// adjacent characters attackable without widening the swing to a long-range
+/// heuristic (`110` units maximum center distance, still far below the
+/// `1200`-unit approach wrapper).
+pub const MELEE_CONTACT_REACH_MARGIN: f32 = 2.0 * CHARACTER_COLLISION_RADIUS + 8.0;
+
+/// Effective melee center-distance reach including body contact.
+///
+/// Non-finite or negative inputs are returned unchanged so invalid ranges
+/// continue to fail validation.
+pub fn melee_contact_reach(reach: f32) -> f32 {
+    if reach.is_finite() && reach >= 0.0 {
+        reach + MELEE_CONTACT_REACH_MARGIN
+    } else {
+        reach
+    }
+}
+
 /// Reason a spatial attack check rejected a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttackGeometryMiss {

@@ -133,12 +133,16 @@ when no target is selected and no enemy is within the combat context range
 the map changes. Set `TargetArrowPolicy::CombatProse` in code to use the
 page-18 mapping instead.
 
-The attack uses a 1200 ms attack window and a 2500 ms cooldown. Player and AI
-melee attacks use the same 70-unit hit reach, 120-degree swing cone, and
-line-of-sight check. A target outside reach, outside the cone, or behind a
-blocker takes no damage, and the miss starts no attack cooldown. A timed HUD
-message above the bottom bar shows damage, cooldown, interaction, save, and
-gamma results.
+Attacks use decoded `actions.dat` windup/active/recovery timing and animation
+clips when available; the default attack resolves an offensive ability or
+equipped weapon action, falling back to a documented unarmed profile when the
+character has no weapon data. Player and AI melee attacks share a 70-unit
+swing reach plus a 40-unit body-contact margin (110 center units maximum),
+a 120-degree swing cone, and a line-of-sight check. A target genuinely outside
+reach, outside the cone, or behind a blocker takes no damage, and the miss
+starts no attack cooldown. Attack-on-sight enemies engage directly, and
+damaged hostile enemies retaliate instead of idling. A timed HUD message above
+the bottom bar shows damage, cooldown, interaction, save, and gamma results.
 
 Hits on the player, NPCs, and enemies trigger the hurt animation clip. A
 lethal hit plays the death clip and leaves a dead character in its final death

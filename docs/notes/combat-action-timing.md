@@ -115,6 +115,15 @@ Session integration:
   `AttackActionProfile` and queue the same pending-hit active-window process.
   Config fields in `AiConfig` remain only as documented fallbacks for synthetic
   attacks without decoded action data.
+- **Default and unarmed resolution (#124):** when no sidebar action is
+  selected, player attacks resolve the character's offensive cinfo ability or
+  equipped weapon action. When `actions.dat` is loaded but no such action
+  exists (fresh unarmed Eriv `P`), the session uses the documented
+  `AttackActionProfile::unarmed_fallback()` (`action_id = -1`, clip
+  `unarmed_attack`, `200/100/100 ms` phases, `2500 ms` cooldown). Synthetic
+  sessions without `actions.dat` keep the legacy path. AI default requests use
+  the same resolution, and the session drains events produced by pending hits
+  in the same tick. See `docs/notes/close-range-combat.md`.
 - **APIs for #70:** `GameSession::actions`,
   `weapon_action_ids_for_object`, `resolve_action_attack_profile`,
   `resolve_action_attack_profile_for_character`,
