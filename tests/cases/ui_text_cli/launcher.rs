@@ -93,9 +93,13 @@ fn recent_roots_deduplicate_case_insensitively_and_cap_at_eight() {
     add_recent_root(&mut config, &root).unwrap();
     assert_eq!(config.data.recent, vec![root.clone(), second.clone()]);
 
-    // Case-insensitive duplicate path.
-    let upper = PathBuf::from(root.to_string_lossy().to_uppercase());
-    add_recent_root(&mut config, &upper).unwrap();
+    // Duplicate path resolution. Case-only aliases exist on Windows and
+    // macOS. A lexical alias exercises the same deduplication on Linux.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let alias = PathBuf::from(root.to_string_lossy().to_uppercase());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let alias = root.join(".");
+    add_recent_root(&mut config, &alias).unwrap();
     assert_eq!(config.data.recent.len(), 2);
     assert!(config.data.recent.iter().any(|entry| {
         entry

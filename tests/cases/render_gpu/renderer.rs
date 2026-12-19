@@ -165,9 +165,11 @@ fn renderer_headless_clear_color_readback() {
 
 #[test]
 fn renderer_explicit_backend_is_selectable_headless() {
+    #[cfg(target_os = "windows")]
+    let (preference, expected) = (BackendPreference::D3D12, BackendKind::D3D12);
     #[cfg(target_os = "macos")]
     let (preference, expected) = (BackendPreference::Metal, BackendKind::Metal);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let (preference, expected) = (BackendPreference::Vulkan, BackendKind::Vulkan);
 
     let config = RenderConfig::headless(32, 32).with_backend(preference);
