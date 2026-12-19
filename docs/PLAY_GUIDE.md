@@ -441,9 +441,10 @@ polling without script errors.
   approximations for Fast/Slow/Click. Blood and Effects fields persist in
   `[options]` but no combat gore or effect density renderer consumes them yet.
   Always Run persists in `[options]` and is exposed for the run-state movement
-  hook; walk/run steps are calibrated to 48/72 units per 100 ms tick for the
-  player and 48/60 for NPCs, while exact original movement speed curves remain
-  approximate.
+  hook; manual steps are calibrated to 48/72 units per 100 ms tick for the
+  player, ambient AI controllers stay at 48/60, and scripted cutscene
+  `MoveC`/`MoveCDir` use the source 2000/2500 units/s (200/250 per tick), while
+  exact original movement speed curves remain approximate.
 - The journal and credits screens are read-only summaries.
 - The character panel stores the five manual statistics in the verified raw
   stat offsets and applies Strength to melee damage and Speed to the defense

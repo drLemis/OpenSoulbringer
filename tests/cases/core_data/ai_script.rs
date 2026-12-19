@@ -841,3 +841,45 @@ fn movecdir_sets_arrival_facing_while_movec_does_not() {
         other => panic!("expected move_to, got {other:?}"),
     }
 }
+
+#[test]
+fn ambient_controllers_keep_calibrated_speeds_while_movec_uses_source_speed() {
+    let mut engine = new_engine();
+    let world = positions();
+    let ambient_walk = spawn(&mut engine, "AW", 10, 1, 1);
+    let ambient_run = spawn(&mut engine, "AR", 11, 2, 1);
+    let script_walk = spawn(&mut engine, "SW", 12, 3, 1);
+    let script_run = spawn(&mut engine, "SR", 13, 4, 1);
+    let starts = [ambient_walk, ambient_run, script_walk, script_run].map(|id| {
+        let position = engine.actor(id).unwrap().position;
+        (id, position)
+    });
+
+    // Ambient EngagePoint uses the calibrated #112 gameplay speed.
+    engine
+        .handle_script_command("EngagePoint", &["AW", "pEND", "100"], &world)
+        .unwrap();
+    engine
+        .handle_script_command("SetWalkType", &["AR", "run"], &world)
+        .unwrap();
+    engine
+        .handle_script_command("EngagePoint", &["AR", "pEND", "100"], &world)
+        .unwrap();
+    // Scripted MoveC/MoveCDir use the source approach-controller speeds.
+    engine
+        .handle_script_command("MoveC", &["SW", "pEND"], &world)
+        .unwrap();
+    engine
+        .handle_script_command("MoveC", &["SR", "pEND", "run"], &world)
+        .unwrap();
+
+    engine.tick(0.1);
+    let moved = |id| {
+        let start = starts.iter().find(|(actor, _)| *actor == id).unwrap().1;
+        engine.actor(id).unwrap().position.distance(start)
+    };
+    assert!((moved(ambient_walk) - 48.0).abs() < 0.5);
+    assert!((moved(ambient_run) - 60.0).abs() < 0.5);
+    assert!((moved(script_walk) - 200.0).abs() < 0.5);
+    assert!((moved(script_run) - 250.0).abs() < 0.5);
+}

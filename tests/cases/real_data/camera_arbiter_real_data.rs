@@ -1,7 +1,5 @@
 //! Ignored original-data tests moved from the default suites. Run with --features real-data -- --ignored.
 
-
-use std::path::Path;
 use crate::common::{Fixture, render_scene, session_with_demo, write_synthetic_terrain_assets};
 use opensoulbringer::app::camera::{
     CameraArbiter, GammaControl, PLAYER_ZOOM_FACTOR, cam_presets_from_world, camera_movement_basis,
@@ -14,6 +12,7 @@ use opensoulbringer::render3d::{Camera, default_camera, quantize_rgb565_buffer};
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::save::CameraSection;
 use opensoulbringer::session::{GameSession, PendingWaitSnapshot, SessionConfig};
+use std::path::Path;
 
 fn arbiter_for(session: &GameSession, preference: CameraPreference) -> CameraArbiter {
     let world = session.map().expect("world");
@@ -394,11 +393,11 @@ fn real_data_eriv_ferry_cutscene_camera_cuts_pans_and_captures() {
     assert_eq!(pan_names, vec!["chat"]);
     assert_eq!(cut_renders, 4);
     assert!(pan_final_checked);
-    // Calibrated AI walk speed is 48 units/tick: the ~4872-unit walk to pP_END
-    // spans ~100 ticks, while the shorter Moves complete within the bound.
+    // Source scripted MoveC walk speed is 2000 units/s: the ~4872-unit walk
+    // to pP_END spans ~25 ticks, while the shorter moves complete faster.
     assert!(
-        max_character_wait >= 8 && max_character_wait <= 130,
-        "UUComplete Character waits must follow calibrated walk pacing, max={max_character_wait}"
+        max_character_wait >= 12 && max_character_wait <= 60,
+        "UUComplete Character waits must follow source scripted walk pacing, max={max_character_wait}"
     );
     assert_eq!(seen, [true; 5], "missing cutscene movement milestones");
     assert_eq!(p_capture_indices, (0..=9).collect());
