@@ -1,12 +1,10 @@
 # OpenSoulbringer
 
-[![CI](https://github.com/drLemis/OpenSoulbringer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drLemis/OpenSoulbringer/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/drLemis/OpenSoulbringer?sort=semver)](https://github.com/drLemis/OpenSoulbringer/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/drLemis/OpenSoulbringer/total)](https://github.com/drLemis/OpenSoulbringer/releases)
 [![License: MIT](https://img.shields.io/github/license/drLemis/OpenSoulbringer)](LICENSE)
-[![Rust edition](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](#platforms)
-
+[![CI](https://github.com/drLemis/OpenSoulbringer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drLemis/OpenSoulbringer/actions/workflows/ci.yml)
+[![Rust edition](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](https://www.rust-lang.org/)
 OpenSoulbringer is a clean-room Rust reimplementation of the Soulbringer
 (2000, Gremlin Interactive) game engine. It loads a legal original Soulbringer
 installation without changes. The project targets faithful gameplay, data,
@@ -18,8 +16,11 @@ supply your own legal installation.
 ## Download latest
 
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-windows-x64.zip)
+
 [![Download for Linux](https://img.shields.io/badge/Download-Linux%20x64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-linux-x64.tar.gz)
+
 [![Download for macOS](https://img.shields.io/badge/Download-macOS%20Universal-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest/download/opensoulbringer-0.1.0-macos-universal.tar.gz)
+
 [![All releases](https://img.shields.io/badge/All%20releases-GitHub-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/drLemis/OpenSoulbringer/releases/latest)
 
 Archives contain the engine, launcher, `LICENSE`, `version.json`,
