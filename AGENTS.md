@@ -1,3 +1,8 @@
+## Branching
+
+- Do all development work on the `dev` branch.
+- Do not merge changes into `main` until the user explicitly commands a release merge.
+
 ## Subagents
 
 Use subagents for independent research, exploration, and verification tasks.
