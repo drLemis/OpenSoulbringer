@@ -228,7 +228,7 @@ const OPTIONS: &[OptionMeta] = &[
         key: "qol.pointer_capture",
         section: "qol",
         label: "Modern pointer capture",
-        help: "Confine and hide the OS cursor only while focused and dragging the camera.",
+        help: "Confine the OS cursor to the window only while focused and dragging the camera.",
         implementation_hook: "winit cursor grab and focus events",
         parity_impact: ParityImpact::Low,
         parity_affecting: false,

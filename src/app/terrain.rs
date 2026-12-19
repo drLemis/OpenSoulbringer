@@ -27,13 +27,13 @@ use crate::dialogue::ProfileRegistry;
 use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
 use crate::render3d::terrain::{fade_distance, signed_faded_shade};
 use crate::render3d::{
-    Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudComboButton,
-    HudComboEditor, HudComboEditorAction, HudSidebar, HudSidebarAction, HudState, ObModel,
-    ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
+    Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudClickSparkle,
+    HudComboButton, HudComboEditor, HudComboEditorAction, HudSidebar, HudSidebarAction, HudState,
+    ObModel, ObjectMesh, ObjectRenderOptions, Projection, SpriteCache, SpriteQuad, TerrainMesh,
     TerrainRenderOptions, TerrainRenderStats, TextureCache, WATER_DRAW_STATE, WATER_PAGE,
     build_objects_with_models, build_objects_with_placements, build_terrain, build_water_mesh,
-    capture_camera, compose_character_sprites_animated, default_camera, draw_hud,
-    draw_object_mesh, draw_snow_overlay, load_models,
+    capture_camera, compose_character_sprites_animated, default_camera, draw_hud, draw_object_mesh,
+    draw_snow_overlay, load_models,
 };
 use crate::renderer::{
     Color, Rect, Renderer, TriangleBatch, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH, output_to_ui_point,
@@ -460,6 +460,17 @@ pub fn select_camera(
 /// lookups are read-only; `cursor` selects the software cursor position in
 /// 640x480 canvas units (replay parity uses `CURSOR_DEST`).
 pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -> HudState {
+    hud_state_from_session_with_sparkle(session, cursor, None)
+}
+
+/// Build the render3d HUD state with an optional movement-click sparkle. The
+/// sparkle shares the HUD/cursor visibility gate: PhotoOn, `HideMouse`,
+/// widescreen cutscenes, and dialogue speech/choices hide both.
+pub fn hud_state_from_session_with_sparkle(
+    session: &GameSession,
+    cursor: Option<[f32; 2]>,
+    sparkle: Option<HudClickSparkle>,
+) -> HudState {
     let view = hud_view_from_session(session);
     let presentation = session.presentation();
     let weapon = hud_weapon_from_session(session);
@@ -533,6 +544,7 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
     } else {
         None
     };
+    let cursor_visible = presentation.ui_toggles.mouse_visible && hud_visible_from_session(session);
     HudState {
         health: view.health,
         mana: view.mana,
@@ -542,11 +554,8 @@ pub fn hud_state_from_session(session: &GameSession, cursor: Option<[f32; 2]>) -
         weapon_sword: presentation.sword.presented_drawn(),
         weapon,
         messages: hud_messages_from_session(session),
-        cursor: if presentation.ui_toggles.mouse_visible && hud_visible_from_session(session) {
-            cursor
-        } else {
-            None
-        },
+        cursor: if cursor_visible { cursor } else { None },
+        sparkle: if cursor_visible { sparkle } else { None },
         compass: true,
         compass_needle: compass_needle_from_session(session),
         sidebar: Some(sidebar),
@@ -1405,6 +1414,18 @@ impl TerrainView {
         session: &GameSession,
         cursor: Option<[f32; 2]>,
     ) -> Result<(), String> {
+        self.draw_scene_with_sparkle(renderer, session, cursor, None)
+    }
+
+    /// Same as [`Self::draw_scene`], with an optional movement-click sparkle
+    /// drawn at the clicked ground point by the HUD/cursor pass.
+    pub fn draw_scene_with_sparkle(
+        &mut self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        cursor: Option<[f32; 2]>,
+        sparkle: Option<HudClickSparkle>,
+    ) -> Result<(), String> {
         let size = renderer.output_size();
         if size != self.size {
             return Err(format!(
@@ -1562,7 +1583,7 @@ impl TerrainView {
         // HUD and cursor (hidden by PhotoOn).
         if hud_visible_from_session(session) {
             if let Some(assets) = self.hud_assets.as_ref() {
-                let state = hud_state_from_session(session, cursor);
+                let state = hud_state_from_session_with_sparkle(session, cursor, sparkle);
                 draw_hud(renderer, assets, &state)
                     .map_err(|error| format!("HUD draw failed: {error}"))?;
             }

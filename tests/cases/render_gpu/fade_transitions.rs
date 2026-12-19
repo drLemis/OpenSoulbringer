@@ -5,7 +5,8 @@ use opensoulbringer::app::common::{
     hud_view_from_session, hud_visible_from_session, render_session_frame, teleport_name_labels,
 };
 use opensoulbringer::app::replay_input::{ReplayEvent, ReplayScript};
-use opensoulbringer::app::terrain::hud_state_from_session;
+use opensoulbringer::app::terrain::{hud_state_from_session, hud_state_from_session_with_sparkle};
+use opensoulbringer::render3d::HudClickSparkle;
 use opensoulbringer::renderer::{RenderConfig, Renderer, RgbaFrame};
 use opensoulbringer::session::{
     GameSession, PendingWaitSnapshot, SessionConfig, TRANSITION_FADE_TICKS,
@@ -180,6 +181,57 @@ fn map_travel_and_teleports_restart_fade_and_uufade_waits_for_completion() {
 }
 
 #[test]
+fn movement_click_sparkle_is_hidden_with_hud_mouse_dialogue_and_cutscene_states() {
+    let fixture = Fixture::new();
+    let mut session = session_for(&fixture, "demo");
+    let cursor = Some([10.0, 20.0]);
+    let sparkle = Some(HudClickSparkle {
+        center: [120.0, 96.0],
+        frame: 3,
+    });
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        sparkle
+    );
+
+    session.execute_action("HideMouse", &[]).expect("HideMouse");
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        None
+    );
+    session.execute_action("ShowMouse", &[]).expect("ShowMouse");
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        sparkle
+    );
+
+    session
+        .execute_action("Widescreen", &["TRUE"])
+        .expect("Widescreen TRUE");
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        None
+    );
+    session
+        .execute_action("Widescreen", &["FALSE"])
+        .expect("Widescreen FALSE");
+
+    session
+        .dialogue_mut()
+        .quick_say("as0001", None)
+        .expect("quick say");
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        None
+    );
+    session.skip_speech();
+    assert_eq!(
+        hud_state_from_session_with_sparkle(&session, cursor, sparkle).sparkle,
+        sparkle
+    );
+}
+
+#[test]
 fn ui_toggles_present_mouse_photo_sword_and_teleport_names() {
     let fixture = Fixture::new();
     let mut session = session_for(&fixture, "demo");
@@ -225,9 +277,14 @@ fn ui_toggles_present_mouse_photo_sword_and_teleport_names() {
     assert!(hud_visible_from_session(&session));
 
     // Active choice menu hides HUD/cursor and restores them afterwards.
-    session.dialogue_mut().register_profile(
-        opensoulbringer::dialogue::Profile::new("NPC", "np", None::<String>, Some("Npc")),
-    );
+    session
+        .dialogue_mut()
+        .register_profile(opensoulbringer::dialogue::Profile::new(
+            "NPC",
+            "np",
+            None::<String>,
+            Some("Npc"),
+        ));
     session
         .dialogue_mut()
         .add_choice(0, "as0001")
