@@ -17,7 +17,9 @@ use crate::config::{CliOverrides, DisplayMode};
 use crate::dialogue::TimingModel;
 use crate::entity::{Alignment, CharacterId};
 use crate::inventory::ItemCategory;
-use crate::render3d::{CURSOR_DEST, Camera, Projection, quantize_rgb565_buffer};
+use crate::render3d::{
+    CURSOR_DEST, Camera, HudHit, Projection, hud_hit_test, quantize_rgb565_buffer,
+};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
@@ -55,6 +57,7 @@ use super::common::{
     hud_visible_from_session, load_ui_assets_for_language, present_options_from_display,
     present_rgba_frame, render_session_frame, resolve_intro_path,
 };
+use super::hud_click::dispatch_hud_click;
 use super::input::{
     BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
     action_slot_takes_priority,
@@ -79,8 +82,8 @@ use super::screens::{
     use_selected_inventory_item,
 };
 use super::terrain::{
-    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, project_world_position,
-    target_character_at_screen_position,
+    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, hud_state_from_session,
+    project_world_position, target_character_at_screen_position,
 };
 use super::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
@@ -2973,6 +2976,16 @@ impl GameWindowApp {
         )
     }
 
+    fn perform_hud_click(&mut self, hit: HudHit) {
+        let response = dispatch_hud_click(&mut self.session, hit);
+        if let Some(panel) = response.panel {
+            self.open_manual_panel(panel);
+        }
+        if let Some(message) = response.feedback {
+            self.set_feedback(message);
+        }
+    }
+
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
         if Instant::now() < self.input_grace_until || self.transition.is_some() {
             return;
@@ -2989,10 +3002,6 @@ impl GameWindowApp {
         if !self.in_game {
             let action = self.menu.pointer_click(cx, cy);
             self.handle_menu_action(action, event_loop);
-            return;
-        }
-        if self.session.combo_editor().open() {
-            self.left_button_down = false;
             return;
         }
         if self.session.dialogue().menu_active() {
@@ -3019,6 +3028,19 @@ impl GameWindowApp {
             let _ = self.session.skip_speech();
             self.hovered_dialogue_row = None;
             self.left_button_down = false;
+            return;
+        }
+        // HUD clicks (including the modal combo editor) are consumed before
+        // world click routing so they never fall through to click-to-move,
+        // interact, or attack handlers.
+        let hud_state = hud_state_from_session(&self.session, Some([cx, cy]));
+        if let Some(hit) = hud_hit_test((cx, cy), Some(&hud_state)) {
+            if self.session.player_input_locked() && !self.session.combo_editor().open() {
+                self.reset_click_move();
+            } else {
+                self.perform_hud_click(hit);
+                self.left_button_down = false;
+            }
             return;
         }
         if self.player_input_locked() {

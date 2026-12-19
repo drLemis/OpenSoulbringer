@@ -234,6 +234,13 @@ backpack:
 - Combo buttons `1`-`9` and `0` start combos during combat only. Combos require
   a living target and stop when the combo finishes, the target dies, moves, or
   is lost, the player moves, or another action starts.
+- Mouse controls: click the bottom-bar inventory, character, or options buttons
+  to open their panels. Click a category icon to select a sidebar category.
+  Click the weapon arrows to cycle objects. Click the weapon box or an action
+  row to activate that action. Click the COMBO row to open the combo editor,
+  and click a combo button or lower slot to start that combo in combat. Clicks
+  on HUD gauges, panel background, and the locked right orb are consumed and
+  do not move or attack in the world.
 
 ### Combo panel (`M`)
 
@@ -249,6 +256,10 @@ combo, combo list, action markers, and loop start.
 - `L` toggles the loop-start marker on the selected action row.
 - `U` removes the selected action. `N` adds a new combo while fewer than ten
   exist.
+- Mouse: click the name row to rename. Click an action row to select it. Click
+  the loop marker beside an action to toggle the loop start. Click the left or
+  right half of the combo-name list to cycle combos. Modal clicks outside the
+  panel are consumed.
 - `M`, `Esc`, or `Space` closes the panel and returns to gameplay.
 
 - **Character (`C`)**: Shows the player's Combat, Strength, Speed, Magic, and
@@ -440,7 +451,10 @@ polling without script errors.
 - The game-over Retry choice restores the player at the current position with
   maximum HP. It does not return to a checkpoint or previous map. The exact
   original player death handler behavior remains open research.
-- Combo panel/action-sidebar execution is still not wired.
+- Combo panel/action-sidebar execution is wired. HUD mouse clicks route to
+  panels, sidebar actions, combo buttons, and the combo editor before world
+  click handling. The compass stuck state, locked right-orb screen, and combo
+  editor add/remove/new buttons remain keyboard-only or consumed only.
 - Targeting uses a fallback melee cone and circle collision proxies because
   the original collision shapes, door extents, and cart extents are not
   decoded. Target arrow keys use the page-12 table by default. Original
