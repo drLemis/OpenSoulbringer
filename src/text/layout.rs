@@ -213,8 +213,12 @@ pub struct TextMetrics {
     pub line_count: usize,
     /// Font line height.
     pub line_height: i32,
-    /// Effective line step.
+    /// Effective base line step before scaling.
     pub line_step: i32,
+    /// Scaled font line height in canvas pixels.
+    pub scaled_line_height: f32,
+    /// Scaled effective line step in canvas pixels.
+    pub scaled_line_step: f32,
     /// Missing source codes in first-occurrence order.
     pub missing: Vec<u16>,
 }
@@ -289,13 +293,14 @@ fn advance_for(
     } else {
         1.0
     };
+    let scale = font.scale();
     // Non-textured space records (material 0) advance by their width without
     // the +1 inter-glyph step; this matches the measured main-menu label and
     // copyright spans in the original 640x480 captures.
     if resolved.record.is_some_and(|record| record.material == 0) {
-        return width + spacing;
+        return (width + spacing) * scale;
     }
-    width + spacing + step
+    (width + spacing + step) * scale
 }
 
 fn measure_chars(
@@ -398,6 +403,8 @@ pub fn measure_text(
     let width_limit = max_width.unwrap_or(f32::INFINITY);
     let drafts = wrap_text(font, text, style, width_limit);
     let line_step = font.line_step(style.extra_leading);
+    let scaled_line_step = font.scaled_line_step(style.extra_leading);
+    let scaled_line_height = font.scaled_line_height();
     let mut missing = Vec::new();
     let mut width = 0.0f32;
     for draft in &drafts {
@@ -408,7 +415,7 @@ pub fn measure_text(
     let height = if line_count == 0 {
         0.0
     } else {
-        (line_count - 1) as f32 * line_step as f32 + font.line_height as f32
+        (line_count - 1) as f32 * scaled_line_step + scaled_line_height
     };
     TextMetrics {
         width,
@@ -416,6 +423,8 @@ pub fn measure_text(
         line_count,
         line_height: font.line_height,
         line_step,
+        scaled_line_height,
+        scaled_line_step,
         missing,
     }
 }
@@ -433,9 +442,8 @@ pub fn layout_text(font: &Font, text: &str, rect: Rect, style: &TextStyle) -> Te
         f32::INFINITY
     };
     let drafts = wrap_text(font, text, style, max_width);
-    let line_step = font.line_step(style.extra_leading);
-    let line_step_f = line_step as f32;
-    let line_height_f = font.line_height as f32;
+    let line_step_f = font.scaled_line_step(style.extra_leading);
+    let line_height_f = font.scaled_line_height();
     let rect_has_area =
         rect.width.is_finite() && rect.height.is_finite() && rect.width > 0.0 && rect.height > 0.0;
 
@@ -542,9 +550,8 @@ pub fn layout_text_scrolled(
         f32::INFINITY
     };
     let drafts = wrap_text(font, text, style, max_width);
-    let line_step = font.line_step(style.extra_leading);
-    let line_step_f = line_step as f32;
-    let line_height_f = font.line_height as f32;
+    let line_step_f = font.scaled_line_step(style.extra_leading);
+    let line_height_f = font.scaled_line_height();
     let rect_has_area =
         rect.width.is_finite() && rect.height.is_finite() && rect.width > 0.0 && rect.height > 0.0;
     let total_lines = drafts.len();
@@ -648,15 +655,16 @@ fn emit_line_glyphs(
         .iter()
         .map(|&ch| resolve_glyph(font, char_to_code(ch), style))
         .collect();
+    let scale = font.scale();
     let mut pen_x = start_x;
     for (index, item) in resolved.iter().enumerate() {
         let next_code = resolved.get(index + 1).map(|next| next.glyph_code);
         if let Some(record) = item.record {
             if !record.is_blank() {
                 let glyph_x0 = pen_x;
-                let glyph_y0 = line_y + record.y_offset as f32;
-                let glyph_x1 = glyph_x0 + record.width as f32;
-                let glyph_y1 = glyph_y0 + record.height as f32;
+                let glyph_y0 = line_y + record.y_offset as f32 * scale;
+                let glyph_x1 = glyph_x0 + record.width as f32 * scale;
+                let glyph_y1 = glyph_y0 + record.height as f32 * scale;
                 let clip_x0 = glyph_x0.max(clip.x);
                 let clip_y0 = glyph_y0.max(clip.y);
                 let clip_x1 = glyph_x1.min(clip.right());
@@ -666,8 +674,8 @@ fn emit_line_glyphs(
                     let dy = clip_y0 - glyph_y0;
                     let visible_w = clip_x1 - clip_x0;
                     let visible_h = clip_y1 - clip_y0;
-                    let texel_u = record.u as f32 + dx;
-                    let texel_v = record.v as f32 + dy;
+                    let texel_u = record.u as f32 + dx / scale;
+                    let texel_v = record.v as f32 + dy / scale;
 
                     let ideal = Rect::from_min_max(
                         clip_x0 - QUAD_PIXEL_BIAS,
@@ -677,15 +685,15 @@ fn emit_line_glyphs(
                     );
                     let dest = ideal.intersect(clip);
                     if dest.width > 0.0 && dest.height > 0.0 {
-                        let removed_left = dest.x - ideal.x;
-                        let removed_top = dest.y - ideal.y;
-                        let removed_right = ideal.right() - dest.right();
-                        let removed_bottom = ideal.bottom() - dest.bottom();
+                        let removed_left = (dest.x - ideal.x) / scale;
+                        let removed_top = (dest.y - ideal.y) / scale;
+                        let removed_right = (ideal.right() - dest.right()) / scale;
+                        let removed_bottom = (ideal.bottom() - dest.bottom()) / scale;
                         let page = PAGE_WIDTH as f32;
                         let u0 = texel_u - UV_TEXEL_BIAS + removed_left;
                         let v0 = texel_v - UV_TEXEL_BIAS + removed_top;
-                        let u1 = texel_u + visible_w + UV_TEXEL_BIAS - removed_right;
-                        let v1 = texel_v + visible_h + UV_TEXEL_BIAS - removed_bottom;
+                        let u1 = texel_u + visible_w / scale + UV_TEXEL_BIAS - removed_right;
+                        let v1 = texel_v + visible_h / scale + UV_TEXEL_BIAS - removed_bottom;
                         let uv = UvRect::new(u0 / page, v0 / page, u1 / page, v1 / page);
                         out.push(GlyphQuad {
                             code: item.code,
@@ -703,15 +711,43 @@ fn emit_line_glyphs(
     }
 }
 
+/// Offsets in canvas pixels for the opt-in dark text outline/shadow pass.
+pub const CONTRAST_OUTLINE_OFFSETS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (1.0, -1.0),
+    (-1.0, -1.0),
+];
+
 /// Draw every glyph in `layout` through `renderer` as flat 640 x 480 UI quads.
 ///
 /// Glyphs whose material has no uploaded atlas texture are skipped. Returns
-/// the number of quads recorded.
-pub fn draw_layout(
+/// the number of normal glyph quads recorded. With `contrast` on, a dark
+/// 1-pixel outline pass is drawn behind the glyphs first; the default `false`
+/// path records the exact same quads as the original renderer.
+pub fn draw_layout_with_options(
     renderer: &mut Renderer,
     atlas: &FontAtlas,
     layout: &TextLayout,
+    contrast: bool,
 ) -> Result<usize, RendererError> {
+    if contrast {
+        for glyph in &layout.glyphs {
+            if let Some(texture) = atlas.texture(glyph.material) {
+                for (dx, dy) in CONTRAST_OUTLINE_OFFSETS {
+                    let mut quad = glyph.to_quad(texture);
+                    quad.dest.x += dx;
+                    quad.dest.y += dy;
+                    quad.color = Color::BLACK;
+                    renderer.draw_ui_quad(&quad)?;
+                }
+            }
+        }
+    }
     let mut drawn = 0usize;
     for glyph in &layout.glyphs {
         if let Some(texture) = atlas.texture(glyph.material) {
@@ -720,6 +756,16 @@ pub fn draw_layout(
         }
     }
     Ok(drawn)
+}
+
+/// Draw every glyph in `layout` through `renderer` with the original draw
+/// path (no contrast outline).
+pub fn draw_layout(
+    renderer: &mut Renderer,
+    atlas: &FontAtlas,
+    layout: &TextLayout,
+) -> Result<usize, RendererError> {
+    draw_layout_with_options(renderer, atlas, layout, false)
 }
 
 /// Lay out and draw `text` in one call. Returns the layout and the number of

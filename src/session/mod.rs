@@ -259,6 +259,12 @@ pub struct GameSession {
     last_arrival: Option<MapArrival>,
     /// Numeric cart ID currently ridden by the player (transient).
     pub(crate) riding_cart: Option<i32>,
+    /// Transient presentation discontinuity clock (never saved or snapshotted).
+    presentation_discontinuity_clock: u64,
+    /// Last global map/load presentation discontinuity serial.
+    presentation_global_serial: u64,
+    /// Last per-character position discontinuity serial.
+    presentation_character_serials: BTreeMap<CharacterId, u64>,
     /// Current nearest/selected world interaction target (transient UI state).
     world_target: Option<WorldTarget>,
     /// Currently opened/searched container view (transient UI state).
@@ -431,6 +437,9 @@ impl GameSession {
             arrival_sequence: 0,
             last_arrival: None,
             riding_cart: None,
+            presentation_discontinuity_clock: 0,
+            presentation_global_serial: 0,
+            presentation_character_serials: BTreeMap::new(),
             world_target: None,
             open_container: None,
             world_removed_objects: Vec::new(),
@@ -1172,6 +1181,44 @@ impl GameSession {
         snapshot::build_game_snapshot(self)
     }
 
+    /// Transient global presentation discontinuity serial (map loads/resets).
+    /// Not part of saves, snapshots, or deterministic replay hashes.
+    pub fn presentation_discontinuity_serial(&self) -> u64 {
+        self.presentation_global_serial
+    }
+
+    /// Transient per-character position discontinuity serial (teleports,
+    /// placements, cart boarding, load). Not saved or snapshotted.
+    pub fn character_discontinuity_serial(&self, character_id: CharacterId) -> u64 {
+        self.presentation_character_serials
+            .get(&character_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn next_presentation_discontinuity(&mut self) -> u64 {
+        self.presentation_discontinuity_clock =
+            self.presentation_discontinuity_clock.wrapping_add(1);
+        if self.presentation_discontinuity_clock == 0 {
+            self.presentation_discontinuity_clock = 1;
+        }
+        self.presentation_discontinuity_clock
+    }
+
+    /// Mark one character's visual position as discontinuous from the prior
+    /// tick so presentation interpolation snaps instead of sliding.
+    pub(crate) fn mark_character_discontinuity(&mut self, character_id: CharacterId) {
+        let serial = self.next_presentation_discontinuity();
+        self.presentation_character_serials
+            .insert(character_id, serial);
+    }
+
+    /// Mark a map load/reset as a global visual discontinuity.
+    pub(crate) fn mark_global_presentation_discontinuity(&mut self) {
+        let serial = self.next_presentation_discontinuity();
+        self.presentation_global_serial = serial;
+    }
+
     /// Session-owned presentation and script world state.
     pub fn presentation(&self) -> &PresentationState {
         &self.presentation
@@ -1680,6 +1727,7 @@ impl GameSession {
         self.animations.clear_death(player_id);
         self.clear_game_over_state();
         self.player_death_acknowledged = false;
+        self.mark_character_discontinuity(player_id);
         self.sync_ai_from_entities();
         true
     }
@@ -1960,8 +2008,10 @@ impl GameSession {
         let Ok(player) = self.entities.character_by_name_mut("P") else {
             return Ok(false);
         };
+        let player_id = player.id;
         player.position = WorldPosition::new(x, y, z);
         player.facing = point.angle;
+        self.mark_character_discontinuity(player_id);
         self.sync_ai_from_entities();
         self.sync_world_wsfx();
         Ok(true)
@@ -1994,6 +2044,8 @@ impl GameSession {
         let replacing_map = self.world.is_some() || self.active_map.is_some();
         let previous_fade = self.presentation.fade.clone();
         self.reset_entity_store_preserving_definitions()?;
+        self.presentation_character_serials.clear();
+        self.mark_global_presentation_discontinuity();
         self.inventory.clear_characters();
         self.vig_trigger_counts.clear();
         self.pending_job = None;

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::dialogue::ProfileRegistry;
-use crate::entity::{Character, CharacterId, DoorState, WorldPosition};
+use crate::entity::{Character, CharacterId, DoorId, DoorState, WorldPosition};
 use crate::render3d::terrain::{fade_distance, signed_faded_shade};
 use crate::render3d::{
     Camera, CharacterAnimationPose, CharacterPages, CharacterProfile, HudAssets, HudClickSparkle,
@@ -40,16 +40,19 @@ use crate::renderer::{
 };
 use crate::save::CameraSection;
 use crate::session::GameSession;
+use crate::text::TextRenderOptions;
 use crate::world::{ObjectPlacement, PlayerStart, WorldMap};
 
 use super::common::{
     compass_needle_from_session, hud_messages_from_session, hud_view_from_session,
     hud_visible_from_session, hud_weapon_from_session, world_markers_visible_from_session,
 };
+use super::interpolation::PresentationSample;
 use super::parity::{action_sidebar_view, combo_editor_view};
 use super::presentation::{
-    draw_rain_overlay, draw_world_presentation_markers, effective_object_placements,
-    snow_options_for_session, unmatched_door_markers,
+    EffectivePlacements, PresentationOverrides, draw_rain_overlay, draw_world_presentation_markers,
+    effective_object_placements_with_overrides, snow_options_for_session, unmatched_door_markers,
+    unmatched_door_markers_with_overrides,
 };
 
 /// Distance in world units (24.8 fixed units, 256 per cell) the follow
@@ -306,22 +309,45 @@ pub fn target_character_at_screen_position(
     pointer: (f32, f32),
     radius: f32,
 ) -> Option<CharacterId> {
+    target_character_at_screen_position_with_visuals(
+        session, world, camera, size, pointer, radius, None,
+    )
+}
+
+/// Same as [`target_character_at_screen_position`] with optional interpolated
+/// character positions from the visual presentation sample. Exact/default
+/// calls pass `None` and keep original behavior.
+pub fn target_character_at_screen_position_with_visuals(
+    session: &GameSession,
+    world: Option<&WorldMap>,
+    camera: Camera,
+    size: (u32, u32),
+    pointer: (f32, f32),
+    radius: f32,
+    visuals: Option<&PresentationSample>,
+) -> Option<CharacterId> {
     if !pointer.0.is_finite() || !pointer.1.is_finite() || !radius.is_finite() || radius < 0.0 {
         return None;
     }
+    let visuals = visuals.filter(|visuals| {
+        world.is_none_or(|world| world.entry().level.eq_ignore_ascii_case(&visuals.map_key))
+    });
     let mut best: Option<(f32, CharacterId)> = None;
     for character in session.entities().characters() {
         if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
             continue;
         }
-        let position = match world {
-            Some(world) => character_world_position(world, character.position),
-            None => [
-                f32::from(character.position.x),
-                f32::from(character.position.y),
-                character.position.z as f32,
-            ],
-        };
+        let position = visuals
+            .and_then(|visuals| visuals.characters.get(&character.id))
+            .map(|sample| sample.position)
+            .unwrap_or_else(|| match world {
+                Some(world) => character_world_position(world, character.position),
+                None => [
+                    f32::from(character.position.x),
+                    f32::from(character.position.y),
+                    character.position.z as f32,
+                ],
+            });
         let Some(anchor) = project_world_position(camera, size, position) else {
             continue;
         };
@@ -993,10 +1019,12 @@ pub struct TerrainView {
     size: (u32, u32),
     terrain_mesh: TerrainMesh,
     object_mesh: ObjectMesh,
+    object_mesh_is_dynamic: bool,
     object_options: ObjectRenderOptions,
     object_models: Option<BTreeMap<String, ObModel>>,
     dynamic_object_mesh: Option<ObjectMesh>,
     dynamic_object_key: Option<u64>,
+    scene_used_visuals: bool,
     cart_origins: BTreeMap<i32, (i32, i32)>,
     unmatched_door_baseline: BTreeMap<String, (DoorState, f32)>,
     cache: TextureCache,
@@ -1030,8 +1058,34 @@ impl TerrainView {
         save_camera: Option<&CameraSection>,
         preference: CameraPreference,
     ) -> Result<Self, String> {
+        Self::prepare_with_options(
+            renderer,
+            data_root,
+            world,
+            save_camera,
+            preference,
+            TextRenderOptions::default(),
+        )
+    }
+
+    /// Build a terrain view with explicit opt-in HUD text readability options.
+    pub fn prepare_with_options(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        world: &WorldMap,
+        save_camera: Option<&CameraSection>,
+        preference: CameraPreference,
+        text_options: TextRenderOptions,
+    ) -> Result<Self, String> {
         let decision = select_camera(world, save_camera, preference);
-        Self::prepare_with_camera(renderer, data_root, world, decision.camera, decision.source)
+        Self::prepare_with_camera(
+            renderer,
+            data_root,
+            world,
+            decision.camera,
+            decision.source,
+            text_options,
+        )
     }
 
     /// Build a windowed follow-camera view centered on the session player.
@@ -1042,8 +1096,32 @@ impl TerrainView {
         world: &WorldMap,
         session: &GameSession,
     ) -> Result<Self, String> {
+        Self::prepare_following_with_options(
+            renderer,
+            data_root,
+            world,
+            session,
+            TextRenderOptions::default(),
+        )
+    }
+
+    /// Build a follow-camera view with explicit HUD text readability options.
+    pub fn prepare_following_with_options(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        world: &WorldMap,
+        session: &GameSession,
+        text_options: TextRenderOptions,
+    ) -> Result<Self, String> {
         let camera = follow_camera_for_session(default_camera(world), world, session);
-        Self::prepare_with_camera(renderer, data_root, world, camera, CameraSource::Follow)
+        Self::prepare_with_camera(
+            renderer,
+            data_root,
+            world,
+            camera,
+            CameraSource::Follow,
+            text_options,
+        )
     }
 
     fn prepare_with_camera(
@@ -1052,6 +1130,7 @@ impl TerrainView {
         world: &WorldMap,
         camera: Camera,
         camera_source: CameraSource,
+        text_options: TextRenderOptions,
     ) -> Result<Self, String> {
         let (width, height) = renderer.output_size();
         if width == 0 || height == 0 {
@@ -1178,7 +1257,7 @@ impl TerrainView {
 
         // Wave-2 HUD/cursor. When unavailable, callers draw the existing text
         // HUD overlay instead so the screen does not double-draw.
-        let hud_assets = match HudAssets::load(renderer, data_root) {
+        let hud_assets = match HudAssets::load_with_options(renderer, data_root, text_options) {
             Ok(assets) => Some(assets),
             Err(error) => {
                 warnings.push(format!(
@@ -1195,10 +1274,12 @@ impl TerrainView {
             size: (width, height),
             terrain_mesh,
             object_mesh,
+            object_mesh_is_dynamic: false,
             object_options: object_options.clone(),
             object_models,
             dynamic_object_mesh: None,
             dynamic_object_key: None,
+            scene_used_visuals: false,
             cart_origins: BTreeMap::new(),
             unmatched_door_baseline: BTreeMap::new(),
             cache,
@@ -1250,6 +1331,52 @@ impl TerrainView {
         self.rebuild_camera_mesh(renderer, world, target_camera)
     }
 
+    /// Apply a presentation-interpolated camera pose without the follow
+    /// 128-unit threshold. Used only by the windowed interpolated draw path
+    /// so the terrain/object meshes match the visual camera every frame.
+    pub fn apply_presentation_camera(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+        source: CameraSource,
+    ) -> bool {
+        self.apply_presentation_camera_with_placements(renderer, world, target_camera, source, None)
+    }
+
+    fn apply_presentation_camera_with_placements(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+        source: CameraSource,
+        dynamic_placements: Option<&[ObjectPlacement]>,
+    ) -> bool {
+        if self.camera == target_camera {
+            if self.camera_source != source {
+                self.camera_source = source;
+                return true;
+            }
+            return false;
+        }
+        if self.rebuild_camera_mesh_with_placements(
+            renderer,
+            world,
+            target_camera,
+            dynamic_placements,
+        ) {
+            self.camera_source = source;
+            return true;
+        }
+        false
+    }
+
+    /// True when the last scene draw used the interpolated presentation path
+    /// (false after a camera rebuild failure fallback to exact cached state).
+    pub fn last_scene_used_visuals(&self) -> bool {
+        self.scene_used_visuals
+    }
+
     /// Apply an arbiter-resolved camera pose. Follow poses keep the existing
     /// 128-unit movement threshold and rotation/zoom rebuild triggers; script
     /// camera changes rebuild immediately so cuts and pan interpolation render.
@@ -1295,6 +1422,16 @@ impl TerrainView {
         world: &WorldMap,
         target_camera: Camera,
     ) -> bool {
+        self.rebuild_camera_mesh_with_placements(renderer, world, target_camera, None)
+    }
+
+    fn rebuild_camera_mesh_with_placements(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &WorldMap,
+        target_camera: Camera,
+        dynamic_placements: Option<&[ObjectPlacement]>,
+    ) -> bool {
         let started = Instant::now();
         let (width, height) = self.size;
         let terrain_options = TerrainRenderOptions {
@@ -1304,14 +1441,23 @@ impl TerrainView {
             ..TerrainRenderOptions::default()
         };
         let terrain_mesh = build_terrain(world, target_camera, self.size, &terrain_options);
+        let object_options = ObjectRenderOptions {
+            width,
+            height,
+            shade: terrain_options.shade,
+            ..ObjectRenderOptions::default()
+        };
         let object_mesh = if let Some(models) = self.object_models.as_ref() {
-            let object_options = ObjectRenderOptions {
-                width,
-                height,
-                shade: terrain_options.shade,
-                ..ObjectRenderOptions::default()
-            };
-            build_objects_with_models(world, target_camera, models, &object_options)
+            match dynamic_placements {
+                Some(placements) => build_objects_with_placements(
+                    world,
+                    target_camera,
+                    models,
+                    placements,
+                    &object_options,
+                ),
+                None => build_objects_with_models(world, target_camera, models, &object_options),
+            }
         } else {
             ObjectMesh::default()
         };
@@ -1333,10 +1479,25 @@ impl TerrainView {
         self.camera = target_camera;
         self.terrain_mesh = terrain_mesh;
         self.object_mesh = object_mesh;
+        self.object_mesh_is_dynamic = dynamic_placements.is_some();
         self.dynamic_object_mesh = None;
-        self.dynamic_object_key = None;
+        self.dynamic_object_key = dynamic_placements.map(presentation_placement_key);
         self.follow_rebuilds = self.follow_rebuilds.saturating_add(1);
         self.last_rebuild_micros = started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        true
+    }
+
+    /// Rebuild only the attached base object mesh at the cached camera when a
+    /// previously dynamic object mesh no longer matches current placements.
+    fn rebuild_base_object_mesh_at_camera(&mut self, world: &WorldMap) -> bool {
+        let Some(models) = self.object_models.as_ref() else {
+            self.object_mesh = ObjectMesh::default();
+            self.object_mesh_is_dynamic = false;
+            return true;
+        };
+        self.object_mesh =
+            build_objects_with_models(world, self.camera, models, &self.object_options);
+        self.object_mesh_is_dynamic = false;
         true
     }
 
@@ -1432,6 +1593,32 @@ impl TerrainView {
         cursor: Option<[f32; 2]>,
         sparkle: Option<HudClickSparkle>,
     ) -> Result<(), String> {
+        self.draw_scene_impl(renderer, session, cursor, sparkle, None)
+    }
+
+    /// Additive window-only draw path that renders characters, camera, doors,
+    /// and carts from an interpolated [`PresentationSample`]. The exact
+    /// [`Self::draw_scene`] and [`Self::draw_scene_with_sparkle`] paths stay
+    /// unchanged for replay, headless, and parity frames.
+    pub fn draw_scene_interpolated(
+        &mut self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        cursor: Option<[f32; 2]>,
+        sparkle: Option<HudClickSparkle>,
+        visuals: &PresentationSample,
+    ) -> Result<(), String> {
+        self.draw_scene_impl(renderer, session, cursor, sparkle, Some(visuals))
+    }
+
+    fn draw_scene_impl(
+        &mut self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        cursor: Option<[f32; 2]>,
+        sparkle: Option<HudClickSparkle>,
+        visuals: Option<&PresentationSample>,
+    ) -> Result<(), String> {
         let size = renderer.output_size();
         if size != self.size {
             return Err(format!(
@@ -1439,6 +1626,59 @@ impl TerrainView {
                 self.size.0, self.size.1, size.0, size.1
             ));
         }
+
+        let mut active_visuals = visuals.filter(|visuals| {
+            session
+                .map()
+                .is_some_and(|world| world.entry().level.eq_ignore_ascii_case(&visuals.map_key))
+        });
+        self.scene_used_visuals = false;
+        let mut door_ratio_map: BTreeMap<DoorId, f32> = BTreeMap::new();
+        let mut cart_position_map: BTreeMap<i32, [f32; 2]> = BTreeMap::new();
+        if let Some(visuals) = active_visuals {
+            for (id, door) in &visuals.doors {
+                door_ratio_map.insert(*id, door.closed_ratio);
+            }
+            for (id, cart) in &visuals.carts {
+                if let Some(position) = cart.position {
+                    cart_position_map.insert(*id, position);
+                }
+            }
+        }
+        let mut visual_overrides = active_visuals.map(|_| PresentationOverrides {
+            door_closed_ratios: Some(&door_ratio_map),
+            cart_positions: Some(&cart_position_map),
+        });
+        let mut effective = self.effective_placements_for(session, visual_overrides.as_ref());
+        if let Some(visuals) = active_visuals {
+            if let Some(world) = session.map() {
+                let camera_update_needed =
+                    self.camera != visuals.camera || self.camera_source != visuals.camera_source;
+                let dynamic_placements = effective
+                    .as_ref()
+                    .filter(|effective| effective.changed)
+                    .map(|effective| effective.placements.as_slice());
+                if camera_update_needed
+                    && !self.apply_presentation_camera_with_placements(
+                        renderer,
+                        world,
+                        visuals.camera,
+                        visuals.camera_source,
+                        dynamic_placements,
+                    )
+                {
+                    // Mesh rebuild/upload failed: fall back to the exact cached
+                    // camera/meshes and live session state for this frame so
+                    // terrain, characters, and markers stay consistent.
+                    active_visuals = None;
+                    door_ratio_map.clear();
+                    cart_position_map.clear();
+                    visual_overrides = None;
+                    effective = self.effective_placements_for(session, None);
+                }
+            }
+        }
+        self.scene_used_visuals = active_visuals.is_some();
 
         // Terrain batches.
         for batch in &self.terrain_mesh.batches {
@@ -1458,30 +1698,6 @@ impl TerrainView {
                 .map_err(|error| format!("terrain draw failed: {error}"))?;
         }
 
-        // Presentation transforms for doors, carts, and swaps.
-        let effective = {
-            let (object_models, cart_origins) = (&self.object_models, &mut self.cart_origins);
-            if let Some(world) = session.map() {
-                if let Some(models) = object_models.as_ref() {
-                    Some(effective_object_placements(
-                        world,
-                        session,
-                        models,
-                        cart_origins,
-                    ))
-                } else {
-                    let empty = BTreeMap::new();
-                    Some(effective_object_placements(
-                        world,
-                        session,
-                        &empty,
-                        cart_origins,
-                    ))
-                }
-            } else {
-                None
-            }
-        };
         let mut use_dynamic_object_mesh = false;
         if let Some(effective) = effective.as_ref() {
             if effective.changed {
@@ -1502,6 +1718,15 @@ impl TerrainView {
                     self.dynamic_object_key = Some(key);
                 }
                 use_dynamic_object_mesh = self.dynamic_object_mesh.is_some();
+            }
+        }
+        if effective
+            .as_ref()
+            .is_none_or(|effective| !effective.changed)
+            && self.object_mesh_is_dynamic
+        {
+            if let Some(world) = session.map() {
+                self.rebuild_base_object_mesh_at_camera(world);
             }
         }
 
@@ -1533,15 +1758,47 @@ impl TerrainView {
             .map(|effective| effective.cart_markers.as_slice())
             .unwrap_or(&[]);
         if let Some(world) = session.map() {
-            for (key, marker) in unmatched_door_markers(session, world) {
-                match self.unmatched_door_baseline.get(&key).copied() {
-                    None => {
-                        self.unmatched_door_baseline
-                            .insert(key, (marker.state, marker.closed_ratio));
+            if active_visuals.is_some() {
+                // Compare visual marker ratios against the session-state
+                // baseline so midpoint interpolation is not suppressed while
+                // alpha=1 still matches the exact path.
+                let level = world.entry().level.clone();
+                for (key, marker) in
+                    unmatched_door_markers_with_overrides(session, world, visual_overrides.as_ref())
+                {
+                    if !self.unmatched_door_baseline.contains_key(&key) {
+                        let baseline = session
+                            .entities()
+                            .doors()
+                            .find(|door| {
+                                door.map.eq_ignore_ascii_case(&level)
+                                    && format!(
+                                        "{}:{}",
+                                        door.map.to_ascii_lowercase(),
+                                        door.name.to_ascii_lowercase()
+                                    ) == key
+                            })
+                            .map(|door| (door.state, door.closed_ratio.clamp(0.0, 1.0)))
+                            .unwrap_or((marker.state, marker.closed_ratio));
+                        self.unmatched_door_baseline.insert(key.clone(), baseline);
                     }
-                    Some((state, ratio)) => {
+                    if let Some((state, ratio)) = self.unmatched_door_baseline.get(&key).copied() {
                         if state != marker.state || (ratio - marker.closed_ratio).abs() > 1e-6 {
                             door_markers.push(marker);
+                        }
+                    }
+                }
+            } else {
+                for (key, marker) in unmatched_door_markers(session, world) {
+                    match self.unmatched_door_baseline.get(&key).copied() {
+                        None => {
+                            self.unmatched_door_baseline
+                                .insert(key, (marker.state, marker.closed_ratio));
+                        }
+                        Some((state, ratio)) => {
+                            if state != marker.state || (ratio - marker.closed_ratio).abs() > 1e-6 {
+                                door_markers.push(marker);
+                            }
                         }
                     }
                 }
@@ -1568,8 +1825,8 @@ impl TerrainView {
             self.camera_source,
             CameraSource::Follow | CameraSource::Script
         ) {
-            self.draw_follow_characters(renderer, session)?;
-            self.draw_follow_target_marker(renderer, session)?;
+            self.draw_follow_characters(renderer, session, active_visuals)?;
+            self.draw_follow_target_marker(renderer, session, active_visuals)?;
         } else if let Some(cache) = self.character_cache.as_mut() {
             cache
                 .draw_quads(renderer, &self.character_quads)
@@ -1602,6 +1859,33 @@ impl TerrainView {
     /// Page `0x56` resolves through the level `bins.bin` override before the
     /// global page. When the page is unavailable the mesh still draws with
     /// deterministic fallback vertex colors.
+    fn effective_placements_for(
+        &mut self,
+        session: &GameSession,
+        overrides: Option<&PresentationOverrides<'_>>,
+    ) -> Option<EffectivePlacements> {
+        let world = session.map()?;
+        let (object_models, cart_origins) = (&self.object_models, &mut self.cart_origins);
+        if let Some(models) = object_models.as_ref() {
+            Some(effective_object_placements_with_overrides(
+                world,
+                session,
+                models,
+                cart_origins,
+                overrides,
+            ))
+        } else {
+            let empty = BTreeMap::new();
+            Some(effective_object_placements_with_overrides(
+                world,
+                session,
+                &empty,
+                cart_origins,
+                overrides,
+            ))
+        }
+    }
+
     fn draw_water_surface(
         &mut self,
         renderer: &mut Renderer,
@@ -1643,6 +1927,7 @@ impl TerrainView {
         &self,
         renderer: &mut Renderer,
         session: &GameSession,
+        visuals: Option<&PresentationSample>,
     ) -> Result<(), String> {
         if !world_markers_visible_from_session(session) {
             return Ok(());
@@ -1655,11 +1940,45 @@ impl TerrainView {
             .map()
             .and_then(|world| world.height_at(i32::from(position.x), i32::from(position.y)))
             .unwrap_or(position.z);
-        let Some(anchor) = project_world_position(
-            self.camera,
-            self.size,
-            [f32::from(position.x), f32::from(position.y), world_z as f32],
-        ) else {
+        let mut point = [f32::from(position.x), f32::from(position.y), world_z as f32];
+        if let Some(visuals) = visuals {
+            match target {
+                crate::session::WorldTarget::Character { id, .. } => {
+                    if let Some(character) = visuals.characters.get(id) {
+                        point = character.position;
+                    }
+                }
+                crate::session::WorldTarget::Door { id, .. } => {
+                    if let Some(door_sample) = visuals.doors.get(id) {
+                        if let Ok(door) = session.entities().door(*id) {
+                            if let Some(component) = door
+                                .components
+                                .iter()
+                                .find(|component| component.is_present())
+                            {
+                                point = component.interpolated_position(door_sample.closed_ratio);
+                            }
+                        }
+                    }
+                }
+                crate::session::WorldTarget::Cart { id, .. } => {
+                    if let Some(cart) = visuals.carts.get(id) {
+                        if let Some(cart_position) = cart.position {
+                            let x = cart_position[0].round() as i32;
+                            let y = cart_position[1].round() as i32;
+                            let z = session
+                                .map()
+                                .and_then(|world| world.height_at(x, y))
+                                .map(|height| height as f32)
+                                .unwrap_or(world_z as f32);
+                            point = [cart_position[0], cart_position[1], z];
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(anchor) = project_world_position(self.camera, self.size, point) else {
             return Ok(());
         };
         if !projected_anchor_visible(self.size, anchor) {
@@ -1707,12 +2026,28 @@ impl TerrainView {
         hovered: Option<CharacterId>,
         selected: Option<CharacterId>,
     ) -> Result<(), String> {
+        self.draw_target_indicators_with_visuals(renderer, session, hovered, selected, None)
+    }
+
+    /// Same as [`Self::draw_target_indicators`], projecting hovered/selected
+    /// character positions from an optional interpolated presentation sample.
+    pub fn draw_target_indicators_with_visuals(
+        &self,
+        renderer: &mut Renderer,
+        session: &GameSession,
+        hovered: Option<CharacterId>,
+        selected: Option<CharacterId>,
+        visuals: Option<&PresentationSample>,
+    ) -> Result<(), String> {
         if self.camera_source != CameraSource::Follow
             || !world_markers_visible_from_session(session)
         {
             return Ok(());
         }
         let world = session.map();
+        let visuals = visuals.filter(|visuals| {
+            world.is_none_or(|world| world.entry().level.eq_ignore_ascii_case(&visuals.map_key))
+        });
         let mut targets: Vec<(CharacterId, [f32; 2], Color)> = Vec::new();
         let mut push = |id: CharacterId, color: Color| -> Result<(), String> {
             let Some(character) = session.entities().find_character(id) else {
@@ -1721,14 +2056,17 @@ impl TerrainView {
             if !character.is_alive() || character.script_id.eq_ignore_ascii_case("P") {
                 return Ok(());
             }
-            let position = match world {
-                Some(world) => character_world_position(world, character.position),
-                None => [
-                    f32::from(character.position.x),
-                    f32::from(character.position.y),
-                    character.position.z as f32,
-                ],
-            };
+            let position = visuals
+                .and_then(|visuals| visuals.characters.get(&id))
+                .map(|sample| sample.position)
+                .unwrap_or_else(|| match world {
+                    Some(world) => character_world_position(world, character.position),
+                    None => [
+                        f32::from(character.position.x),
+                        f32::from(character.position.y),
+                        character.position.z as f32,
+                    ],
+                });
             let Some(anchor) = project_world_position(self.camera, self.size, position) else {
                 return Ok(());
             };
@@ -1757,6 +2095,7 @@ impl TerrainView {
         &mut self,
         renderer: &mut Renderer,
         session: &GameSession,
+        visuals: Option<&PresentationSample>,
     ) -> Result<(), String> {
         struct PendingCharacter {
             script_id: String,
@@ -1771,16 +2110,29 @@ impl TerrainView {
         let mut draw_items: Vec<(usize, PathBuf, SpriteQuad)> = Vec::new();
 
         for character in session.entities().characters().cloned() {
-            let animation = session.character_animation(&character.script_id);
-            let dead =
-                !character.is_alive() || animation.as_ref().is_some_and(|animation| animation.dead);
-            let position = match world {
-                Some(world) => character_world_position(world, character.position),
-                None => [
-                    f32::from(character.position.x),
-                    f32::from(character.position.y),
-                    character.position.z as f32,
-                ],
+            let visual_character =
+                visuals.and_then(|visuals| visuals.characters.get(&character.id));
+            let animation = match visual_character {
+                Some(sample) => sample.animation.clone(),
+                None => session.character_animation(&character.script_id),
+            };
+            let alive = visual_character
+                .map(|sample| sample.alive)
+                .unwrap_or_else(|| character.is_alive());
+            let facing = visual_character
+                .map(|sample| sample.facing)
+                .unwrap_or(character.facing);
+            let dead = !alive || animation.as_ref().is_some_and(|animation| animation.dead);
+            let position = match visual_character {
+                Some(sample) => sample.position,
+                None => match world {
+                    Some(world) => character_world_position(world, character.position),
+                    None => [
+                        f32::from(character.position.x),
+                        f32::from(character.position.y),
+                        character.position.z as f32,
+                    ],
+                },
             };
             let Some(anchor_output) = project_world_position(self.camera, self.size, position)
             else {
@@ -1821,7 +2173,7 @@ impl TerrainView {
                 Some(snapshot) => {
                     let mut pose = CharacterAnimationPose::from_snapshot(
                         snapshot,
-                        character.facing,
+                        facing,
                         FOLLOW_CHARACTER_ELEVATION,
                     );
                     if dead && pose.clip_kind != crate::animation::AnimationClipKind::Death {
@@ -1831,8 +2183,7 @@ impl TerrainView {
                     pose
                 }
                 None => {
-                    let mut pose =
-                        CharacterAnimationPose::idle(character.facing, FOLLOW_CHARACTER_ELEVATION);
+                    let mut pose = CharacterAnimationPose::idle(facing, FOLLOW_CHARACTER_ELEVATION);
                     if dead {
                         pose.clip_kind = crate::animation::AnimationClipKind::Death;
                         pose.frame_index = 1;

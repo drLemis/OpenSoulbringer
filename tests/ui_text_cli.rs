@@ -23,6 +23,8 @@ mod launcher_setup;
 mod manual_input;
 #[path = "cases/ui_text_cli/manual_parity.rs"]
 mod manual_parity;
+#[path = "cases/ui_text_cli/readability.rs"]
+mod readability;
 #[path = "cases/ui_text_cli/release_diagnostics.rs"]
 mod release_diagnostics;
 #[path = "cases/ui_text_cli/replay_cli.rs"]

@@ -53,6 +53,85 @@ const CONSOLE_INPUT_RECT: Rect = Rect::new(CONSOLE_TEXT_X, 430.0, CONSOLE_TEXT_W
 const CONSOLE_FOOTER_RECT: Rect = Rect::new(CONSOLE_TEXT_X, 449.0, CONSOLE_TEXT_WIDTH, 12.0);
 /// Block caret width in canvas pixels.
 const CONSOLE_CARET_WIDTH: f32 = 2.0;
+/// Reference scaled line height/step of the shipped `5px*` interface font.
+const CONSOLE_REF_LINE_HEIGHT: f32 = 10.0;
+const CONSOLE_REF_LINE_STEP: f32 = 11.0;
+
+/// Scale-derived console panel layout shared by the renderer and state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConsolePanelLayout {
+    /// Header title/status rectangle.
+    pub header_rect: Rect,
+    /// First output line top edge.
+    pub output_top: f32,
+    /// Output line box height.
+    pub line_height: f32,
+    /// Output line vertical step.
+    pub line_step: f32,
+    /// Maximum visible output lines that fit between the header and input.
+    pub visible_lines: usize,
+    /// Editable input rectangle including the prompt and caret row.
+    pub input_rect: Rect,
+    /// Footer hint rectangle.
+    pub footer_rect: Rect,
+}
+
+/// Compute the console panel layout for a text scale.
+///
+/// At the default scale `1.0` this returns the original documented geometry.
+/// Larger scales derive row capacity from the same `5px*` metrics so the
+/// renderer and `DebugConsoleState` pagination always agree.
+pub fn console_layout_for_scale(scale: f32) -> ConsolePanelLayout {
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    if scale == 1.0 {
+        return ConsolePanelLayout {
+            header_rect: CONSOLE_HEADER_RECT,
+            output_top: CONSOLE_OUTPUT_TOP,
+            line_height: CONSOLE_OUTPUT_HEIGHT,
+            line_step: CONSOLE_OUTPUT_STEP,
+            visible_lines: CONSOLE_VISIBLE_LINES,
+            input_rect: CONSOLE_INPUT_RECT,
+            footer_rect: CONSOLE_FOOTER_RECT,
+        };
+    }
+    let line_height = CONSOLE_REF_LINE_HEIGHT * scale;
+    let line_step = CONSOLE_REF_LINE_STEP * scale;
+    let panel_bottom = CONSOLE_PANEL_RECT.bottom();
+    let header_rect = Rect::new(
+        CONSOLE_TEXT_X,
+        CONSOLE_PANEL_RECT.y + 6.0,
+        CONSOLE_TEXT_WIDTH,
+        line_height,
+    );
+    let footer_y = panel_bottom - 4.0 - line_height;
+    let footer_rect = Rect::new(CONSOLE_TEXT_X, footer_y, CONSOLE_TEXT_WIDTH, line_height);
+    let input_height = line_height + 4.0;
+    let input_y = footer_y - 2.0 - input_height;
+    let input_rect = Rect::new(CONSOLE_TEXT_X, input_y, CONSOLE_TEXT_WIDTH, input_height);
+    let output_top = header_rect.bottom() + 4.0;
+    let output_available = (input_y - 4.0 - output_top).max(line_height);
+    let capacity = (((output_available + (line_step - line_height)) / line_step).floor() as usize)
+        .clamp(1, CONSOLE_VISIBLE_LINES);
+    ConsolePanelLayout {
+        header_rect,
+        output_top,
+        line_height,
+        line_step,
+        visible_lines: capacity,
+        input_rect,
+        footer_rect,
+    }
+}
+
+/// Maximum visible output lines for a text scale (shared with
+/// `DebugConsoleState` pagination).
+pub fn console_visible_lines_for_scale(scale: f32) -> usize {
+    console_layout_for_scale(scale).visible_lines
+}
 
 /// Pre-sliced, render-ready snapshot of the debug console.
 ///
@@ -171,23 +250,159 @@ pub fn draw_console_overlay(
     draw_panel(renderer, CONSOLE_PANEL_RECT)?;
 
     let font = assets.fonts.role(FontRole::Interface, 640);
+    let scale = assets.text_scale();
+    if scale == 1.0 {
+        // Header: title on the left, paused/scroll status on the right.
+        let title_style = TextStyle::left().with_color(UI_TEXT_SELECTED);
+        if let Some(font) = font {
+            let title = truncate_right(
+                font,
+                "DEBUG CONSOLE",
+                &title_style,
+                CONSOLE_HEADER_RECT.width,
+            );
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                640,
+                &title,
+                CONSOLE_HEADER_RECT,
+                &title_style,
+            )?;
+        }
 
-    // Header: title on the left, paused/scroll status on the right.
+        let mut status_parts = Vec::new();
+        if view.paused {
+            status_parts.push("[PAUSED]".to_owned());
+        }
+        if view.max_scroll > 0 {
+            status_parts.push(format!("scroll {}/{}", view.scroll, view.max_scroll));
+        }
+        if view.hidden_above > 0 {
+            status_parts.push(format!("^{}", view.hidden_above));
+        }
+        let status = status_parts.join("  ");
+        if !status.is_empty() {
+            let status_style = TextStyle::right().with_color(if view.paused {
+                UI_TEXT_SELECTED
+            } else {
+                SCREEN_TEXT_MUTED
+            });
+            if let Some(font) = font {
+                let fitted =
+                    truncate_right(font, &status, &status_style, CONSOLE_HEADER_RECT.width);
+                draw_role_text(
+                    renderer,
+                    assets,
+                    FontRole::Interface,
+                    640,
+                    &fitted,
+                    CONSOLE_HEADER_RECT,
+                    &status_style,
+                )?;
+            }
+        }
+
+        // Visible output lines, oldest first.
+        for (index, line) in view.lines.iter().take(CONSOLE_VISIBLE_LINES).enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let rect = Rect::new(
+                CONSOLE_TEXT_X,
+                CONSOLE_OUTPUT_TOP + index as f32 * CONSOLE_OUTPUT_STEP,
+                CONSOLE_TEXT_WIDTH,
+                CONSOLE_OUTPUT_HEIGHT,
+            );
+            let style = TextStyle::left().with_color(line_color(line));
+            if let Some(font) = font {
+                let fitted = truncate_right(font, line, &style, rect.width);
+                draw_role_text(
+                    renderer,
+                    assets,
+                    FontRole::Interface,
+                    640,
+                    &fitted,
+                    rect,
+                    &style,
+                )?;
+            }
+        }
+
+        // Input row with `> ` prompt and a block caret after the text.
+        let input_style = TextStyle::left().with_color(UI_TEXT_NORMAL);
+        if let Some(font) = font {
+            let max_text_width = (CONSOLE_INPUT_RECT.width - CONSOLE_CARET_WIDTH - 2.0).max(0.0);
+            let prompt_text = format!("> {}", view.input);
+            let fitted = truncate_left(font, &prompt_text, &input_style, max_text_width);
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                640,
+                &fitted,
+                CONSOLE_INPUT_RECT,
+                &input_style,
+            )?;
+            let text_width = measure_line(font, &fitted, &input_style).min(max_text_width);
+            let caret_height = (font.line_height.max(5) as f32).min(CONSOLE_INPUT_RECT.height);
+            let caret_x = (CONSOLE_INPUT_RECT.x + text_width + 1.0)
+                .min(CONSOLE_INPUT_RECT.right() - CONSOLE_CARET_WIDTH);
+            renderer
+                .draw_ui_rect(
+                    Rect::new(
+                        caret_x,
+                        CONSOLE_INPUT_RECT.y,
+                        CONSOLE_CARET_WIDTH,
+                        caret_height,
+                    ),
+                    UI_TEXT_SELECTED,
+                )
+                .map_err(renderer_error)?;
+        }
+
+        // Footer key hints.
+        if !view.footer.is_empty() {
+            let footer_style = TextStyle::left().with_color(SCREEN_TEXT_MUTED);
+            if let Some(font) = font {
+                let fitted =
+                    truncate_right(font, &view.footer, &footer_style, CONSOLE_FOOTER_RECT.width);
+                draw_role_text(
+                    renderer,
+                    assets,
+                    FontRole::Interface,
+                    640,
+                    &fitted,
+                    CONSOLE_FOOTER_RECT,
+                    &footer_style,
+                )?;
+            }
+        }
+        return Ok(());
+    }
+
+    // Scale-aware reflow from the shared layout helper so pagination and
+    // rendering use identical capacity.
+    let layout = console_layout_for_scale(scale);
+    let header_rect = layout.header_rect;
+    let footer_rect = layout.footer_rect;
+    let input_rect = layout.input_rect;
+    let output_top = layout.output_top;
+    let line_lh = layout.line_height;
+    let line_step = layout.line_step;
+    let capacity = layout.visible_lines;
+
     let title_style = TextStyle::left().with_color(UI_TEXT_SELECTED);
     if let Some(font) = font {
-        let title = truncate_right(
-            font,
-            "DEBUG CONSOLE",
-            &title_style,
-            CONSOLE_HEADER_RECT.width,
-        );
+        let title = truncate_right(font, "DEBUG CONSOLE", &title_style, header_rect.width);
         draw_role_text(
             renderer,
             assets,
             FontRole::Interface,
             640,
             &title,
-            CONSOLE_HEADER_RECT,
+            header_rect,
             &title_style,
         )?;
     }
@@ -210,29 +425,29 @@ pub fn draw_console_overlay(
             SCREEN_TEXT_MUTED
         });
         if let Some(font) = font {
-            let fitted = truncate_right(font, &status, &status_style, CONSOLE_HEADER_RECT.width);
+            let fitted = truncate_right(font, &status, &status_style, header_rect.width);
             draw_role_text(
                 renderer,
                 assets,
                 FontRole::Interface,
                 640,
                 &fitted,
-                CONSOLE_HEADER_RECT,
+                header_rect,
                 &status_style,
             )?;
         }
     }
 
-    // Visible output lines, oldest first.
-    for (index, line) in view.lines.iter().take(CONSOLE_VISIBLE_LINES).enumerate() {
+    let start = view.lines.len().saturating_sub(capacity);
+    for (index, line) in view.lines[start..].iter().enumerate() {
         if line.is_empty() {
             continue;
         }
         let rect = Rect::new(
             CONSOLE_TEXT_X,
-            CONSOLE_OUTPUT_TOP + index as f32 * CONSOLE_OUTPUT_STEP,
+            output_top + index as f32 * line_step,
             CONSOLE_TEXT_WIDTH,
-            CONSOLE_OUTPUT_HEIGHT,
+            line_lh,
         );
         let style = TextStyle::left().with_color(line_color(line));
         if let Some(font) = font {
@@ -249,30 +464,30 @@ pub fn draw_console_overlay(
         }
     }
 
-    // Input row with `> ` prompt and a block caret after the text.
     let input_style = TextStyle::left().with_color(UI_TEXT_NORMAL);
     if let Some(font) = font {
-        let max_text_width = (CONSOLE_INPUT_RECT.width - CONSOLE_CARET_WIDTH - 2.0).max(0.0);
+        let max_text_width = (input_rect.width - CONSOLE_CARET_WIDTH - 2.0).max(0.0);
         let prompt_text = format!("> {}", view.input);
         let fitted = truncate_left(font, &prompt_text, &input_style, max_text_width);
+        let text_rect = Rect::new(input_rect.x, input_rect.y + 2.0, input_rect.width, line_lh);
         draw_role_text(
             renderer,
             assets,
             FontRole::Interface,
             640,
             &fitted,
-            CONSOLE_INPUT_RECT,
+            text_rect,
             &input_style,
         )?;
         let text_width = measure_line(font, &fitted, &input_style).min(max_text_width);
-        let caret_height = (font.line_height.max(5) as f32).min(CONSOLE_INPUT_RECT.height);
-        let caret_x = (CONSOLE_INPUT_RECT.x + text_width + 1.0)
-            .min(CONSOLE_INPUT_RECT.right() - CONSOLE_CARET_WIDTH);
+        let caret_height = line_lh.min(input_rect.height);
+        let caret_x =
+            (input_rect.x + text_width + 1.0).min(input_rect.right() - CONSOLE_CARET_WIDTH);
         renderer
             .draw_ui_rect(
                 Rect::new(
                     caret_x,
-                    CONSOLE_INPUT_RECT.y,
+                    input_rect.y + 2.0,
                     CONSOLE_CARET_WIDTH,
                     caret_height,
                 ),
@@ -281,19 +496,17 @@ pub fn draw_console_overlay(
             .map_err(renderer_error)?;
     }
 
-    // Footer key hints.
     if !view.footer.is_empty() {
         let footer_style = TextStyle::left().with_color(SCREEN_TEXT_MUTED);
         if let Some(font) = font {
-            let fitted =
-                truncate_right(font, &view.footer, &footer_style, CONSOLE_FOOTER_RECT.width);
+            let fitted = truncate_right(font, &view.footer, &footer_style, footer_rect.width);
             draw_role_text(
                 renderer,
                 assets,
                 FontRole::Interface,
                 640,
                 &fitted,
-                CONSOLE_FOOTER_RECT,
+                footer_rect,
                 &footer_style,
             )?;
         }

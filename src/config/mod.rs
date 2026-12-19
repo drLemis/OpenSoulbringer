@@ -621,6 +621,10 @@ pub struct QolSection {
     pub inventory_filter: bool,
     /// Verified-field item comparison tooltips.
     pub item_tooltips: bool,
+    /// Global opt-in UI text scale (`1.0..=2.0`, default `1.0`).
+    pub ui_text_scale: f32,
+    /// Opt-in global UI text contrast treatment (outline/shadow/tint).
+    pub ui_text_contrast: bool,
     /// Unknown keys preserved.
     #[serde(flatten, skip_serializing_if = "is_empty_map")]
     pub extra: BTreeMap<String, toml::Value>,
@@ -640,6 +644,8 @@ impl Default for QolSection {
             inventory_sort: InventorySort::Original,
             inventory_filter: false,
             item_tooltips: false,
+            ui_text_scale: 1.0,
+            ui_text_contrast: false,
             extra: BTreeMap::new(),
         }
     }
@@ -859,6 +865,12 @@ pub struct QolOverride {
     /// Item tooltips override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_tooltips: Option<bool>,
+    /// Global UI text scale override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_text_scale: Option<f32>,
+    /// Global UI text contrast override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_text_contrast: Option<bool>,
     /// Unknown keys preserved.
     #[serde(flatten, skip_serializing_if = "is_empty_map")]
     pub extra: BTreeMap<String, toml::Value>,
@@ -1007,6 +1019,16 @@ impl EffectiveSettings {
                 format!(
                     "expected a finite value in 0.1..=10.0, found {}",
                     self.qol.mouse_sensitivity
+                ),
+            ));
+        }
+        if !self.qol.ui_text_scale.is_finite() || !(1.0..=2.0).contains(&self.qol.ui_text_scale) {
+            return Err(ConfigError::validation(
+                source,
+                "qol.ui_text_scale",
+                format!(
+                    "expected a finite value in 1.0..=2.0, found {}",
+                    self.qol.ui_text_scale
                 ),
             ));
         }
@@ -1580,6 +1602,12 @@ fn apply_profile(effective: &mut EffectiveSettings, profile: &Profile) {
         if let Some(value) = qol.item_tooltips {
             effective.qol.item_tooltips = value;
         }
+        if let Some(value) = qol.ui_text_scale {
+            effective.qol.ui_text_scale = value;
+        }
+        if let Some(value) = qol.ui_text_contrast {
+            effective.qol.ui_text_contrast = value;
+        }
     }
     if let Some(options) = &profile.options {
         if let Some(value) = options.blood {
@@ -2003,6 +2031,16 @@ pub fn apply_set(
         "qol.item_tooltips" => {
             effective.qol.item_tooltips = parse_set_bool(key, value)?;
         }
+        "qol.ui_text_scale" => {
+            let parsed = parse_set_f32(key, value)?;
+            if !(1.0..=2.0).contains(&parsed) {
+                return Err(set_error(key, value, "expected 1.0..=2.0"));
+            }
+            effective.qol.ui_text_scale = parsed;
+        }
+        "qol.ui_text_contrast" => {
+            effective.qol.ui_text_contrast = parse_set_bool(key, value)?;
+        }
         "options.blood" => {
             effective.options.blood =
                 parse_set_enum(key, value, "gore, normal, off", BloodSetting::parse_name)?;
@@ -2198,6 +2236,12 @@ fn commit_qol_base(
     if previous.qol.item_tooltips != edited.qol.item_tooltips {
         target.item_tooltips = edited.qol.item_tooltips;
     }
+    if previous.qol.ui_text_scale != edited.qol.ui_text_scale {
+        target.ui_text_scale = edited.qol.ui_text_scale;
+    }
+    if previous.qol.ui_text_contrast != edited.qol.ui_text_contrast {
+        target.ui_text_contrast = edited.qol.ui_text_contrast;
+    }
 }
 
 fn commit_options_base(
@@ -2353,6 +2397,12 @@ fn commit_sections_profile(
         }
         if previous.qol.item_tooltips != edited.qol.item_tooltips {
             target.item_tooltips = Some(edited.qol.item_tooltips);
+        }
+        if previous.qol.ui_text_scale != edited.qol.ui_text_scale {
+            target.ui_text_scale = Some(edited.qol.ui_text_scale);
+        }
+        if previous.qol.ui_text_contrast != edited.qol.ui_text_contrast {
+            target.ui_text_contrast = Some(edited.qol.ui_text_contrast);
         }
     }
     if previous.options != edited.options {

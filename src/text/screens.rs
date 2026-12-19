@@ -22,7 +22,8 @@ use crate::renderer::{Color, Quad, Rect, Renderer, UvRect};
 use super::TextError;
 use super::fnt::FontRole;
 use super::layout::{
-    ScrolledTextLayout, TextStyle, draw_layout, layout_text_scrolled, measure_line,
+    ScrolledTextLayout, TextStyle, draw_layout_with_options, layout_text, layout_text_scrolled,
+    measure_line, measure_text,
 };
 use super::render::{
     TextUiAssets, TileBackground, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED,
@@ -49,6 +50,492 @@ pub const ROW_SELECTED_FILL: Color = Color::rgba(70, 56, 24, 255);
 pub const ROW_HOVER_FILL: Color = Color::rgba(44, 38, 28, 255);
 /// Normal row fill.
 pub const ROW_NORMAL_FILL: Color = Color::rgba(24, 22, 30, 255);
+
+/// Reference unscaled line heights used by scale-aware geometry helpers.
+/// These match the shipped `magc` (19), `5px*` (10), `hbut`/`phil` (17), and
+/// `cred` (35) fonts so drawing and pointer hit-testing agree at every scale.
+const REF_MAIN_LINE: f32 = 19.0;
+const REF_INTERFACE_LINE: f32 = 10.0;
+const REF_TOOLTIP_LINE: f32 = 17.0;
+const REF_JOURNAL_LINE: f32 = 17.0;
+const REF_CREDITS_LINE: f32 = 35.0;
+
+/// Clamp/normalize a UI text scale for geometry helpers.
+fn geometry_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// Scale a button rectangle while keeping its anchor (right edge for top-right
+/// buttons, center otherwise).
+pub fn scaled_button_rect(base: Rect, scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return base;
+    }
+    let height = base.height.max(REF_MAIN_LINE * scale + 6.0);
+    let width = base.width * (1.0 + 0.15 * (scale - 1.0));
+    let x = if base.right() > 500.0 {
+        base.right() - width
+    } else {
+        base.x + (base.width - width) * 0.5
+    };
+    let y = if base.right() > 500.0 {
+        base.y.min(464.0 - height)
+    } else {
+        base.y
+    };
+    Rect::new(x, y, width, height)
+}
+
+/// Top-right Back button rectangle for the given text scale.
+pub fn back_button_rect(scale: f32) -> Rect {
+    scaled_button_rect(BACK_BUTTON_RECT, scale)
+}
+
+/// Overlay Close button rectangle for the given text scale.
+pub fn overlay_close_rect(scale: f32) -> Rect {
+    scaled_button_rect(OVERLAY_CLOSE_RECT, scale)
+}
+
+/// Message popup Ok button rectangle for the given text scale. Keeps the
+/// button bottom anchored inside the fixed popup panel.
+pub fn message_ok_rect(scale: f32) -> Rect {
+    let rect = scaled_button_rect(MESSAGE_OK_RECT, scale);
+    Rect::new(
+        rect.x,
+        MESSAGE_PANEL_RECT.bottom() - 10.0 - rect.height,
+        rect.width,
+        rect.height,
+    )
+}
+
+/// Prompt text rectangle used by confirmation popups at the given scale.
+pub fn confirm_prompt_rect(scale: f32, panel: Rect, yes_rect: Rect, no_rect: Rect) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return Rect::new(panel.x + 12.0, panel.y + 14.0, panel.width - 24.0, 30.0);
+    }
+    let top = panel.y + 8.0;
+    let buttons_top = yes_rect.y.min(no_rect.y);
+    let height = (buttons_top - 4.0 - top).max(20.0);
+    Rect::new(panel.x + 8.0, top, panel.width - 16.0, height)
+}
+
+/// Name-entry panel rectangle. At large scales the panel grows vertically
+/// (centered around the original panel center) to fit the wrapped hint.
+pub fn name_entry_panel_rect(scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return NAME_ENTRY_PANEL_RECT;
+    }
+    let height = 58.0 + 72.0 * scale;
+    let height = height.max(NAME_ENTRY_PANEL_RECT.height);
+    let center_y = NAME_ENTRY_PANEL_RECT.y + NAME_ENTRY_PANEL_RECT.height * 0.5;
+    Rect::new(
+        NAME_ENTRY_PANEL_RECT.x,
+        (center_y - height * 0.5).max(8.0),
+        NAME_ENTRY_PANEL_RECT.width,
+        height,
+    )
+}
+
+/// Name-entry hint rectangle; grows to the panel bottom margin at large scales.
+pub fn name_entry_hint_rect(scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    let panel = name_entry_panel_rect(scale);
+    if scale == 1.0 {
+        return Rect::new(
+            NAME_ENTRY_PANEL_RECT.x + 16.0,
+            NAME_ENTRY_PANEL_RECT.y + 108.0,
+            NAME_ENTRY_PANEL_RECT.width - 32.0,
+            58.0,
+        );
+    }
+    let main_lh = REF_MAIN_LINE * scale;
+    let interface_lh = REF_INTERFACE_LINE * scale;
+    let title_y = panel.y + 8.0;
+    let slot_y = title_y + main_lh + 2.0;
+    let field_y = slot_y + interface_lh + 6.0;
+    let hint_y = field_y + 28.0 + 6.0;
+    Rect::new(
+        panel.x + 16.0,
+        hint_y,
+        panel.width - 32.0,
+        (panel.bottom() - 8.0 - hint_y).max(20.0),
+    )
+}
+
+/// Message popup title rectangle at the given scale.
+pub fn message_popup_title_rect(scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return Rect::new(
+            MESSAGE_PANEL_RECT.x + 12.0,
+            MESSAGE_PANEL_RECT.y + 12.0,
+            MESSAGE_PANEL_RECT.width - 24.0,
+            28.0,
+        );
+    }
+    Rect::new(
+        MESSAGE_PANEL_RECT.x + 12.0,
+        MESSAGE_PANEL_RECT.y + 8.0,
+        MESSAGE_PANEL_RECT.width - 24.0,
+        REF_MAIN_LINE * scale,
+    )
+}
+
+/// Message popup body rectangle at the given scale.
+pub fn message_popup_body_rect(scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return Rect::new(
+            MESSAGE_PANEL_RECT.x + 16.0,
+            MESSAGE_PANEL_RECT.y + 44.0,
+            MESSAGE_PANEL_RECT.width - 32.0,
+            94.0,
+        );
+    }
+    let title = message_popup_title_rect(scale);
+    let top = title.bottom() + 2.0;
+    let ok = message_ok_rect(scale);
+    Rect::new(
+        MESSAGE_PANEL_RECT.x + 16.0,
+        top,
+        MESSAGE_PANEL_RECT.width - 32.0,
+        (ok.y - 4.0 - top).max(20.0),
+    )
+}
+
+/// Compute the windowed diagnostic status-line box and inner text rectangle.
+///
+/// At scale `1.0` this preserves the original `(40, 430, 560, 36)` box and its
+/// `(46, 434, 548, 28)` inner text rectangle exactly. At larger scales the box
+/// keeps its bottom edge at `466` and grows upward from the wrapped interface
+/// text height, clamped to the canvas top.
+pub fn status_line_rects_for(assets: &TextUiAssets, text: &str) -> (Rect, Rect) {
+    let scale = assets.text_scale();
+    if scale <= 1.0 {
+        let rect = Rect::new(40.0, 430.0, 560.0, 36.0);
+        return (rect, Rect::new(46.0, 434.0, 548.0, 28.0));
+    }
+    let style = TextStyle::centered().with_color(Color::WHITE);
+    let text_height = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| measure_text(font, text, &style, Some(548.0)).height)
+        .unwrap_or(10.0 * scale);
+    let height = (text_height + 12.0).max(36.0).min(466.0);
+    let rect = Rect::new(40.0, (466.0 - height).max(0.0), 560.0, height);
+    let inner = Rect::new(
+        rect.x + 6.0,
+        rect.y + 4.0,
+        rect.width - 12.0,
+        (rect.height - 8.0).max(0.0),
+    );
+    (rect, inner)
+}
+
+/// True when `text` laid out in `rect` with `role` fits without clipping.
+pub fn text_role_fits_layout(
+    assets: &TextUiAssets,
+    role: FontRole,
+    text: &str,
+    rect: Rect,
+    style: &TextStyle,
+) -> bool {
+    let Some(font) = assets.fonts.role(role, 640) else {
+        return false;
+    };
+    let layout = layout_text(font, text, rect, style);
+    if text.is_empty() {
+        return true;
+    }
+    let line_h = font.scaled_line_height();
+    layout.total_lines > 0
+        && layout.visible_lines == layout.total_lines
+        && layout.width <= rect.width + 1.0e-3
+        && layout
+            .lines
+            .iter()
+            .all(|line| line.y + line_h <= rect.bottom() + 1.0e-4)
+}
+
+/// Choose `preferred` when its layout fits, otherwise `fallback`, otherwise
+/// keep `preferred` (the caller clips inside the same rectangle).
+pub fn choose_text_role(
+    assets: &TextUiAssets,
+    preferred: FontRole,
+    fallback: FontRole,
+    text: &str,
+    rect: Rect,
+    style: &TextStyle,
+) -> FontRole {
+    if text_role_fits_layout(assets, preferred, text, rect, style) {
+        return preferred;
+    }
+    if text_role_fits_layout(assets, fallback, text, rect, style) {
+        return fallback;
+    }
+    preferred
+}
+
+/// Overwrite confirmation Yes button rectangle for the given text scale.
+pub fn overwrite_yes_rect(scale: f32) -> Rect {
+    scaled_button_rect(OVERWRITE_YES_RECT, scale)
+}
+
+/// Overwrite confirmation No button rectangle for the given text scale.
+pub fn overwrite_no_rect(scale: f32) -> Rect {
+    scaled_button_rect(OVERWRITE_NO_RECT, scale)
+}
+
+/// Pause quit confirmation Yes button rectangle for the given text scale.
+pub fn pause_quit_yes_rect(scale: f32) -> Rect {
+    scaled_button_rect(PAUSE_QUIT_YES_RECT, scale)
+}
+
+/// Pause quit confirmation No button rectangle for the given text scale.
+pub fn pause_quit_no_rect(scale: f32) -> Rect {
+    scaled_button_rect(PAUSE_QUIT_NO_RECT, scale)
+}
+
+/// Full-screen header bottom used to place scaled list rows below the header.
+fn scaled_header_bottom(scale: f32) -> f32 {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        58.0
+    } else {
+        (22.0 + REF_MAIN_LINE * scale + REF_INTERFACE_LINE * scale + 4.0).min(90.0)
+    }
+}
+
+/// Options screen line rectangle for the given text scale.
+pub fn options_line_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return options_line_rect(index);
+    }
+    let step = (REF_INTERFACE_LINE * scale + 2.0).max(18.0);
+    let start = scaled_header_bottom(scale);
+    Rect::new(40.0, start + index as f32 * step, 560.0, step - 1.0)
+}
+
+fn inventory_rows_top(scale: f32) -> f32 {
+    if scale == 1.0 {
+        return 78.0;
+    }
+    (28.0 + (REF_MAIN_LINE + REF_INTERFACE_LINE) * scale + 2.0)
+        .max(78.0)
+        .min(96.0)
+}
+
+/// Number of visible inventory rows at the given text scale.
+pub fn inventory_visible_rows(scale: f32) -> usize {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return INVENTORY_VISIBLE_ROWS;
+    }
+    let step = (REF_INTERFACE_LINE * scale + 2.0).max(19.0);
+    let available = 344.0 - inventory_rows_top(scale);
+    ((available / step).floor() as usize).clamp(1, INVENTORY_VISIBLE_ROWS)
+}
+
+/// Inventory row rectangle for the given text scale.
+pub fn inventory_row_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return inventory_row_rect(index);
+    }
+    let step = (REF_INTERFACE_LINE * scale + 2.0).max(19.0);
+    let top = inventory_rows_top(scale);
+    let rows = inventory_visible_rows(scale);
+    let pitch = ((344.0 - top) / rows as f32).min(step.max(20.0));
+    Rect::new(
+        36.0,
+        top + index as f32 * pitch,
+        296.0,
+        (pitch - 1.0).max(18.0),
+    )
+}
+
+/// Inventory action button rectangle for the given text scale.
+pub fn inventory_action_button_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return inventory_action_button_rect(index);
+    }
+    let base = inventory_action_button_rect(index);
+    let height = (REF_INTERFACE_LINE * scale + 4.0)
+        .max(base.height)
+        .min(24.0);
+    Rect::new(
+        base.x,
+        (424.0 - height).max(base.y.min(398.0)),
+        base.width,
+        height,
+    )
+}
+
+fn slot_rows_top(scale: f32) -> f32 {
+    if scale == 1.0 {
+        return 78.0;
+    }
+    (20.0 + (REF_MAIN_LINE + REF_INTERFACE_LINE) * scale + 2.0).max(78.0)
+}
+
+/// Slot list row rectangle for the given text scale.
+pub fn slot_row_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return slot_row_rect(index);
+    }
+    let start = slot_rows_top(scale);
+    let content_height = (REF_MAIN_LINE + REF_INTERFACE_LINE) * scale;
+    let footer_y = SLOT_LIST_FOOTER_RECT.y;
+    let available = (footer_y - start - 2.0).max(content_height);
+    let pitch = (available / SLOT_ROW_MAX as f32)
+        .min(58.0)
+        .max(content_height);
+    let height = (pitch - 1.0).max(content_height).min(pitch);
+    Rect::new(40.0, start + index as f32 * pitch, 560.0, height)
+}
+
+/// Name and detail text rectangles inside a scaled slot row. Both rectangles
+/// lie fully within [`slot_row_rect_for`] at every supported scale.
+pub fn slot_row_text_rects_for(scale: f32, index: usize) -> (Rect, Rect) {
+    let scale = geometry_scale(scale);
+    let row = slot_row_rect_for(scale, index);
+    if scale == 1.0 {
+        return (
+            Rect::new(row.x + 82.0, row.y + 4.0, row.width - 200.0, 24.0),
+            Rect::new(row.x + 82.0, row.y + 28.0, row.width - 196.0, 18.0),
+        );
+    }
+    let name_lh = REF_MAIN_LINE * scale;
+    let detail_lh = REF_INTERFACE_LINE * scale;
+    let content_height = name_lh + detail_lh;
+    let top_pad = ((row.height - content_height) * 0.5).max(0.0);
+    let name = Rect::new(row.x + 82.0, row.y + top_pad, row.width - 200.0, name_lh);
+    let detail = Rect::new(row.x + 82.0, name.y + name_lh, row.width - 196.0, detail_lh);
+    (name, detail)
+}
+
+fn journal_fallback_rows_top(scale: f32) -> f32 {
+    if scale == 1.0 {
+        return 76.0;
+    }
+    (20.0 + (REF_MAIN_LINE + REF_INTERFACE_LINE) * scale + 2.0)
+        .max(76.0)
+        .min(88.0)
+}
+
+/// Number of visible journal entries for the given layout and text scale.
+pub fn journal_visible_entries(scale: f32, layout: JournalLayout) -> usize {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return JOURNAL_VISIBLE_ENTRIES;
+    }
+    let line = REF_JOURNAL_LINE * scale;
+    match layout {
+        JournalLayout::Fallback => {
+            let step = (line + 2.0).max(23.0);
+            let available = 424.0 - journal_fallback_rows_top(scale);
+            ((available / step).floor() as usize).clamp(1, JOURNAL_VISIBLE_ENTRIES)
+        }
+        JournalLayout::Vanilla => {
+            let step = (line + 2.0).max(19.0);
+            let available = JOURNAL_VANILLA_LIST_RECT.height;
+            ((available / step).floor() as usize).clamp(1, JOURNAL_VISIBLE_ENTRIES)
+        }
+    }
+}
+
+/// Fallback journal entry row rectangle for the given text scale.
+pub fn journal_entry_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return journal_entry_rect(index);
+    }
+    let step = (REF_JOURNAL_LINE * scale + 2.0).max(23.0);
+    Rect::new(
+        36.0,
+        journal_fallback_rows_top(scale) + index as f32 * step,
+        180.0,
+        step - 2.0,
+    )
+}
+
+/// Original `qst` journal entry row rectangle for the given text scale.
+pub fn journal_vanilla_entry_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return journal_vanilla_entry_rect(index);
+    }
+    let step = (REF_JOURNAL_LINE * scale + 2.0).max(19.0);
+    Rect::new(
+        JOURNAL_VANILLA_LIST_RECT.x,
+        JOURNAL_VANILLA_LIST_RECT.y + index as f32 * step,
+        JOURNAL_VANILLA_LIST_RECT.width,
+        step - 2.0,
+    )
+}
+
+/// Original `qst` journal Back button rectangle for the given text scale.
+pub fn journal_vanilla_back_rect(scale: f32) -> Rect {
+    scaled_button_rect(JOURNAL_VANILLA_BACK_RECT, scale)
+}
+
+/// Shop grid cell rectangle for the given text scale (grid remains 5 x 5).
+pub fn shop_grid_cell_rect_for(scale: f32, index: usize) -> Rect {
+    let _ = geometry_scale(scale);
+    shop_grid_cell_rect(index)
+}
+
+/// Shop action button rectangle for the given text scale.
+pub fn shop_action_button_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return shop_action_button_rect(index);
+    }
+    let pitch = (REF_INTERFACE_LINE * scale + 2.0).max(20.7);
+    let height = (pitch - 2.0).max(18.0);
+    let start = (SHOP_STATUS_RECT.y - 2.0 - pitch * SHOP_ACTION_BUTTON_COUNT as f32).max(200.0);
+    Rect::new(94.0, start + index as f32 * pitch, 112.0, height)
+}
+
+/// Pause menu item rectangle for the given text scale.
+pub fn pause_menu_item_rect_for(scale: f32, index: usize) -> Rect {
+    let _ = geometry_scale(scale);
+    pause_menu_item_rect(index)
+}
+
+/// Character stat row rectangle for the given text scale.
+pub fn character_stat_row_rect_for(scale: f32, index: usize) -> Rect {
+    let _ = geometry_scale(scale);
+    character_stat_row_rect(index)
+}
+
+/// Character stat minus button rectangle for the given text scale.
+pub fn character_stat_minus_rect_for(scale: f32, index: usize) -> Rect {
+    let row = character_stat_row_rect_for(scale, index);
+    Rect::new(row.x + 220.0, row.y + 6.0, 28.0, 24.0)
+}
+
+/// Character stat plus button rectangle for the given text scale.
+pub fn character_stat_plus_rect_for(scale: f32, index: usize) -> Rect {
+    let row = character_stat_row_rect_for(scale, index);
+    Rect::new(row.x + 312.0, row.y + 6.0, 28.0, 24.0)
+}
+
+/// Game-over prompt item rectangle for the given text scale.
+pub fn game_over_item_rect_for(scale: f32, index: usize) -> Rect {
+    let _ = geometry_scale(scale);
+    game_over_item_rect(index)
+}
 
 /// Top-right Back button on full-screen panels.
 pub const BACK_BUTTON_RECT: Rect = Rect::new(528.0, 26.0, 80.0, 24.0);
@@ -571,8 +1058,8 @@ fn draw_box(
     Ok(())
 }
 
-fn vcenter_rect(area: Rect, line_height: i32) -> Rect {
-    let height = line_height.max(1) as f32;
+fn vcenter_rect(area: Rect, line_height: f32) -> Rect {
+    let height = line_height.max(1.0);
     let y = area.y + ((area.height - height) * 0.5).max(0.0);
     Rect::new(area.x, y, area.width, height)
 }
@@ -600,7 +1087,21 @@ fn draw_text_vcenter(
     let Some(font) = assets.fonts.role(role, 640) else {
         return Ok(());
     };
-    let rect = vcenter_rect(area, font.line_height);
+    let rect = vcenter_rect(area, font.scaled_line_height());
+    draw_text(renderer, assets, role, text, rect, style)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_fitted_text(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    preferred: FontRole,
+    fallback: FontRole,
+    text: &str,
+    rect: Rect,
+    style: &TextStyle,
+) -> Result<(), TextError> {
+    let role = choose_text_role(assets, preferred, fallback, text, rect, style);
     draw_text(renderer, assets, role, text, rect, style)
 }
 
@@ -625,23 +1126,61 @@ fn draw_header(
     title: &str,
     subtitle: &str,
 ) -> Result<(), TextError> {
-    draw_text_vcenter(
+    let scale = assets.text_scale();
+    if scale == 1.0 {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            title,
+            Rect::new(34.0, 24.0, 480.0, 28.0),
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            subtitle,
+            Rect::new(34.0, 52.0, 480.0, 18.0),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    } else {
+        let main_lh = assets
+            .fonts
+            .role(FontRole::MainMenu, 640)
+            .map(|font| font.scaled_line_height())
+            .unwrap_or(REF_MAIN_LINE * scale);
+        let if_lh = assets
+            .fonts
+            .role(FontRole::Interface, 640)
+            .map(|font| font.scaled_line_height())
+            .unwrap_or(REF_INTERFACE_LINE * scale);
+        let title_y = 20.0;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            title,
+            Rect::new(34.0, title_y, 480.0, main_lh),
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            subtitle,
+            Rect::new(34.0, title_y + main_lh, 480.0, if_lh),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    draw_button(
         renderer,
         assets,
-        FontRole::MainMenu,
-        title,
-        Rect::new(34.0, 24.0, 480.0, 28.0),
-        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        back_button_rect(scale),
+        "Back",
+        false,
+        false,
     )?;
-    draw_text_vcenter(
-        renderer,
-        assets,
-        FontRole::Interface,
-        subtitle,
-        Rect::new(34.0, 52.0, 480.0, 18.0),
-        &TextStyle::left().with_color(UI_TEXT_NORMAL),
-    )?;
-    draw_button(renderer, assets, BACK_BUTTON_RECT, "Back", false, false)?;
     Ok(())
 }
 
@@ -669,10 +1208,28 @@ fn draw_button(
             UI_PLACEHOLDER_BORDER
         }),
     )?;
+    let scale = assets.text_scale();
+    let role = if scale > 1.0 {
+        let main_fits = assets
+            .fonts
+            .role(FontRole::MainMenu, 640)
+            .is_none_or(|font| font.scaled_line_height() <= rect.height + 0.5);
+        let interface_fits = assets
+            .fonts
+            .role(FontRole::Interface, 640)
+            .is_some_and(|font| font.scaled_line_height() <= rect.height + 0.5);
+        if !main_fits && interface_fits {
+            FontRole::Interface
+        } else {
+            FontRole::MainMenu
+        }
+    } else {
+        FontRole::MainMenu
+    };
     draw_text_vcenter(
         renderer,
         assets,
-        FontRole::MainMenu,
+        role,
         label,
         rect,
         &TextStyle::centered().with_color(if selected || hovered {
@@ -692,6 +1249,7 @@ fn draw_confirm_popup(
     no_rect: Rect,
     yes_selected: bool,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
     renderer
         .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 160))
         .map_err(renderer_error)?;
@@ -701,14 +1259,28 @@ fn draw_confirm_popup(
         Color::rgba(14, 12, 18, 248),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
-    draw_text_vcenter(
-        renderer,
-        assets,
-        FontRole::MainMenu,
-        prompt,
-        Rect::new(panel.x + 12.0, panel.y + 14.0, panel.width - 24.0, 30.0),
-        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
-    )?;
+    let prompt_style = TextStyle::centered().with_color(UI_TEXT_SELECTED);
+    if scale == 1.0 {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            prompt,
+            Rect::new(panel.x + 12.0, panel.y + 14.0, panel.width - 24.0, 30.0),
+            &prompt_style,
+        )?;
+    } else {
+        let prompt_rect = confirm_prompt_rect(scale, panel, yes_rect, no_rect);
+        draw_fitted_text(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            FontRole::Interface,
+            prompt,
+            prompt_rect,
+            &prompt_style,
+        )?;
+    }
     draw_button(renderer, assets, yes_rect, "Yes", yes_selected, false)?;
     draw_button(renderer, assets, no_rect, "No", !yes_selected, false)
 }
@@ -721,8 +1293,18 @@ pub fn draw_slot_list_screen(
 ) -> Result<(), TextError> {
     draw_screen_background(renderer)?;
     draw_header(renderer, assets, &view.title, &view.subtitle)?;
+    let scale = assets.text_scale();
+    let aux_lh = (REF_INTERFACE_LINE * scale).max(18.0);
     for (index, row) in view.rows.iter().take(SLOT_ROW_MAX).enumerate() {
-        let rect = slot_row_rect(index);
+        let rect = slot_row_rect_for(scale, index);
+        let (name_rect, detail_rect) = slot_row_text_rects_for(scale, index);
+        let aux_y = if scale == 1.0 {
+            rect.y + 6.0
+        } else {
+            (name_rect.y + (name_rect.height - aux_lh) * 0.5)
+                .max(rect.y)
+                .min(rect.bottom() - aux_lh)
+        };
         let active = row.selected || row.hovered;
         draw_box(
             renderer,
@@ -745,7 +1327,7 @@ pub fn draw_slot_list_screen(
             assets,
             FontRole::Interface,
             &row.slot_label,
-            Rect::new(rect.x + 10.0, rect.y + 6.0, 66.0, 18.0),
+            Rect::new(rect.x + 10.0, aux_y, 66.0, aux_lh),
             &TextStyle::left().with_color(if row.selected {
                 UI_TEXT_SELECTED
             } else {
@@ -762,7 +1344,7 @@ pub fn draw_slot_list_screen(
             assets,
             FontRole::MainMenu,
             &row.name,
-            Rect::new(rect.x + 82.0, rect.y + 4.0, rect.width - 200.0, 24.0),
+            name_rect,
             &TextStyle::left().with_color(name_color),
         )?;
         draw_text_vcenter(
@@ -770,7 +1352,7 @@ pub fn draw_slot_list_screen(
             assets,
             FontRole::Interface,
             &row.details,
-            Rect::new(rect.x + 82.0, rect.y + 28.0, rect.width - 196.0, 18.0),
+            detail_rect,
             &TextStyle::left().with_color(if row.selected {
                 UI_TEXT_NORMAL
             } else {
@@ -787,7 +1369,7 @@ pub fn draw_slot_list_screen(
             assets,
             FontRole::Interface,
             &row.status,
-            Rect::new(rect.right() - 108.0, rect.y + 6.0, 98.0, 18.0),
+            Rect::new(rect.right() - 108.0, aux_y, 98.0, aux_lh),
             &TextStyle::right().with_color(status_color),
         )?;
     }
@@ -812,8 +1394,8 @@ pub fn draw_slot_list_screen(
             assets,
             OVERWRITE_PANEL_RECT,
             &confirm.prompt,
-            OVERWRITE_YES_RECT,
-            OVERWRITE_NO_RECT,
+            overwrite_yes_rect(scale),
+            overwrite_no_rect(scale),
             confirm.yes_selected,
         )?;
     }
@@ -826,47 +1408,68 @@ fn draw_name_entry_popup(
     assets: &TextUiAssets,
     entry: &SlotNameEntryView,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
+    let panel = name_entry_panel_rect(scale);
     renderer
         .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 160))
         .map_err(renderer_error)?;
     draw_box(
         renderer,
-        NAME_ENTRY_PANEL_RECT,
+        panel,
         Color::rgba(14, 12, 18, 248),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
-    draw_text_vcenter(
-        renderer,
-        assets,
-        FontRole::MainMenu,
-        "Save name",
-        Rect::new(
-            NAME_ENTRY_PANEL_RECT.x + 12.0,
-            NAME_ENTRY_PANEL_RECT.y + 12.0,
-            NAME_ENTRY_PANEL_RECT.width - 24.0,
-            28.0,
-        ),
-        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
-    )?;
-    draw_text_vcenter(
-        renderer,
-        assets,
-        FontRole::Interface,
-        &entry.slot_label,
-        Rect::new(
-            NAME_ENTRY_PANEL_RECT.x + 16.0,
-            NAME_ENTRY_PANEL_RECT.y + 44.0,
-            NAME_ENTRY_PANEL_RECT.width - 32.0,
-            20.0,
-        ),
-        &TextStyle::centered().with_color(UI_TEXT_NORMAL),
-    )?;
-    let field = Rect::new(
-        NAME_ENTRY_PANEL_RECT.x + 20.0,
-        NAME_ENTRY_PANEL_RECT.y + 70.0,
-        NAME_ENTRY_PANEL_RECT.width - 40.0,
-        28.0,
-    );
+    if scale == 1.0 {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            "Save name",
+            Rect::new(panel.x + 12.0, panel.y + 12.0, panel.width - 24.0, 28.0),
+            &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+        )?;
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &entry.slot_label,
+            Rect::new(panel.x + 16.0, panel.y + 44.0, panel.width - 32.0, 20.0),
+            &TextStyle::centered().with_color(UI_TEXT_NORMAL),
+        )?;
+    } else {
+        let main_lh = REF_MAIN_LINE * scale;
+        let interface_lh = REF_INTERFACE_LINE * scale;
+        let title_y = panel.y + 8.0;
+        let slot_y = title_y + main_lh + 2.0;
+        let title_style = TextStyle::centered().with_color(UI_TEXT_SELECTED);
+        draw_fitted_text(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            FontRole::Interface,
+            "Save name",
+            Rect::new(panel.x + 12.0, title_y, panel.width - 24.0, main_lh),
+            &title_style,
+        )?;
+        let slot_style = TextStyle::centered().with_color(UI_TEXT_NORMAL);
+        draw_fitted_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            FontRole::Interface,
+            &entry.slot_label,
+            Rect::new(panel.x + 16.0, slot_y, panel.width - 32.0, interface_lh),
+            &slot_style,
+        )?;
+    }
+    let field_y = if scale == 1.0 {
+        panel.y + 70.0
+    } else {
+        let main_lh = REF_MAIN_LINE * scale;
+        let interface_lh = REF_INTERFACE_LINE * scale;
+        panel.y + 8.0 + main_lh + 2.0 + interface_lh + 6.0
+    };
+    let field = Rect::new(panel.x + 20.0, field_y, panel.width - 40.0, 28.0);
     draw_box(
         renderer,
         field,
@@ -890,17 +1493,14 @@ fn draw_name_entry_popup(
         "Type a name ({} max), Enter: confirm, Backspace: delete, Esc: cancel",
         entry.max_len
     );
-    draw_text(
+    let hint_rect = name_entry_hint_rect(scale);
+    draw_fitted_text(
         renderer,
         assets,
         FontRole::Interface,
+        FontRole::Interface,
         &hint,
-        Rect::new(
-            NAME_ENTRY_PANEL_RECT.x + 16.0,
-            NAME_ENTRY_PANEL_RECT.y + 108.0,
-            NAME_ENTRY_PANEL_RECT.width - 32.0,
-            58.0,
-        ),
+        hint_rect,
         &TextStyle::centered().with_color(UI_TEXT_NORMAL),
     )
 }
@@ -913,8 +1513,9 @@ pub fn draw_options_screen(
 ) -> Result<(), TextError> {
     draw_screen_background(renderer)?;
     draw_header(renderer, assets, &view.title, &view.subtitle)?;
+    let scale = assets.text_scale();
     for (index, line) in view.lines.iter().take(OPTIONS_VISIBLE_LINES).enumerate() {
-        let rect = options_line_rect(index);
+        let rect = options_line_rect_for(scale, index);
         if line.heading {
             draw_text_vcenter(
                 renderer,
@@ -986,18 +1587,40 @@ pub fn draw_inventory_screen(
     renderer
         .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
         .map_err(renderer_error)?;
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_INTERFACE_LINE * scale);
     draw_box(
         renderer,
         INVENTORY_PANEL_RECT,
         Color::rgba(14, 12, 18, 244),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let (title_rect, subtitle_rect) = if scale == 1.0 {
+        (
+            Rect::new(36.0, 30.0, 460.0, 24.0),
+            Rect::new(36.0, 54.0, 470.0, 18.0),
+        )
+    } else {
+        (
+            Rect::new(36.0, 28.0, 460.0, main_lh),
+            Rect::new(36.0, 28.0 + main_lh, 470.0, interface_lh),
+        )
+    };
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &view.title,
-        Rect::new(36.0, 30.0, 460.0, 24.0),
+        title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     draw_text_vcenter(
@@ -1005,22 +1628,30 @@ pub fn draw_inventory_screen(
         assets,
         FontRole::Interface,
         &view.subtitle,
-        Rect::new(36.0, 54.0, 470.0, 18.0),
+        subtitle_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
-    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    draw_button(
+        renderer,
+        assets,
+        overlay_close_rect(scale),
+        "Close",
+        false,
+        false,
+    )?;
+    let visible_rows = inventory_visible_rows(scale);
     if view.rows.is_empty() {
         draw_text_vcenter(
             renderer,
             assets,
             FontRole::Interface,
             "(empty)",
-            inventory_row_rect(0),
+            inventory_row_rect_for(scale, 0),
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
     }
-    for (index, row) in view.rows.iter().take(INVENTORY_VISIBLE_ROWS).enumerate() {
-        let rect = inventory_row_rect(index);
+    for (index, row) in view.rows.iter().take(visible_rows).enumerate() {
+        let rect = inventory_row_rect_for(scale, index);
         if row.selected || row.hovered {
             draw_box(
                 renderer,
@@ -1063,13 +1694,25 @@ pub fn draw_inventory_screen(
         Color::rgba(8, 8, 12, 235),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
-    let shown_detail_lines = view.detail_lines.len().min(12);
-    for (index, line) in view.detail_lines.iter().take(12).enumerate() {
+    let tooltip_lh = assets
+        .fonts
+        .role(FontRole::Tooltip, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_TOOLTIP_LINE * scale);
+    let detail_step = if scale == 1.0 { 18.0 } else { tooltip_lh + 2.0 };
+    let detail_height = if scale == 1.0 { 18.0 } else { tooltip_lh };
+    let detail_capacity = if scale == 1.0 {
+        12
+    } else {
+        (((INVENTORY_DETAIL_RECT.height - 10.0) / detail_step).floor() as usize).clamp(1, 12)
+    };
+    let shown_detail_lines = view.detail_lines.len().min(detail_capacity);
+    for (index, line) in view.detail_lines.iter().take(detail_capacity).enumerate() {
         let rect = Rect::new(
             INVENTORY_DETAIL_RECT.x + 6.0,
-            INVENTORY_DETAIL_RECT.y + 5.0 + index as f32 * 18.0,
+            INVENTORY_DETAIL_RECT.y + 5.0 + index as f32 * detail_step,
             INVENTORY_DETAIL_RECT.width - 12.0,
-            18.0,
+            detail_height,
         );
         let resolved = assets.localizer.resolve(line);
         draw_text_vcenter(
@@ -1088,9 +1731,10 @@ pub fn draw_inventory_screen(
     if !view.description.trim().is_empty() {
         let description_rect = Rect::new(
             INVENTORY_DETAIL_RECT.x + 6.0,
-            INVENTORY_DETAIL_RECT.y + 5.0 + shown_detail_lines as f32 * 18.0 + 2.0,
+            INVENTORY_DETAIL_RECT.y + 5.0 + shown_detail_lines as f32 * detail_step + 2.0,
             INVENTORY_DETAIL_RECT.width - 12.0,
-            (INVENTORY_DETAIL_RECT.height - 5.0 - shown_detail_lines as f32 * 18.0 - 10.0).max(0.0),
+            (INVENTORY_DETAIL_RECT.height - 5.0 - shown_detail_lines as f32 * detail_step - 10.0)
+                .max(0.0),
         );
         if !description_rect.is_empty() {
             let resolved = assets.localizer.resolve(&view.description);
@@ -1110,6 +1754,11 @@ pub fn draw_inventory_screen(
         Color::rgba(8, 8, 12, 235),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let equipped_label_lh = assets
+        .fonts
+        .role(FontRole::InterfaceSelected, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(interface_lh);
     draw_text_vcenter(
         renderer,
         assets,
@@ -1123,13 +1772,38 @@ pub fn draw_inventory_screen(
         ),
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
-    for (index, line) in view.equipped_lines.iter().take(3).enumerate() {
-        let rect = Rect::new(
-            INVENTORY_EQUIPPED_RECT.x + 6.0,
-            INVENTORY_EQUIPPED_RECT.y + 14.0 + index as f32 * 11.0,
-            INVENTORY_EQUIPPED_RECT.width - 12.0,
-            11.0,
-        );
+    let equipped_step = if scale == 1.0 {
+        11.0
+    } else {
+        interface_lh + 1.0
+    };
+    let equipped_capacity = if scale == 1.0 {
+        3
+    } else {
+        let avail = INVENTORY_EQUIPPED_RECT.height - equipped_label_lh - 2.0;
+        ((avail / equipped_step).floor() as usize).clamp(1, 3)
+    };
+    for (index, line) in view
+        .equipped_lines
+        .iter()
+        .take(equipped_capacity)
+        .enumerate()
+    {
+        let rect = if scale == 1.0 {
+            Rect::new(
+                INVENTORY_EQUIPPED_RECT.x + 6.0,
+                INVENTORY_EQUIPPED_RECT.y + 14.0 + index as f32 * 11.0,
+                INVENTORY_EQUIPPED_RECT.width - 12.0,
+                11.0,
+            )
+        } else {
+            Rect::new(
+                INVENTORY_EQUIPPED_RECT.x + 6.0,
+                INVENTORY_EQUIPPED_RECT.y + equipped_label_lh + index as f32 * equipped_step,
+                INVENTORY_EQUIPPED_RECT.width - 12.0,
+                interface_lh,
+            )
+        };
         draw_text_vcenter(
             renderer,
             assets,
@@ -1139,11 +1813,16 @@ pub fn draw_inventory_screen(
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
     }
-    for (index, button) in view.action_buttons.iter().enumerate() {
+    for (index, button) in view
+        .action_buttons
+        .iter()
+        .take(INVENTORY_ACTION_BUTTON_COUNT)
+        .enumerate()
+    {
         draw_button(
             renderer,
             assets,
-            inventory_action_button_rect(index),
+            inventory_action_button_rect_for(scale, index),
             &button.label,
             false,
             button.hovered,
@@ -1169,7 +1848,7 @@ pub fn draw_inventory_screen(
     )
 }
 
-fn draw_shop_fallback_background(renderer: &mut Renderer) -> Result<(), TextError> {
+fn draw_shop_fallback_background(renderer: &mut Renderer, scale: f32) -> Result<(), TextError> {
     renderer
         .draw_ui_rect(SCREEN_RECT, SCREEN_BG)
         .map_err(renderer_error)?;
@@ -1182,7 +1861,7 @@ fn draw_shop_fallback_background(renderer: &mut Renderer) -> Result<(), TextErro
     for index in 0..SHOP_VISIBLE_ROWS {
         draw_box(
             renderer,
-            shop_grid_cell_rect(index),
+            shop_grid_cell_rect_for(scale, index),
             ROW_NORMAL_FILL,
             Some(UI_PLACEHOLDER_BORDER),
         )?;
@@ -1190,7 +1869,7 @@ fn draw_shop_fallback_background(renderer: &mut Renderer) -> Result<(), TextErro
     for index in 0..SHOP_ACTION_BUTTON_COUNT {
         draw_box(
             renderer,
-            shop_action_button_rect(index),
+            shop_action_button_rect_for(scale, index),
             ROW_NORMAL_FILL,
             Some(UI_PLACEHOLDER_BORDER),
         )?;
@@ -1241,15 +1920,15 @@ pub fn draw_shop_screen(
     assets: &TextUiAssets,
     view: &ShopScreenView,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
     let has_background = if let Some(texture) = assets.trade_background {
         let quad = Quad::textured(texture, SCREEN_RECT).with_uv(UvRect::FULL);
         renderer.draw_ui_quad(&quad).map_err(renderer_error)?;
         true
     } else {
-        draw_shop_fallback_background(renderer)?;
+        draw_shop_fallback_background(renderer, scale)?;
         false
     };
-
     match assets.portrait_texture(renderer, view.portrait.as_deref()) {
         Some(texture) => {
             let quad = Quad::textured(texture, SHOP_PORTRAIT_RECT).with_uv(UvRect::FULL);
@@ -1264,7 +1943,7 @@ pub fn draw_shop_screen(
     }
 
     for (index, row) in view.rows.iter().take(SHOP_VISIBLE_ROWS).enumerate() {
-        let rect = shop_grid_cell_rect(index);
+        let rect = shop_grid_cell_rect_for(scale, index);
         let active = row.selected || row.hovered;
         if active {
             draw_box(
@@ -1317,7 +1996,7 @@ pub fn draw_shop_screen(
         .take(SHOP_ACTION_BUTTON_COUNT)
         .enumerate()
     {
-        let rect = shop_action_button_rect(index);
+        let rect = shop_action_button_rect_for(scale, index);
         let active = button.selected || button.hovered;
         if active {
             draw_box(
@@ -1350,7 +2029,11 @@ pub fn draw_shop_screen(
         )?;
     }
 
-    let gold_width = 58.0;
+    let gold_width = if scale == 1.0 {
+        58.0
+    } else {
+        (58.0 * scale).min(120.0)
+    };
     let gold_rect = Rect::new(
         SHOP_STATUS_RECT.right() - gold_width - 3.0,
         SHOP_STATUS_RECT.y,
@@ -1408,18 +2091,42 @@ pub fn draw_character_screen(
     renderer
         .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
         .map_err(renderer_error)?;
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_INTERFACE_LINE * scale);
     draw_box(
         renderer,
         CHARACTER_PANEL_RECT,
         Color::rgba(14, 12, 18, 244),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let (title_rect, subtitle_rect, level_rect) = if scale == 1.0 {
+        (
+            Rect::new(36.0, 30.0, 460.0, 24.0),
+            Rect::new(36.0, 54.0, 470.0, 18.0),
+            Rect::new(36.0, 82.0, 540.0, 18.0),
+        )
+    } else {
+        (
+            Rect::new(36.0, 28.0, 460.0, main_lh),
+            Rect::new(36.0, 28.0 + main_lh, 470.0, interface_lh),
+            Rect::new(36.0, 28.0 + main_lh + interface_lh, 540.0, interface_lh),
+        )
+    };
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &view.title,
-        Rect::new(36.0, 30.0, 460.0, 24.0),
+        title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     draw_text_vcenter(
@@ -1427,10 +2134,17 @@ pub fn draw_character_screen(
         assets,
         FontRole::Interface,
         &view.subtitle,
-        Rect::new(36.0, 54.0, 470.0, 18.0),
+        subtitle_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
-    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    draw_button(
+        renderer,
+        assets,
+        overlay_close_rect(scale),
+        "Close",
+        false,
+        false,
+    )?;
     draw_text_vcenter(
         renderer,
         assets,
@@ -1439,7 +2153,7 @@ pub fn draw_character_screen(
             "Level {}  XP {}  Points: {}",
             view.level_text, view.experience_text, view.points_text
         ),
-        Rect::new(36.0, 82.0, 540.0, 18.0),
+        level_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     for (index, row) in view
@@ -1448,7 +2162,7 @@ pub fn draw_character_screen(
         .take(CHARACTER_STAT_ROW_COUNT)
         .enumerate()
     {
-        let rect = character_stat_row_rect(index);
+        let rect = character_stat_row_rect_for(scale, index);
         if row.selected || row.hovered {
             draw_box(
                 renderer,
@@ -1485,7 +2199,7 @@ pub fn draw_character_screen(
         draw_button(
             renderer,
             assets,
-            character_stat_minus_rect(index),
+            character_stat_minus_rect_for(scale, index),
             "-",
             false,
             row.selected && row.can_decrement,
@@ -1493,7 +2207,7 @@ pub fn draw_character_screen(
         draw_button(
             renderer,
             assets,
-            character_stat_plus_rect(index),
+            character_stat_plus_rect_for(scale, index),
             "+",
             false,
             row.selected && row.can_increment,
@@ -1546,6 +2260,11 @@ pub fn draw_character_screen(
     if let Some(seculorum) = &view.seculorum_text {
         vitals.push(format!("Seculorum: {seculorum}"));
     }
+    let vitals_step = if scale == 1.0 {
+        20.0
+    } else {
+        (interface_lh + 1.0).max(20.0)
+    };
     for (index, line) in vitals.iter().enumerate() {
         draw_text_vcenter(
             renderer,
@@ -1554,7 +2273,7 @@ pub fn draw_character_screen(
             line,
             Rect::new(
                 CHARACTER_VITALS_RECT.x + 8.0,
-                CHARACTER_VITALS_RECT.y + 5.0 + index as f32 * 20.0,
+                CHARACTER_VITALS_RECT.y + 5.0 + index as f32 * vitals_step,
                 CHARACTER_VITALS_RECT.width - 16.0,
                 18.0,
             ),
@@ -1596,27 +2315,50 @@ pub fn draw_game_over_screen(
         Color::rgba(14, 10, 12, 248),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
+    let title_rect = if scale == 1.0 {
+        Rect::new(180.0, 120.0, 280.0, 28.0)
+    } else {
+        Rect::new(180.0, 116.0, 280.0, main_lh)
+    };
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &view.title,
-        Rect::new(180.0, 120.0, 280.0, 28.0),
+        title_rect,
         &TextStyle::centered().with_color(SCREEN_TEXT_ERROR),
     )?;
+    let body_rect = if scale == 1.0 {
+        Rect::new(190.0, 154.0, 260.0, 54.0)
+    } else {
+        let top = title_rect.bottom() + 2.0;
+        let height = (view
+            .items
+            .first()
+            .map(|_| game_over_item_rect_for(scale, 0).y - top - 2.0))
+        .unwrap_or(54.0)
+        .max(20.0);
+        Rect::new(190.0, top, 260.0, height)
+    };
     draw_text(
         renderer,
         assets,
         FontRole::Interface,
         &view.body,
-        Rect::new(190.0, 154.0, 260.0, 54.0),
+        body_rect,
         &TextStyle::centered().with_color(UI_TEXT_NORMAL),
     )?;
     for (index, item) in view.items.iter().enumerate() {
         draw_button(
             renderer,
             assets,
-            game_over_item_rect(index),
+            game_over_item_rect_for(scale, index),
             &item.label,
             item.selected,
             item.hovered,
@@ -1682,15 +2424,39 @@ fn journal_text_role(assets: &TextUiAssets) -> FontRole {
     }
 }
 
-fn journal_body_rect(layout: JournalLayout) -> Rect {
+fn journal_body_rect(layout: JournalLayout, scale: f32) -> Rect {
+    let scale = geometry_scale(scale);
+    if scale == 1.0 {
+        return match layout {
+            JournalLayout::Fallback => Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                JOURNAL_BODY_RECT.y + 34.0,
+                JOURNAL_BODY_RECT.width - 16.0,
+                JOURNAL_BODY_RECT.height - 42.0,
+            ),
+            JournalLayout::Vanilla => JOURNAL_VANILLA_BODY_RECT,
+        };
+    }
+    let main_lh = REF_MAIN_LINE * scale;
     match layout {
-        JournalLayout::Fallback => Rect::new(
-            JOURNAL_BODY_RECT.x + 8.0,
-            JOURNAL_BODY_RECT.y + 34.0,
-            JOURNAL_BODY_RECT.width - 16.0,
-            JOURNAL_BODY_RECT.height - 42.0,
-        ),
-        JournalLayout::Vanilla => JOURNAL_VANILLA_BODY_RECT,
+        JournalLayout::Fallback => {
+            let body_top = JOURNAL_BODY_RECT.y + 6.0 + main_lh + 2.0;
+            Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                body_top,
+                JOURNAL_BODY_RECT.width - 16.0,
+                (JOURNAL_BODY_RECT.bottom() - 8.0 - body_top).max(0.0),
+            )
+        }
+        JournalLayout::Vanilla => {
+            let body_top = JOURNAL_VANILLA_DETAIL_RECT.y + 6.0 + main_lh + 2.0;
+            Rect::new(
+                JOURNAL_VANILLA_DETAIL_RECT.x + 8.0,
+                body_top,
+                JOURNAL_VANILLA_DETAIL_RECT.width - 24.0,
+                (JOURNAL_VANILLA_DETAIL_RECT.bottom() - 8.0 - body_top).max(0.0),
+            )
+        }
     }
 }
 
@@ -1700,6 +2466,20 @@ fn journal_body_style() -> TextStyle {
         .with_extra_leading(2)
 }
 
+/// Darken a journal text tint for the opt-in contrast option while keeping
+/// vertex alpha. Default contrast leaves colors unchanged.
+fn journal_contrast_color(assets: &TextUiAssets, color: Color) -> Color {
+    if !assets.text_contrast() {
+        return color;
+    }
+    Color::rgba(
+        (u16::from(color.r) * 96 / 255) as u8,
+        (u16::from(color.g) * 96 / 255) as u8,
+        (u16::from(color.b) * 96 / 255) as u8,
+        color.a,
+    )
+}
+
 fn journal_scrolled_body(
     assets: &TextUiAssets,
     layout: JournalLayout,
@@ -1707,7 +2487,7 @@ fn journal_scrolled_body(
     scroll: usize,
 ) -> Option<(ScrolledTextLayout, Rect)> {
     let font = assets.fonts.role(journal_text_role(assets), 640)?;
-    let rect = journal_body_rect(layout);
+    let rect = journal_body_rect(layout, assets.text_scale());
     if rect.is_empty() {
         return None;
     }
@@ -1717,7 +2497,11 @@ fn journal_scrolled_body(
     } else {
         resolved.as_ref()
     };
-    let scrolled = layout_text_scrolled(font, body, rect, &journal_body_style(), scroll);
+    let mut style = journal_body_style();
+    if layout == JournalLayout::Vanilla {
+        style.color = journal_contrast_color(assets, style.color);
+    }
+    let scrolled = layout_text_scrolled(font, body, rect, &style, scroll);
     Some((scrolled, rect))
 }
 
@@ -1745,7 +2529,7 @@ fn draw_strike_through(
     let Some(font) = assets.fonts.role(role, 640) else {
         return Ok(());
     };
-    let line_rect = vcenter_rect(area, font.line_height);
+    let line_rect = vcenter_rect(area, font.scaled_line_height());
     let width = measure_line(font, text, style).min(area.width.max(0.0));
     if width <= 0.0 || line_rect.height <= 0.0 {
         return Ok(());
@@ -1796,13 +2580,42 @@ fn draw_journal_vanilla(
     assets: &TextUiAssets,
     view: &JournalScreenView,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_INTERFACE_LINE * scale);
+    let (title_rect, subtitle_rect, detail_title_rect) = if scale == 1.0 {
+        (
+            JOURNAL_VANILLA_TITLE_RECT,
+            JOURNAL_VANILLA_SUBTITLE_RECT,
+            JOURNAL_VANILLA_DETAIL_TITLE_RECT,
+        )
+    } else {
+        (
+            Rect::new(112.0, 4.0, 400.0, main_lh),
+            Rect::new(112.0, 4.0 + main_lh, 420.0, interface_lh),
+            Rect::new(
+                JOURNAL_VANILLA_DETAIL_RECT.x + 8.0,
+                JOURNAL_VANILLA_DETAIL_RECT.y + 6.0,
+                JOURNAL_VANILLA_DETAIL_RECT.width - 16.0,
+                main_lh,
+            ),
+        )
+    };
     let title = journal_title(assets, view);
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &title,
-        JOURNAL_VANILLA_TITLE_RECT,
+        title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     if !view.subtitle.trim().is_empty() {
@@ -1811,7 +2624,7 @@ fn draw_journal_vanilla(
             assets,
             FontRole::Interface,
             &view.subtitle,
-            JOURNAL_VANILLA_SUBTITLE_RECT,
+            subtitle_rect,
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
     }
@@ -1821,18 +2634,14 @@ fn draw_journal_vanilla(
         assets,
         FontRole::Interface,
         &back,
-        JOURNAL_VANILLA_BACK_RECT,
+        journal_vanilla_back_rect(scale),
         &TextStyle::centered().with_color(UI_TEXT_SELECTED),
     )?;
 
     let entry_role = journal_text_role(assets);
-    for (index, entry) in view
-        .entries
-        .iter()
-        .take(JOURNAL_VISIBLE_ENTRIES)
-        .enumerate()
-    {
-        let rect = journal_vanilla_entry_rect(index);
+    let visible_entries = journal_visible_entries(scale, JournalLayout::Vanilla);
+    for (index, entry) in view.entries.iter().take(visible_entries).enumerate() {
+        let rect = journal_vanilla_entry_rect_for(scale, index);
         if entry.selected {
             renderer
                 .draw_ui_rect(rect, JOURNAL_SELECTED_FILL)
@@ -1849,12 +2658,17 @@ fn draw_journal_vanilla(
             rect.height,
         );
         let resolved = assets.localizer.resolve(&entry.title);
-        let color = if entry.selected {
+        let base_color = if entry.selected {
             UI_TEXT_SELECTED
         } else if entry.completed {
             SCREEN_TEXT_MUTED
         } else {
             UI_TEXT_NORMAL
+        };
+        let color = if entry.selected {
+            base_color
+        } else {
+            journal_contrast_color(assets, base_color)
         };
         let style = TextStyle::left().with_color(color);
         draw_text_vcenter(renderer, assets, entry_role, &resolved, text_rect, &style)?;
@@ -1886,7 +2700,7 @@ fn draw_journal_vanilla(
             assets,
             FontRole::MainMenu,
             &resolved_title,
-            JOURNAL_VANILLA_DETAIL_TITLE_RECT,
+            detail_title_rect,
             &title_style,
         )?;
         if view.body_completed {
@@ -1895,20 +2709,21 @@ fn draw_journal_vanilla(
                 assets,
                 FontRole::MainMenu,
                 &resolved_title,
-                JOURNAL_VANILLA_DETAIL_TITLE_RECT,
+                detail_title_rect,
                 &title_style,
             )?;
         }
-        if let Some((scrolled, _)) =
+        if let Some((scrolled, body_rect)) =
             journal_scrolled_body(assets, JournalLayout::Vanilla, view, view.body_scroll)
         {
-            draw_layout(renderer, &assets.atlas, &scrolled.layout).map_err(renderer_error)?;
-            let track = Rect::new(
-                detail.right() - 7.0,
-                JOURNAL_VANILLA_BODY_RECT.y,
-                3.0,
-                JOURNAL_VANILLA_BODY_RECT.height,
-            );
+            draw_layout_with_options(
+                renderer,
+                &assets.atlas,
+                &scrolled.layout,
+                assets.text_contrast(),
+            )
+            .map_err(renderer_error)?;
+            let track = Rect::new(detail.right() - 7.0, body_rect.y, 3.0, body_rect.height);
             draw_journal_scrollbar(renderer, track, &scrolled)?;
         }
     }
@@ -1934,6 +2749,17 @@ fn draw_journal_fallback(
     assets: &TextUiAssets,
     view: &JournalScreenView,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_INTERFACE_LINE * scale);
     renderer
         .draw_ui_rect(SCREEN_RECT, Color::rgba(0, 0, 0, 120))
         .map_err(renderer_error)?;
@@ -1943,13 +2769,36 @@ fn draw_journal_fallback(
         Color::rgba(14, 12, 18, 244),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let (title_rect, subtitle_rect, body_title_rect) = if scale == 1.0 {
+        (
+            Rect::new(36.0, 30.0, 460.0, 24.0),
+            Rect::new(36.0, 54.0, 470.0, 18.0),
+            Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                JOURNAL_BODY_RECT.y + 6.0,
+                JOURNAL_BODY_RECT.width - 16.0,
+                24.0,
+            ),
+        )
+    } else {
+        (
+            Rect::new(36.0, 20.0, 460.0, main_lh),
+            Rect::new(36.0, 20.0 + main_lh, 470.0, interface_lh),
+            Rect::new(
+                JOURNAL_BODY_RECT.x + 8.0,
+                JOURNAL_BODY_RECT.y + 6.0,
+                JOURNAL_BODY_RECT.width - 16.0,
+                main_lh,
+            ),
+        )
+    };
     let title = journal_title(assets, view);
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &title,
-        Rect::new(36.0, 30.0, 460.0, 24.0),
+        title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     draw_text_vcenter(
@@ -1957,18 +2806,21 @@ fn draw_journal_fallback(
         assets,
         FontRole::Interface,
         &view.subtitle,
-        Rect::new(36.0, 54.0, 470.0, 18.0),
+        subtitle_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
-    draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    draw_button(
+        renderer,
+        assets,
+        overlay_close_rect(scale),
+        "Close",
+        false,
+        false,
+    )?;
     let entry_role = journal_text_role(assets);
-    for (index, entry) in view
-        .entries
-        .iter()
-        .take(JOURNAL_VISIBLE_ENTRIES)
-        .enumerate()
-    {
-        let rect = journal_entry_rect(index);
+    let visible_entries = journal_visible_entries(scale, JournalLayout::Fallback);
+    for (index, entry) in view.entries.iter().take(visible_entries).enumerate() {
+        let rect = journal_entry_rect_for(scale, index);
         if entry.selected || entry.hovered {
             draw_box(
                 renderer,
@@ -1992,14 +2844,16 @@ fn draw_journal_fallback(
             (rect.width - 8.0).max(0.0),
             rect.height,
         );
-        let color = if entry.selected {
+        let base_color = if entry.selected {
             UI_TEXT_SELECTED
         } else if entry.completed {
             SCREEN_TEXT_MUTED
         } else {
             UI_TEXT_NORMAL
         };
-        let style = TextStyle::left().with_color(color);
+        // The fallback panel is already dark; keep original white/selected tints
+        // and rely on the opt-in outline pass for contrast.
+        let style = TextStyle::left().with_color(base_color);
         draw_text_vcenter(
             renderer,
             assets,
@@ -2041,19 +2895,13 @@ fn draw_journal_fallback(
         )?;
     } else {
         let resolved_body_title = assets.localizer.resolve(&view.body_title);
-        let title_rect = Rect::new(
-            JOURNAL_BODY_RECT.x + 8.0,
-            JOURNAL_BODY_RECT.y + 6.0,
-            JOURNAL_BODY_RECT.width - 16.0,
-            24.0,
-        );
         let title_style = TextStyle::left().with_color(UI_TEXT_SELECTED);
         draw_text_vcenter(
             renderer,
             assets,
             FontRole::MainMenu,
             &resolved_body_title,
-            title_rect,
+            body_title_rect,
             &title_style,
         )?;
         if view.body_completed {
@@ -2062,14 +2910,20 @@ fn draw_journal_fallback(
                 assets,
                 FontRole::MainMenu,
                 &resolved_body_title,
-                title_rect,
+                body_title_rect,
                 &title_style,
             )?;
         }
         if let Some((scrolled, body_rect)) =
             journal_scrolled_body(assets, JournalLayout::Fallback, view, view.body_scroll)
         {
-            draw_layout(renderer, &assets.atlas, &scrolled.layout).map_err(renderer_error)?;
+            draw_layout_with_options(
+                renderer,
+                &assets.atlas,
+                &scrolled.layout,
+                assets.text_contrast(),
+            )
+            .map_err(renderer_error)?;
             let track = Rect::new(body_rect.right() - 3.0, body_rect.y, 2.0, body_rect.height);
             draw_journal_scrollbar(renderer, track, &scrolled)?;
         }
@@ -2110,22 +2964,33 @@ pub fn draw_pause_screen(
     renderer
         .draw_ui_rect(SCREEN_RECT, SCREEN_DIM)
         .map_err(renderer_error)?;
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(REF_MAIN_LINE * scale);
     draw_box(
         renderer,
         PAUSE_PANEL_RECT,
         Color::rgba(14, 12, 18, 244),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let title_rect = if scale == 1.0 {
+        Rect::new(190.0, 108.0, 260.0, 26.0)
+    } else {
+        Rect::new(190.0, 100.0, 260.0, main_lh)
+    };
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &view.title,
-        Rect::new(190.0, 108.0, 260.0, 26.0),
+        title_rect,
         &TextStyle::centered().with_color(UI_TEXT_SELECTED),
     )?;
     for (index, item) in view.items.iter().enumerate() {
-        let rect = pause_menu_item_rect(index);
+        let rect = pause_menu_item_rect_for(scale, index);
         draw_button(
             renderer,
             assets,
@@ -2149,8 +3014,8 @@ pub fn draw_pause_screen(
             assets,
             PAUSE_CONFIRM_PANEL_RECT,
             &confirm.prompt,
-            PAUSE_QUIT_YES_RECT,
-            PAUSE_QUIT_NO_RECT,
+            pause_quit_yes_rect(scale),
+            pause_quit_no_rect(scale),
             confirm.yes_selected,
         )?;
     }
@@ -2166,42 +3031,50 @@ pub fn draw_message_popup(
     renderer
         .draw_ui_rect(SCREEN_RECT, SCREEN_DIM)
         .map_err(renderer_error)?;
+    let scale = assets.text_scale();
     draw_box(
         renderer,
         MESSAGE_PANEL_RECT,
         Color::rgba(14, 12, 18, 248),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
-    draw_text_vcenter(
-        renderer,
-        assets,
-        FontRole::MainMenu,
-        &view.title,
-        Rect::new(
-            MESSAGE_PANEL_RECT.x + 12.0,
-            MESSAGE_PANEL_RECT.y + 12.0,
-            MESSAGE_PANEL_RECT.width - 24.0,
-            28.0,
-        ),
-        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
-    )?;
-    draw_text(
+    let title_rect = message_popup_title_rect(scale);
+    let title_style = TextStyle::centered().with_color(UI_TEXT_SELECTED);
+    if scale == 1.0 {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            &view.title,
+            title_rect,
+            &title_style,
+        )?;
+    } else {
+        draw_fitted_text(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            FontRole::Interface,
+            &view.title,
+            title_rect,
+            &title_style,
+        )?;
+    }
+    let ok_rect = message_ok_rect(scale);
+    let body_rect = message_popup_body_rect(scale);
+    draw_fitted_text(
         renderer,
         assets,
         FontRole::Interface,
+        FontRole::Interface,
         &view.body,
-        Rect::new(
-            MESSAGE_PANEL_RECT.x + 16.0,
-            MESSAGE_PANEL_RECT.y + 44.0,
-            MESSAGE_PANEL_RECT.width - 32.0,
-            94.0,
-        ),
+        body_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
     draw_button(
         renderer,
         assets,
-        MESSAGE_OK_RECT,
+        ok_rect,
         &view.ok_label,
         false,
         view.ok_hovered,
@@ -2217,11 +3090,21 @@ pub fn draw_credits_screen(
     draw_screen_background(renderer)?;
     draw_header(renderer, assets, &view.title, "")?;
     let mut body_start = CREDITS_LINES_RECT.y;
+    let scale = assets.text_scale();
     if let (Some(first), true) = (
         view.lines.first(),
         assets.fonts.role(FontRole::Credits, 640).is_some(),
     ) {
-        let rect = Rect::new(48.0, 72.0, 544.0, 40.0);
+        let rect = if scale == 1.0 {
+            Rect::new(48.0, 72.0, 544.0, 40.0)
+        } else {
+            let line_h = assets
+                .fonts
+                .role(FontRole::Credits, 640)
+                .map(|font| font.scaled_line_height())
+                .unwrap_or(REF_CREDITS_LINE * scale);
+            Rect::new(48.0, 72.0, 544.0, line_h)
+        };
         if assets.fonts.role(FontRole::Credits, 640).is_some() {
             draw_text(
                 renderer,
@@ -2231,7 +3114,11 @@ pub fn draw_credits_screen(
                 rect,
                 &TextStyle::centered().with_color(UI_TEXT_SELECTED),
             )?;
-            body_start = 116.0;
+            body_start = if scale == 1.0 {
+                116.0
+            } else {
+                rect.bottom() + 4.0
+            };
         }
     }
     let remaining = if assets.fonts.role(FontRole::Credits, 640).is_some() && !view.lines.is_empty()
@@ -2243,7 +3130,7 @@ pub fn draw_credits_screen(
     let text = remaining.join("\n");
     let style = TextStyle::left()
         .with_color(UI_TEXT_NORMAL)
-        .with_extra_leading(3);
+        .with_extra_leading(if scale == 1.0 { 3 } else { 0 });
     let body_rect = Rect::new(
         CREDITS_LINES_RECT.x,
         body_start,

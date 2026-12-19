@@ -66,16 +66,17 @@ pub use error::TextError;
 
 pub use console::{
     CONSOLE_PANEL_BORDER, CONSOLE_PANEL_FILL, CONSOLE_PANEL_RECT, CONSOLE_VISIBLE_LINES,
-    ConsoleScreenView, draw_console_overlay,
+    ConsolePanelLayout, ConsoleScreenView, console_layout_for_scale,
+    console_visible_lines_for_scale, draw_console_overlay,
 };
 pub use fnt::{
     FNT_RECORD_BYTES, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FONT_MATERIAL_FIRST, FONT_MATERIAL_LAST,
     Font, FontRecord, FontRole, FontSet, load_fnt, parse_fnt,
 };
 pub use layout::{
-    DEFAULT_FALLBACK_CODE, GlyphQuad, ScrolledTextLayout, TextAlign, TextLayout, TextLine,
-    TextMetrics, TextStyle, draw_layout, draw_text, layout_text, layout_text_scrolled,
-    measure_line, measure_text, measure_word,
+    CONTRAST_OUTLINE_OFFSETS, DEFAULT_FALLBACK_CODE, GlyphQuad, ScrolledTextLayout, TextAlign,
+    TextLayout, TextLine, TextMetrics, TextStyle, draw_layout, draw_layout_with_options, draw_text,
+    layout_text, layout_text_scrolled, measure_line, measure_text, measure_word,
 };
 pub use localize::{Localizer, localize, resolve_text};
 pub use page::{
@@ -84,14 +85,15 @@ pub use page::{
     page_number_material, page_uv_biased, page_uv_unbiased, uv_from_inclusive_pixels,
 };
 pub use render::{
-    DIALOGUE_LOG_VISIBLE_ROWS, DialogueRenderOptions, DialogueScreenRects,
+    DIALOGUE_LOG_VISIBLE_ROWS, DialogueLogLayout, DialogueRenderOptions, DialogueScreenRects,
     DialogueTextContrastPlan, DialogueView, HUD_PAGES, HudView, JOURNAL_TILE_PAGES,
     MENU_TILE_CELLS, MENU_TILE_PAGES, SPELL_TILE_PAGES, SPELLEX_PAGE_FILE, TRADE_TILE_PAGES,
-    TextUiAssets, TileBackground, UI_BOX_FILL, UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER,
-    UI_TEXT_NORMAL, UI_TEXT_SELECTED, choice_row_label, dialogue_log_lines, dialogue_screen_rects,
-    dialogue_text_contrast_plan, draw_dialogue_log_screen, draw_dialogue_screen,
-    draw_dialogue_screen_with_options, draw_hud_screen, draw_main_menu_screen, draw_role_text,
-    render_dialogue_frame, render_hud_frame, render_main_menu_frame,
+    TextRenderOptions, TextUiAssets, TileBackground, UI_BOX_FILL, UI_PLACEHOLDER_BG,
+    UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED, choice_row_label, dialogue_log_layout,
+    dialogue_log_lines, dialogue_screen_rects, dialogue_text_contrast_plan,
+    draw_dialogue_log_screen, draw_dialogue_screen, draw_dialogue_screen_with_options,
+    draw_hud_screen, draw_main_menu_screen, draw_role_text, main_menu_copyright_rect,
+    render_dialogue_frame, render_hud_frame, render_main_menu_frame, scaled_hud_message_box_rects,
 };
 pub use screens::{
     BACK_BUTTON_RECT, CHARACTER_DETAIL_RECT, CHARACTER_FOOTER_RECT, CHARACTER_PANEL_RECT,
@@ -116,13 +118,22 @@ pub use screens::{
     SHOP_GRID_COLUMNS, SHOP_GRID_ROWS, SHOP_HOVER_FILL, SHOP_PORTRAIT_RECT, SHOP_SELECTED_FILL,
     SHOP_STATUS_RECT, SHOP_VISIBLE_ROWS, SLOT_LIST_FOOTER_RECT, SLOT_ROW_MAX, ShopActionButtonView,
     ShopRowView, ShopScreenView, SlotListRowView, SlotListScreenView, SlotNameEntryView,
-    SlotStatusKind, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
-    draw_character_screen, draw_credits_screen, draw_game_over_screen, draw_inventory_screen,
-    draw_journal_screen, draw_message_popup, draw_options_screen, draw_pause_screen,
-    draw_screen_background, draw_shop_screen, draw_slot_list_screen, game_over_item_rect,
-    inventory_action_button_rect, inventory_row_rect, journal_body_scroll_limit,
-    journal_entry_rect, journal_layout_for_assets, journal_vanilla_entry_rect, options_line_rect,
-    pause_menu_item_rect, shop_action_button_rect, shop_grid_cell_rect, slot_row_rect,
+    SlotStatusKind, back_button_rect, character_stat_minus_rect, character_stat_minus_rect_for,
+    character_stat_plus_rect, character_stat_plus_rect_for, character_stat_row_rect,
+    character_stat_row_rect_for, choose_text_role, confirm_prompt_rect, draw_character_screen,
+    draw_credits_screen, draw_game_over_screen, draw_inventory_screen, draw_journal_screen,
+    draw_message_popup, draw_options_screen, draw_pause_screen, draw_screen_background,
+    draw_shop_screen, draw_slot_list_screen, game_over_item_rect, game_over_item_rect_for,
+    inventory_action_button_rect, inventory_action_button_rect_for, inventory_row_rect,
+    inventory_row_rect_for, inventory_visible_rows, journal_body_scroll_limit, journal_entry_rect,
+    journal_entry_rect_for, journal_layout_for_assets, journal_vanilla_back_rect,
+    journal_vanilla_entry_rect, journal_vanilla_entry_rect_for, journal_visible_entries,
+    message_ok_rect, message_popup_body_rect, message_popup_title_rect, name_entry_hint_rect,
+    name_entry_panel_rect, options_line_rect, options_line_rect_for, overlay_close_rect,
+    overwrite_no_rect, overwrite_yes_rect, pause_menu_item_rect, pause_menu_item_rect_for,
+    pause_quit_no_rect, pause_quit_yes_rect, scaled_button_rect, shop_action_button_rect,
+    shop_action_button_rect_for, shop_grid_cell_rect, shop_grid_cell_rect_for, slot_row_rect,
+    slot_row_rect_for, slot_row_text_rects_for, status_line_rects_for, text_role_fits_layout,
 };
 pub use spell_screen::{
     SPELL_BACK_RECT, SPELL_CONTENT_RECT, SPELL_COST_RECT, SPELL_DESCRIPTION_LABEL_RECT,
@@ -131,6 +142,7 @@ pub use spell_screen::{
     SPELL_FOOTER_RECT, SPELL_HOVER_FILL, SPELL_LIST_RECT, SPELL_SELECTED_FILL, SPELL_STATUS_RECT,
     SPELL_SUBTITLE_RECT, SPELL_TARGET_RECT, SPELL_TITLE_RECT, SPELL_VISIBLE_ROWS, SpellRowView,
     SpellScreenView, draw_spell_screen, resolved_spell_status_line, spell_row_rect,
+    spell_row_rect_for, spell_row_text_rects_for, spell_visible_rows,
 };
 pub use ui::{
     DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,

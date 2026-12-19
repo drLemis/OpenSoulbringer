@@ -16,10 +16,11 @@ use crate::dialogue::DialogueHistoryEntry;
 use crate::renderer::{Color, Quad, Rect, Renderer, TextureId, UvRect};
 
 use super::TextError;
-use super::fnt::{FontRole, FontSet};
-use super::layout::{TextAlign, TextStyle, draw_layout, layout_text, measure_text};
+use super::fnt::{Font, FontRole, FontSet};
+use super::layout::{TextAlign, TextStyle, draw_layout_with_options, layout_text, measure_text};
 use super::localize::Localizer;
 use super::page::{FontAtlas, GlyphPage, GlyphPages, QUAD_PIXEL_BIAS, find_file_case_insensitive};
+use super::screens::choose_text_role;
 use super::ui::{DialogueLayout, HudFill, HudTile, MainMenuState, UI_LAYOUT};
 
 /// Width of the pre-composed main-menu background texture.
@@ -123,6 +124,64 @@ pub const UI_PLACEHOLDER_BORDER: Color = Color::rgb(168, 138, 72);
 /// Dialog/choice box fill.
 pub const UI_BOX_FILL: Color = Color::rgba(0, 0, 0, 235);
 
+/// Opt-in readability options applied to text/UI drawing.
+///
+/// The default (`scale = 1.0`, `contrast = false`) is the original draw path
+/// and produces byte-identical frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextRenderOptions {
+    /// Global UI text scale in `1.0..=2.0`.
+    pub scale: f32,
+    /// Draw dark outline/shadow contrast treatment and related tints.
+    pub contrast: bool,
+}
+
+impl Default for TextRenderOptions {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            contrast: false,
+        }
+    }
+}
+
+impl TextRenderOptions {
+    /// Build normalized options from a scale and contrast flag.
+    pub fn new(scale: f32, contrast: bool) -> Self {
+        Self { scale, contrast }.normalized()
+    }
+
+    /// Clamp the scale to the supported range and reject non-finite values.
+    pub fn normalized(self) -> Self {
+        let scale = if self.scale.is_finite() {
+            self.scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        Self {
+            scale,
+            contrast: self.contrast,
+        }
+    }
+
+    /// True when every option matches the original draw path.
+    pub fn is_default(&self) -> bool {
+        self.scale == 1.0 && !self.contrast
+    }
+
+    /// Replace the text scale.
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self.normalized()
+    }
+
+    /// Replace the contrast flag.
+    pub fn with_contrast(mut self, contrast: bool) -> Self {
+        self.contrast = contrast;
+        self
+    }
+}
+
 /// Loaded data needed to draw text and UI screens.
 pub struct TextUiAssets {
     /// All `.fnt` fonts in the data directory.
@@ -154,6 +213,8 @@ pub struct TextUiAssets {
     /// Lazy 256 x 256 optional `SPELLEX.BIN` sheet. Outer `Some` records a
     /// completed lookup; inner `None` records a missing or malformed file.
     spell_examine_cache: RefCell<Option<Option<TextureId>>>,
+    /// Opt-in readability options configured for this asset set.
+    text_options: TextRenderOptions,
 }
 
 impl TextUiAssets {
@@ -161,7 +222,19 @@ impl TextUiAssets {
     /// pages from a game `data` directory. Missing optional art files are
     /// skipped so synthetic directories can render placeholders.
     pub fn load(renderer: &mut Renderer, data_dir: &Path) -> Result<Self, TextError> {
-        let fonts = FontSet::load_dir(data_dir)?;
+        Self::load_with_options(renderer, data_dir, TextRenderOptions::default())
+    }
+
+    /// Load UI assets with explicit opt-in text scale/contrast options.
+    /// Defaults through [`Self::load`] keep the original metrics and pixels.
+    pub fn load_with_options(
+        renderer: &mut Renderer,
+        data_dir: &Path,
+        options: TextRenderOptions,
+    ) -> Result<Self, TextError> {
+        let options = options.normalized();
+        let mut fonts = FontSet::load_dir(data_dir)?;
+        fonts.apply_text_scale(options.scale);
         let pages = GlyphPages::load(data_dir)?;
         let localizer = load_optional_localizer(data_dir)?;
         let menu_background = compose_tiled_background(data_dir, &MENU_TILE_PAGES)?;
@@ -233,7 +306,23 @@ impl TextUiAssets {
             portrait_cache: RefCell::new(BTreeMap::new()),
             tile_background_cache: RefCell::new(BTreeMap::new()),
             spell_examine_cache: RefCell::new(None),
+            text_options: options,
         })
+    }
+
+    /// Configured opt-in text readability options.
+    pub fn text_options(&self) -> TextRenderOptions {
+        self.text_options
+    }
+
+    /// Configured global UI text scale (`1.0` by default).
+    pub fn text_scale(&self) -> f32 {
+        self.text_options.scale
+    }
+
+    /// True when the opt-in contrast treatment is enabled.
+    pub fn text_contrast(&self) -> bool {
+        self.text_options.contrast
     }
 
     /// Texture handle for a non-font UI material.
@@ -630,8 +719,8 @@ fn draw_tile(
     Ok(())
 }
 
-fn vcenter_rect(area: Rect, line_height: i32) -> Rect {
-    let height = line_height.max(1) as f32;
+fn vcenter_rect(area: Rect, line_height: f32) -> Rect {
+    let height = line_height.max(1.0);
     let y = area.y + ((area.height - height) * 0.5).max(0.0);
     Rect::new(area.x, y, area.width, height)
 }
@@ -652,7 +741,8 @@ pub fn draw_role_text(
         return Ok(0);
     };
     let layout = layout_text(font, text, rect, style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(renderer_error)
+    draw_layout_with_options(renderer, &assets.atlas, &layout, assets.text_contrast())
+        .map_err(renderer_error)
 }
 
 fn draw_centered_role_text(
@@ -667,10 +757,11 @@ fn draw_centered_role_text(
     let Some(font) = assets.fonts.role(role, screen_width) else {
         return Ok(0);
     };
-    let text_rect = vcenter_rect(area, font.line_height);
+    let text_rect = vcenter_rect(area, font.scaled_line_height());
     let style = TextStyle::centered().with_color(color);
     let layout = layout_text(font, text, text_rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(renderer_error)
+    draw_layout_with_options(renderer, &assets.atlas, &layout, assets.text_contrast())
+        .map_err(renderer_error)
 }
 
 /// Draw the six main-menu background tiles into their 213.33 x 240 cells.
@@ -725,6 +816,7 @@ fn draw_menu_glyphs(
     layout: &super::layout::TextLayout,
 ) -> Result<(), TextError> {
     let palette = assets.pages.palette();
+    let scale = font.scale();
     for glyph in &layout.glyphs {
         let Some(record) = font.glyph(glyph.glyph_code) else {
             continue;
@@ -739,11 +831,13 @@ fn draw_menu_glyphs(
         let glyph_y0 = glyph.dest.y + QUAD_PIXEL_BIAS;
         let gx = (pen_x + 0.5).floor() as i32;
         let gy = glyph_y0.floor() as i32 - 1;
-        let width = record.width as i32;
-        let height = record.height as i32;
+        let width = (record.width as f32 * scale).round().max(1.0) as i64;
+        let height = (record.height as f32 * scale).round().max(1.0) as i64;
+        let src_w = i64::from(record.width);
+        let src_h = i64::from(record.height);
         for ky in 0..=height {
-            let sy = if height > 1 {
-                ((ky * (height - 1) + height / 2) / height).clamp(0, height - 1)
+            let sy = if src_h > 1 {
+                (((ky * (src_h - 1) + height / 2) / height).clamp(0, src_h - 1)) as i32
             } else {
                 0
             };
@@ -752,8 +846,8 @@ fn draw_menu_glyphs(
                 continue;
             }
             for kx in 0..=width {
-                let sx = if width > 1 {
-                    ((kx * (width - 1) + width / 2) / width).clamp(0, width - 1)
+                let sx = if src_w > 1 {
+                    (((kx * (src_w - 1) + width / 2) / width).clamp(0, src_w - 1)) as i32
                 } else {
                     0
                 };
@@ -768,7 +862,7 @@ fn draw_menu_glyphs(
                 let color = menu_glyph_color(palette, index);
                 renderer
                     .draw_ui_rect(
-                        Rect::new((gx + kx) as f32, (gy + ky) as f32, 1.0, 1.0),
+                        Rect::new((gx + kx as i32) as f32, (gy + ky as i32) as f32, 1.0, 1.0),
                         color,
                     )
                     .map_err(renderer_error)?;
@@ -776,6 +870,32 @@ fn draw_menu_glyphs(
         }
     }
     Ok(())
+}
+
+/// Compute the scaled main-menu copyright rectangle. The height uses the
+/// actual wrapped content height `(lines - 1) * line_step + line_height` so
+/// every wrapped line fits. At scale `1.0` the original layout rectangle is
+/// returned unchanged.
+pub fn main_menu_copyright_rect(font: &Font, text: &str, scale: f32) -> Rect {
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    if scale == 1.0 {
+        return UI_LAYOUT.main_menu.copyright;
+    }
+    let max_width = 600.0f32;
+    let metrics = measure_text(font, text, &TextStyle::right(), Some(max_width));
+    let line_h = font.scaled_line_height();
+    let line_count = metrics.line_count.max(1) as f32;
+    let height = if line_count <= 1.0 {
+        line_h
+    } else {
+        (line_count - 1.0) * metrics.scaled_line_step + line_h
+    };
+    let bottom = 478.0f32;
+    Rect::new(20.0, (bottom - height).max(0.0), max_width, height)
 }
 
 /// Draw the main menu: tile background, five localized button labels with
@@ -789,7 +909,9 @@ pub fn draw_main_menu_screen(
     draw_main_menu_tiles(renderer, assets)?;
     let menu_layout = UI_LAYOUT.main_menu;
     let screen_width = 640u32;
+    let scale = assets.text_scale();
     if let Some(font) = assets.fonts.role(FontRole::MainMenu, screen_width) {
+        let contrast = assets.text_contrast();
         for item in menu_layout.items() {
             let selected = state.selected_index() == Some(item.index);
             let hovered = state.hovered_index() == Some(item.index);
@@ -808,15 +930,34 @@ pub fn draw_main_menu_screen(
                         UI_PLACEHOLDER_BORDER
                     }),
                 )?;
+            } else if contrast {
+                draw_box(renderer, item.rect, Color::rgba(8, 8, 12, 176), None)?;
             }
             let text = assets.localizer.resolve(item.key);
-            let text_rect = vcenter_rect(item.rect, font.line_height);
-            let text_layout = layout_text(font, &text, text_rect, &TextStyle::centered());
-            draw_menu_glyphs(renderer, assets, font, &text_layout)?;
+            let style = TextStyle::centered();
+            let role = if scale == 1.0 {
+                FontRole::MainMenu
+            } else {
+                choose_text_role(
+                    assets,
+                    FontRole::MainMenu,
+                    FontRole::Interface,
+                    &text,
+                    item.rect,
+                    &style,
+                )
+            };
+            let item_font = assets.fonts.role(role, screen_width).unwrap_or(font);
+            let text_rect = vcenter_rect(item.rect, item_font.scaled_line_height());
+            let text_layout = layout_text(item_font, &text, text_rect, &style);
+            draw_menu_glyphs(renderer, assets, item_font, &text_layout)?;
         }
         let copyright = assets.localizer.resolve("e_pancop");
-        let copyright_layout =
-            layout_text(font, &copyright, menu_layout.copyright, &TextStyle::right());
+        let copyright_rect = main_menu_copyright_rect(font, &copyright, scale);
+        if contrast {
+            draw_box(renderer, copyright_rect, Color::rgba(8, 8, 12, 150), None)?;
+        }
+        let copyright_layout = layout_text(font, &copyright, copyright_rect, &TextStyle::right());
         draw_menu_glyphs(renderer, assets, font, &copyright_layout)?;
     }
 
@@ -833,15 +974,42 @@ pub fn draw_main_menu_screen(
             Some(UI_PLACEHOLDER_BORDER),
         )?;
         let prompt = assets.localizer.resolve("e_optqt2");
-        draw_centered_role_text(
-            renderer,
-            assets,
-            FontRole::MainMenu,
-            screen_width,
-            &prompt,
-            menu_layout.quit_prompt,
-            UI_TEXT_NORMAL,
-        )?;
+        if scale == 1.0 {
+            draw_centered_role_text(
+                renderer,
+                assets,
+                FontRole::MainMenu,
+                screen_width,
+                &prompt,
+                menu_layout.quit_prompt,
+                UI_TEXT_NORMAL,
+            )?;
+        } else {
+            let prompt_rect = Rect::new(
+                panel.x + 8.0,
+                panel.y + 8.0,
+                panel.width - 16.0,
+                (menu_layout.quit_yes.y - 4.0 - (panel.y + 8.0)).max(20.0),
+            );
+            let prompt_style = TextStyle::centered().with_color(UI_TEXT_NORMAL);
+            let role = choose_text_role(
+                assets,
+                FontRole::MainMenu,
+                FontRole::Interface,
+                &prompt,
+                prompt_rect,
+                &prompt_style,
+            );
+            draw_role_text(
+                renderer,
+                assets,
+                role,
+                screen_width,
+                &prompt,
+                prompt_rect,
+                &prompt_style,
+            )?;
+        }
         let yes_selected = state.quit_confirm_yes_selected();
         for (rect, key, selected) in [
             (menu_layout.quit_yes, "e_optlso", yes_selected),
@@ -862,19 +1030,33 @@ pub fn draw_main_menu_screen(
                 }),
             )?;
             let label = assets.localizer.resolve(key);
-            draw_centered_role_text(
-                renderer,
-                assets,
-                FontRole::MainMenu,
-                screen_width,
-                &label,
-                rect,
-                if selected {
-                    UI_TEXT_SELECTED
-                } else {
-                    UI_TEXT_NORMAL
-                },
-            )?;
+            let color = if selected {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            };
+            if scale == 1.0 {
+                draw_centered_role_text(
+                    renderer,
+                    assets,
+                    FontRole::MainMenu,
+                    screen_width,
+                    &label,
+                    rect,
+                    color,
+                )?;
+            } else {
+                let style = TextStyle::centered().with_color(color);
+                let role = choose_text_role(
+                    assets,
+                    FontRole::MainMenu,
+                    FontRole::Interface,
+                    &label,
+                    rect,
+                    &style,
+                );
+                draw_role_text(renderer, assets, role, screen_width, &label, rect, &style)?;
+            }
         }
     }
     Ok(())
@@ -934,6 +1116,39 @@ fn draw_hud_fill(
         }
     }
     Ok(())
+}
+
+/// Compute wrapped message box and text rectangles for the scaled HUD/message
+/// overlays. The box grows with wrapped metrics inside the requested width and
+/// keeps its bottom edge at `bottom`, so multi-line messages stay visible.
+pub fn scaled_hud_message_box_rects(
+    assets: &TextUiAssets,
+    message: &str,
+    box_width: f32,
+    bottom: f32,
+) -> (Rect, Rect) {
+    let style = TextStyle::centered().with_color(UI_TEXT_NORMAL);
+    let text_width = (box_width - 8.0).max(1.0);
+    let metrics = assets
+        .fonts
+        .role(FontRole::Tooltip, 640)
+        .map(|font| measure_text(font, message, &style, Some(text_width)))
+        .map(|metrics| metrics.height)
+        .unwrap_or(17.0 * assets.text_scale());
+    let height = (metrics + 8.0).max(22.0);
+    let box_rect = Rect::new(
+        (640.0 - box_width) * 0.5,
+        bottom - height,
+        box_width,
+        height,
+    );
+    let text_rect = Rect::new(
+        box_rect.x + 4.0,
+        box_rect.y + 4.0,
+        (box_rect.width - 8.0).max(0.0),
+        (box_rect.height - 8.0).max(0.0),
+    );
+    (box_rect, text_rect)
 }
 
 /// Draw the HUD mock: right action column, bottom bar, orb caps, compass,
@@ -1005,6 +1220,7 @@ pub fn draw_hud_screen(
 
     if let Some(message) = &view.message {
         let fallback_width = 220.0f32;
+        let scale = assets.text_scale();
         let box_width = assets
             .fonts
             .role(FontRole::Tooltip, screen_width)
@@ -1016,9 +1232,13 @@ pub fn draw_hud_screen(
             })
             .unwrap_or(fallback_width)
             .max(40.0);
-        let box_rect = Rect::new((640.0 - box_width) * 0.5, 390.0, box_width, 22.0);
+        let (box_rect, text_rect) = if scale == 1.0 {
+            let rect = Rect::new((640.0 - box_width) * 0.5, 390.0, box_width, 22.0);
+            (rect, inset(rect, 2.0))
+        } else {
+            scaled_hud_message_box_rects(assets, message, box_width, 412.0)
+        };
         draw_box(renderer, box_rect, UI_BOX_FILL, Some(UI_PLACEHOLDER_BORDER))?;
-        let text_rect = inset(box_rect, 2.0);
         draw_role_text(
             renderer,
             assets,
@@ -1120,6 +1340,55 @@ pub fn choice_row_label(index: usize, text: &str, numbered: bool) -> String {
 /// Number of dialogue history rows shown in the overlay.
 pub const DIALOGUE_LOG_VISIBLE_ROWS: usize = 12;
 
+/// Scaled geometry for the dialogue history overlay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DialogueLogLayout {
+    /// Title rectangle inside the panel.
+    pub title_rect: Rect,
+    /// First visible history row top edge.
+    pub body_top: f32,
+    /// History row vertical step.
+    pub row_step: f32,
+    /// History row line height.
+    pub line_height: f32,
+    /// Number of history rows that fit in the panel.
+    pub visible_rows: usize,
+}
+
+/// Compute the dialogue log layout for a text scale. At scale `1.0` this
+/// matches the original fixed 12-row overlay geometry.
+pub fn dialogue_log_layout(scale: f32) -> DialogueLogLayout {
+    let panel = Rect::new(24.0, 24.0, 592.0, 340.0);
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    if scale == 1.0 {
+        return DialogueLogLayout {
+            title_rect: Rect::new(panel.x + 8.0, panel.y + 6.0, panel.width - 16.0, 20.0),
+            body_top: panel.y + 30.0,
+            row_step: 19.0,
+            line_height: 19.0,
+            visible_rows: DIALOGUE_LOG_VISIBLE_ROWS,
+        };
+    }
+    let title_lh = 19.0 * scale;
+    let line_lh = 10.0 * scale;
+    let row_step = line_lh + 2.0;
+    let title_rect = Rect::new(panel.x + 8.0, panel.y + 6.0, panel.width - 16.0, title_lh);
+    let body_top = title_rect.bottom() + 4.0;
+    let capacity = (((panel.bottom() - 8.0 - body_top) / row_step).floor() as usize)
+        .clamp(1, DIALOGUE_LOG_VISIBLE_ROWS);
+    DialogueLogLayout {
+        title_rect,
+        body_top,
+        row_step,
+        line_height: line_lh,
+        visible_rows: capacity,
+    }
+}
+
 /// Format the most recent history entries for the dialogue log overlay.
 pub fn dialogue_log_lines(entries: &[DialogueHistoryEntry], max_rows: usize) -> Vec<String> {
     let start = entries.len().saturating_sub(max_rows);
@@ -1148,16 +1417,60 @@ pub fn draw_dialogue_log_screen(
         Color::rgba(8, 8, 12, 230),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    if assets.text_scale() == 1.0 {
+        draw_role_text(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            640,
+            "Dialogue Log",
+            Rect::new(panel.x + 8.0, panel.y + 6.0, panel.width - 16.0, 20.0),
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+        let lines = dialogue_log_lines(entries, DIALOGUE_LOG_VISIBLE_ROWS);
+        if lines.is_empty() {
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                640,
+                "(no dialogue yet)",
+                Rect::new(panel.x + 8.0, panel.y + 30.0, panel.width - 16.0, 20.0),
+                &TextStyle::left().with_color(UI_TEXT_NORMAL),
+            )?;
+            return Ok(());
+        }
+        for (index, line) in lines.iter().enumerate() {
+            let rect = Rect::new(
+                panel.x + 8.0,
+                panel.y + 30.0 + index as f32 * 19.0,
+                panel.width - 16.0,
+                19.0,
+            );
+            draw_role_text(
+                renderer,
+                assets,
+                FontRole::Interface,
+                640,
+                line,
+                rect,
+                &TextStyle::left().with_color(UI_TEXT_NORMAL),
+            )?;
+        }
+        return Ok(());
+    }
+
+    let layout = dialogue_log_layout(assets.text_scale());
     draw_role_text(
         renderer,
         assets,
         FontRole::MainMenu,
         640,
         "Dialogue Log",
-        Rect::new(panel.x + 8.0, panel.y + 6.0, panel.width - 16.0, 20.0),
+        layout.title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
-    let lines = dialogue_log_lines(entries, DIALOGUE_LOG_VISIBLE_ROWS);
+    let lines = dialogue_log_lines(entries, layout.visible_rows);
     if lines.is_empty() {
         draw_role_text(
             renderer,
@@ -1165,7 +1478,12 @@ pub fn draw_dialogue_log_screen(
             FontRole::Interface,
             640,
             "(no dialogue yet)",
-            Rect::new(panel.x + 8.0, panel.y + 30.0, panel.width - 16.0, 20.0),
+            Rect::new(
+                panel.x + 8.0,
+                layout.body_top,
+                panel.width - 16.0,
+                layout.line_height,
+            ),
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
         return Ok(());
@@ -1173,9 +1491,9 @@ pub fn draw_dialogue_log_screen(
     for (index, line) in lines.iter().enumerate() {
         let rect = Rect::new(
             panel.x + 8.0,
-            panel.y + 30.0 + index as f32 * 19.0,
+            layout.body_top + index as f32 * layout.row_step,
             panel.width - 16.0,
-            19.0,
+            layout.line_height,
         );
         draw_role_text(
             renderer,
@@ -1353,7 +1671,7 @@ pub fn draw_dialogue_screen_with_options(
     )?;
     let text_rect = rects.text_rect;
     let text_style = TextStyle::right().with_color(UI_TEXT_NORMAL);
-    if !plan.outline_offsets.is_empty() {
+    if !plan.outline_offsets.is_empty() && !assets.text_contrast() {
         let shadow_style = text_style.with_color(Color::BLACK);
         for (dx, dy) in &plan.outline_offsets {
             let shadow_rect = Rect::new(

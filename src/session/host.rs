@@ -736,6 +736,7 @@ impl GameSession {
                     .register_character(script_id, profile);
             }
             crate::entity::CommandResult::CharacterPlaced { character_id, .. } => {
+                self.mark_character_discontinuity(*character_id);
                 let name_and_profile = self
                     .entities
                     .character(*character_id)
@@ -1564,14 +1565,19 @@ impl GameSession {
                     Some((WorldPosition::new(x, y, z), point.angle))
                 });
                 let mut applied = false;
+                let mut moved_character_id = None;
                 if let Some((position, angle)) = position {
                     if let Ok(entity) = self.entities.character_by_name_mut(character) {
                         entity.position = position;
                         entity.facing = angle;
+                        moved_character_id = Some(entity.id);
                         applied = true;
                     }
                 }
                 if applied {
+                    if let Some(character_id) = moved_character_id {
+                        self.mark_character_discontinuity(character_id);
+                    }
                     self.sync_ai_from_entities();
                 }
                 self.presentation.teleports.moves.push(TeleportMoveRecord {

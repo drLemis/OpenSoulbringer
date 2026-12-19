@@ -50,7 +50,7 @@ impl FontRecord {
 }
 
 /// Parsed `.fnt` font with sorted lookup and optional kerning table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Font {
     /// All records sorted by code. Duplicate codes keep file order.
     records: Vec<FontRecord>,
@@ -66,6 +66,9 @@ pub struct Font {
     /// Letter spacing in pixels added to every glyph advance. Default `0`.
     /// The font-set loader sets `-1` on `16xy`/`16xb`/`16xx` at width >= 1000.
     pub letter_spacing: i32,
+    /// Opt-in UI text scale applied to destination metrics and advances.
+    /// Default `1.0` keeps the original 1:1 texel mapping byte-identical.
+    scale: f32,
 }
 
 impl Font {
@@ -131,6 +134,30 @@ impl Font {
     /// `line_height + line_gap + extra_leading`.
     pub fn line_step(&self, extra_leading: i32) -> i32 {
         self.line_height + self.line_gap + extra_leading
+    }
+
+    /// Opt-in destination scale (`1.0` for original metrics).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Set the opt-in destination scale, clamped to the supported range.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// Scaled font line height in canvas pixels.
+    pub fn scaled_line_height(&self) -> f32 {
+        self.line_height as f32 * self.scale
+    }
+
+    /// Scaled line step for wrapped paragraphs in canvas pixels.
+    pub fn scaled_line_step(&self, extra_leading: i32) -> f32 {
+        self.line_step(extra_leading) as f32 * self.scale
     }
 }
 
@@ -245,6 +272,7 @@ pub fn parse_fnt(bytes: &[u8]) -> Result<Font, TextError> {
         line_height,
         line_gap: 1,
         letter_spacing: 0,
+        scale: 1.0,
     })
 }
 
@@ -500,6 +528,14 @@ impl FontSet {
             if let Some(font) = self.fonts.get_mut(name) {
                 font.letter_spacing = -1;
             }
+        }
+    }
+
+    /// Apply an opt-in UI text scale to every loaded font. The default `1.0`
+    /// restores original metrics; supported range is `1.0..=2.0`.
+    pub fn apply_text_scale(&mut self, scale: f32) {
+        for font in self.fonts.values_mut() {
+            font.set_scale(scale);
         }
     }
 

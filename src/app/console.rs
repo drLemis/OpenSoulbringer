@@ -48,7 +48,7 @@
 use winit::keyboard::KeyCode;
 
 use crate::session::{DebugConsoleEffect, GameSession};
-use crate::text::console::{CONSOLE_VISIBLE_LINES, ConsoleScreenView};
+use crate::text::console::{ConsoleScreenView, console_visible_lines_for_scale};
 
 /// Maximum number of characters accepted in the input line.
 pub const CONSOLE_MAX_INPUT_CHARS: usize = 512;
@@ -84,12 +84,40 @@ pub struct DebugConsoleState {
     scroll: usize,
     pending_step: Option<u32>,
     command_submitted: bool,
+    /// UI text scale used for output page capacity (default 1.0).
+    text_scale: f32,
 }
 
 impl DebugConsoleState {
     /// Create a closed, unpaused console with empty input, history, and output.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configure the UI text scale used for output line capacity and paging.
+    /// The default scale `1.0` keeps the original 10-line page.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        let max_scroll = self.max_scroll();
+        self.scroll = self.scroll.min(max_scroll);
+    }
+
+    /// Effective UI text scale for this console state.
+    pub fn text_scale(&self) -> f32 {
+        if self.text_scale.is_finite() && self.text_scale >= 1.0 {
+            self.text_scale.min(2.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Number of output lines shown per page at the configured text scale.
+    pub fn visible_lines(&self) -> usize {
+        console_visible_lines_for_scale(self.text_scale())
     }
 
     /// True while the console panel is open and consuming keyboard input.
@@ -212,11 +240,12 @@ impl DebugConsoleState {
 
     /// Build the render-ready view of the visible console output and input.
     pub fn view(&self) -> ConsoleScreenView {
+        let visible = self.visible_lines();
         let total = self.output.len();
-        let max_scroll = total.saturating_sub(CONSOLE_VISIBLE_LINES);
+        let max_scroll = total.saturating_sub(visible);
         let scroll = self.scroll.min(max_scroll);
         let end = total - scroll;
-        let start = end.saturating_sub(CONSOLE_VISIBLE_LINES);
+        let start = end.saturating_sub(visible);
         ConsoleScreenView {
             lines: self.output[start..end].to_vec(),
             input: self.input.clone(),
@@ -323,21 +352,21 @@ impl DebugConsoleState {
     }
 
     fn max_scroll(&self) -> usize {
-        self.output.len().saturating_sub(CONSOLE_VISIBLE_LINES)
+        self.output.len().saturating_sub(self.visible_lines())
     }
 
     fn scroll_older(&mut self) {
+        let visible = self.visible_lines();
         let max_scroll = self.max_scroll();
         let current = self.scroll.min(max_scroll);
-        self.scroll = current
-            .saturating_add(CONSOLE_VISIBLE_LINES)
-            .min(max_scroll);
+        self.scroll = current.saturating_add(visible).min(max_scroll);
     }
 
     fn scroll_newer(&mut self) {
+        let visible = self.visible_lines();
         let max_scroll = self.max_scroll();
         let current = self.scroll.min(max_scroll);
-        self.scroll = current.saturating_sub(CONSOLE_VISIBLE_LINES);
+        self.scroll = current.saturating_sub(visible);
     }
 
     fn history_previous(&mut self) {

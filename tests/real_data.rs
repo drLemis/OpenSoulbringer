@@ -45,6 +45,8 @@ mod playable_core_real_data;
 mod playable_follow_real_data;
 #[path = "cases/real_data/playable_traversal.rs"]
 mod playable_traversal;
+#[path = "cases/real_data/readability_real_data.rs"]
+mod readability_real_data;
 #[path = "cases/real_data/render3d_real_data.rs"]
 mod render3d_real_data;
 #[path = "cases/real_data/replay_real_data.rs"]

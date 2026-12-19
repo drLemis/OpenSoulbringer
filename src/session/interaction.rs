@@ -765,6 +765,10 @@ impl GameSession {
         };
         if self.riding_cart == Some(cart_id) {
             self.riding_cart = None;
+            if let Ok(player) = self.entities.character_by_name_mut("P") {
+                let player_id = player.id;
+                self.mark_character_discontinuity(player_id);
+            }
             return WorldInteractionOutcome::CartLeft { id: cart_id, name };
         }
         let position = {
@@ -784,7 +788,9 @@ impl GameSession {
         }
         self.riding_cart = Some(cart_id);
         if let Ok(player) = self.entities.character_by_name_mut("P") {
+            let player_id = player.id;
             player.position = position;
+            self.mark_character_discontinuity(player_id);
         }
         self.sync_ai_from_entities();
         WorldInteractionOutcome::CartBoarded { id: cart_id, name }

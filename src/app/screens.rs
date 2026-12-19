@@ -26,20 +26,21 @@ use crate::save::{
 };
 use crate::session::{GameOverRequest, GameSession, ShopPanelState, SpellPanelState};
 use crate::text::{
-    BACK_BUTTON_RECT, CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView,
-    CreditsScreenView, GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView,
-    INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS, INVENTORY_VISIBLE_ROWS,
-    InventoryActionButtonView, InventoryRowView, InventoryScreenView, JOURNAL_VANILLA_BACK_RECT,
-    JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
-    MessagePopupView, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView,
-    OptionsScreenView, PAUSE_QUIT_NO_RECT, PAUSE_QUIT_YES_RECT, PauseConfirmView,
-    PauseMenuItemView, PauseScreenView, SHOP_GRID_COLUMNS, SHOP_VISIBLE_ROWS, SLOT_ROW_MAX,
-    SPELL_BACK_RECT, SPELL_VISIBLE_ROWS, ShopActionButtonView, ShopRowView, ShopScreenView,
-    SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind, SpellRowView,
-    SpellScreenView, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
-    game_over_item_rect, inventory_action_button_rect, inventory_row_rect, journal_entry_rect,
-    journal_vanilla_entry_rect, options_line_rect, pause_menu_item_rect, shop_action_button_rect,
-    shop_grid_cell_rect, slot_row_rect, spell_row_rect,
+    CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView, CreditsScreenView,
+    GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView, INVENTORY_ACTION_BUTTON_COUNT,
+    INVENTORY_ACTION_LABELS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
+    JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT, MessagePopupView, OptionsLineView,
+    OptionsScreenView, PauseConfirmView, PauseMenuItemView, PauseScreenView, SHOP_GRID_COLUMNS,
+    SHOP_VISIBLE_ROWS, SLOT_ROW_MAX, SPELL_BACK_RECT, SPELL_VISIBLE_ROWS, ShopActionButtonView,
+    ShopRowView, ShopScreenView, SlotListRowView, SlotListScreenView, SlotNameEntryView,
+    SlotStatusKind, SpellRowView, SpellScreenView, back_button_rect, character_stat_minus_rect_for,
+    character_stat_plus_rect_for, character_stat_row_rect_for, game_over_item_rect_for,
+    inventory_action_button_rect_for, inventory_row_rect_for, inventory_visible_rows,
+    journal_entry_rect_for, journal_vanilla_back_rect, journal_vanilla_entry_rect_for,
+    journal_visible_entries, message_ok_rect, options_line_rect_for, overlay_close_rect,
+    overwrite_no_rect, overwrite_yes_rect, pause_menu_item_rect_for, pause_quit_no_rect,
+    pause_quit_yes_rect, shop_action_button_rect_for, shop_grid_cell_rect_for, slot_row_rect_for,
+    spell_row_rect_for, spell_visible_rows,
 };
 
 pub use crate::text::JournalLayout;
@@ -705,18 +706,31 @@ impl OptionsState {
         self.adjust_right()
     }
 
+    fn control_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        (0..OptionsControlId::ALL.len())
+            .find(|&index| options_line_rect_for(scale, index).contains(x, y))
+    }
+
     fn control_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..OptionsControlId::ALL.len()).find(|&index| options_line_rect(index).contains(x, y))
+        self.control_at_point_scaled(x, y, 1.0)
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.hovered = self.control_at_point(x, y);
     }
 
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.control_at_point_scaled(x, y, scale);
+    }
+
     /// Click a visible control row: select it and step it right once.
     /// Returns `true` when the value changed.
     pub fn pointer_click(&mut self, x: f32, y: f32) -> bool {
-        let Some(index) = self.control_at_point(x, y) else {
+        self.pointer_click_scaled(x, y, 1.0)
+    }
+
+    pub fn pointer_click_scaled(&mut self, x: f32, y: f32, scale: f32) -> bool {
+        let Some(index) = self.control_at_point_scaled(x, y, scale) else {
             return false;
         };
         self.selected = index;
@@ -954,15 +968,24 @@ impl SlotListState {
     }
 
     pub fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.slots.len().min(SLOT_ROW_MAX)).find(|&index| slot_row_rect(index).contains(x, y))
+        self.row_at_point_scaled(x, y, 1.0)
+    }
+
+    pub fn row_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        (0..self.slots.len().min(SLOT_ROW_MAX))
+            .find(|&index| slot_row_rect_for(scale, index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.pointer_move_scaled(x, y, 1.0);
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
         if self.overwrite.is_some() || self.name_entry.is_some() {
             self.hovered = None;
             return;
         }
-        self.hovered = self.row_at_point(x, y);
+        self.hovered = self.row_at_point_scaled(x, y, scale);
     }
 
     pub fn clear_overwrite(&mut self) {
@@ -1161,6 +1184,8 @@ pub struct InventoryState {
     pub hovered_button: Option<usize>,
     /// Display-ready status of the last inventory action.
     pub status_line: Option<String>,
+    /// UI text scale in permille (`1000` is the original 1.0 scale).
+    pub text_scale_permille: u16,
 }
 
 impl InventoryState {
@@ -1173,7 +1198,27 @@ impl InventoryState {
             filter_category,
             hovered_button: None,
             status_line: None,
+            text_scale_permille: 1000,
         }
+    }
+
+    /// Set the UI text scale used for scrolling/viewport geometry.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        let normalized = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        self.text_scale_permille = (normalized * 1000.0).round() as u16;
+    }
+
+    pub fn text_scale(&self) -> f32 {
+        f32::from(self.text_scale_permille.max(1000)) / 1000.0
+    }
+
+    /// Number of inventory rows visible at the configured text scale.
+    pub fn visible_rows(&self) -> usize {
+        inventory_visible_rows(self.text_scale())
     }
 
     /// Set or clear the display-ready action status line.
@@ -1206,13 +1251,14 @@ impl InventoryState {
             self.scroll_top = 0;
             return;
         }
+        let visible = self.visible_rows();
         if self.selected < self.scroll_top {
             self.scroll_top = self.selected;
         }
-        if self.selected >= self.scroll_top + INVENTORY_VISIBLE_ROWS {
-            self.scroll_top = self.selected + 1 - INVENTORY_VISIBLE_ROWS;
+        if self.selected >= self.scroll_top + visible {
+            self.scroll_top = self.selected + 1 - visible;
         }
-        let max_scroll = self.row_count.saturating_sub(INVENTORY_VISIBLE_ROWS);
+        let max_scroll = self.row_count.saturating_sub(visible);
         self.scroll_top = self.scroll_top.min(max_scroll);
     }
 
@@ -1233,33 +1279,42 @@ impl InventoryState {
         }
     }
 
-    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        for visible in 0..INVENTORY_VISIBLE_ROWS {
-            if inventory_row_rect(visible).contains(x, y) {
-                let index = self.scroll_top + visible;
+    fn row_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        let visible = inventory_visible_rows(scale);
+        for index in 0..visible {
+            if inventory_row_rect_for(scale, index).contains(x, y) {
+                let index = self.scroll_top + index;
                 return (index < self.row_count).then_some(index);
             }
         }
         None
     }
 
-    fn button_at_point(&self, x: f32, y: f32) -> Option<usize> {
+    fn button_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
         (0..INVENTORY_ACTION_BUTTON_COUNT)
-            .find(|&index| inventory_action_button_rect(index).contains(x, y))
+            .find(|&index| inventory_action_button_rect_for(scale, index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered = self.row_at_point(x, y);
-        self.hovered_button = self.button_at_point(x, y);
+        self.pointer_move_scaled(x, y, self.text_scale());
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.row_at_point_scaled(x, y, scale);
+        self.hovered_button = self.button_at_point_scaled(x, y, scale);
     }
 
     pub fn pointer_click(&mut self, x: f32, y: f32) {
-        if let Some(index) = self.row_at_point(x, y) {
+        self.pointer_click_scaled(x, y, self.text_scale());
+    }
+
+    pub fn pointer_click_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        if let Some(index) = self.row_at_point_scaled(x, y, scale) {
             self.selected = index;
             self.hovered = Some(index);
             self.adjust_scroll();
         }
-        self.hovered_button = self.button_at_point(x, y);
+        self.hovered_button = self.button_at_point_scaled(x, y, scale);
     }
 
     pub fn cycle_filter(&mut self) -> Option<ItemCategory> {
@@ -1333,17 +1388,18 @@ pub fn inventory_view_from_session(
     let view_options = inventory_view_options(options, state);
     let view = build_inventory_view(&character.backpack, session.item_db(), &view_options);
     let selected = state.selected.min(view.entries.len().saturating_sub(1));
+    let visible_rows = state.visible_rows();
     let scroll_top = state.scroll_top.min(
         view.entries
             .len()
-            .saturating_sub(INVENTORY_VISIBLE_ROWS.min(INVENTORY_VIEW_ROWS)),
+            .saturating_sub(visible_rows.min(INVENTORY_VIEW_ROWS)),
     );
     let rows = view
         .entries
         .iter()
         .enumerate()
         .skip(scroll_top)
-        .take(INVENTORY_VISIBLE_ROWS)
+        .take(visible_rows)
         .map(|(index, entry)| {
             let value_suffix = entry
                 .value
@@ -2010,11 +2066,20 @@ impl GameOverState {
     }
 
     pub fn item_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..GAME_OVER_ITEMS.len()).find(|&index| game_over_item_rect(index).contains(x, y))
+        self.item_at_point_scaled(x, y, 1.0)
+    }
+
+    pub fn item_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        (0..GAME_OVER_ITEMS.len())
+            .find(|&index| game_over_item_rect_for(scale, index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered = self.item_at_point(x, y);
+        self.pointer_move_scaled(x, y, 1.0);
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.item_at_point_scaled(x, y, scale);
     }
 }
 
@@ -2052,6 +2117,8 @@ pub struct JournalState {
     pub body_max_scroll: usize,
     /// Active geometry for pointer hit-testing.
     pub layout: JournalLayout,
+    /// UI text scale in permille (`1000` is the original 1.0 scale).
+    pub text_scale_permille: u16,
 }
 
 impl JournalState {
@@ -2064,7 +2131,27 @@ impl JournalState {
             body_scroll: 0,
             body_max_scroll: 0,
             layout: JournalLayout::Fallback,
+            text_scale_permille: 1000,
         }
+    }
+
+    /// Set the UI text scale used for visible row counts and hit-testing.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        let normalized = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        self.text_scale_permille = (normalized * 1000.0).round() as u16;
+    }
+
+    pub fn text_scale(&self) -> f32 {
+        f32::from(self.text_scale_permille.max(1000)) / 1000.0
+    }
+
+    /// Visible entry count for the active layout and configured text scale.
+    pub fn visible_entries(&self) -> usize {
+        journal_visible_entries(self.text_scale(), self.layout)
     }
 
     pub fn with_layout(entry_count: usize, layout: JournalLayout) -> Self {
@@ -2088,10 +2175,11 @@ impl JournalState {
         if self.selected < self.scroll_top {
             self.scroll_top = self.selected;
         }
-        if self.selected >= self.scroll_top + JOURNAL_VISIBLE_ENTRIES {
-            self.scroll_top = self.selected + 1 - JOURNAL_VISIBLE_ENTRIES;
+        let visible = self.visible_entries();
+        if self.selected >= self.scroll_top + visible {
+            self.scroll_top = self.selected + 1 - visible;
         }
-        let max_scroll = self.entry_count.saturating_sub(JOURNAL_VISIBLE_ENTRIES);
+        let max_scroll = self.entry_count.saturating_sub(visible);
         self.scroll_top = self.scroll_top.min(max_scroll);
     }
 
@@ -2160,11 +2248,12 @@ impl JournalState {
         }
     }
 
-    fn entry_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        for visible in 0..JOURNAL_VISIBLE_ENTRIES {
+    fn entry_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        let visible_count = journal_visible_entries(scale, self.layout);
+        for visible in 0..visible_count {
             let rect = match self.layout {
-                JournalLayout::Fallback => journal_entry_rect(visible),
-                JournalLayout::Vanilla => journal_vanilla_entry_rect(visible),
+                JournalLayout::Fallback => journal_entry_rect_for(scale, visible),
+                JournalLayout::Vanilla => journal_vanilla_entry_rect_for(scale, visible),
             };
             if rect.contains(x, y) {
                 let index = self.scroll_top + visible;
@@ -2174,19 +2263,27 @@ impl JournalState {
         None
     }
 
-    fn back_at_point(&self, x: f32, y: f32) -> bool {
+    fn back_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> bool {
         match self.layout {
-            JournalLayout::Fallback => OVERLAY_CLOSE_RECT.contains(x, y),
-            JournalLayout::Vanilla => JOURNAL_VANILLA_BACK_RECT.contains(x, y),
+            JournalLayout::Fallback => overlay_close_rect(scale).contains(x, y),
+            JournalLayout::Vanilla => journal_vanilla_back_rect(scale).contains(x, y),
         }
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered = self.entry_at_point(x, y);
+        self.pointer_move_scaled(x, y, self.text_scale());
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.entry_at_point_scaled(x, y, scale);
     }
 
     pub fn pointer_click(&mut self, x: f32, y: f32) {
-        if let Some(index) = self.entry_at_point(x, y) {
+        self.pointer_click_scaled(x, y, self.text_scale());
+    }
+
+    pub fn pointer_click_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        if let Some(index) = self.entry_at_point_scaled(x, y, scale) {
             self.selected = index;
             self.hovered = Some(index);
             self.body_scroll = 0;
@@ -2195,7 +2292,11 @@ impl JournalState {
     }
 
     pub fn pointer_back(&self, x: f32, y: f32) -> bool {
-        self.back_at_point(x, y)
+        self.pointer_back_scaled(x, y, self.text_scale())
+    }
+
+    pub fn pointer_back_scaled(&self, x: f32, y: f32, scale: f32) -> bool {
+        self.back_at_point_scaled(x, y, scale)
     }
 }
 
@@ -2214,14 +2315,15 @@ pub fn journal_view_from_session(session: &GameSession, state: &JournalState) ->
     } else {
         state.selected.min(entry_count - 1)
     };
+    let visible_entries = state.visible_entries();
     let scroll_top = state
         .scroll_top
-        .min(entry_count.saturating_sub(JOURNAL_VISIBLE_ENTRIES));
+        .min(entry_count.saturating_sub(visible_entries));
     let rows = entries
         .iter()
         .enumerate()
         .skip(scroll_top)
-        .take(JOURNAL_VISIBLE_ENTRIES)
+        .take(visible_entries)
         .map(|(index, entry)| JournalEntryRowView {
             title: if entry.title.trim().is_empty() {
                 entry.id.clone()
@@ -2618,9 +2720,9 @@ impl ShopState {
         self.adjust_scroll();
     }
 
-    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
+    fn row_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
         for visible in 0..SHOP_VISIBLE_ROWS {
-            if shop_grid_cell_rect(visible).contains(x, y) {
+            if shop_grid_cell_rect_for(scale, visible).contains(x, y) {
                 let index = self.scroll_top + visible;
                 return (index < self.row_count).then_some(index);
             }
@@ -2628,27 +2730,35 @@ impl ShopState {
         None
     }
 
-    fn button_at_point(&self, x: f32, y: f32) -> Option<usize> {
+    fn button_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
         (0..shop_action_button_specs(self.mode).len())
-            .find(|&index| shop_action_button_rect(index).contains(x, y))
+            .find(|&index| shop_action_button_rect_for(scale, index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered = self.row_at_point(x, y);
-        self.hovered_button = self.button_at_point(x, y);
+        self.pointer_move_scaled(x, y, 1.0);
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.row_at_point_scaled(x, y, scale);
+        self.hovered_button = self.button_at_point_scaled(x, y, scale);
     }
 
     /// Select a visible cell or hovered button and return the resulting shop
     /// action. Returns `None` when the point hits nothing.
     pub fn pointer_click(&mut self, x: f32, y: f32) -> Option<ShopScreenAction> {
-        if let Some(index) = self.row_at_point(x, y) {
+        self.pointer_click_scaled(x, y, 1.0)
+    }
+
+    pub fn pointer_click_scaled(&mut self, x: f32, y: f32, scale: f32) -> Option<ShopScreenAction> {
+        if let Some(index) = self.row_at_point_scaled(x, y, scale) {
             self.selected = index;
             self.hovered = Some(index);
             self.hovered_button = None;
             self.adjust_scroll();
             return Some(ShopScreenAction::ActivateRow(index));
         }
-        if let Some(index) = self.button_at_point(x, y) {
+        if let Some(index) = self.button_at_point_scaled(x, y, scale) {
             self.hovered = None;
             self.hovered_button = Some(index);
             return Some(ShopScreenAction::ActivateButton(index));
@@ -3002,6 +3112,8 @@ pub struct SpellState {
     /// Raw spell label fallback for the last successful cast.
     pub status_name_fallback: Option<String>,
     pub request_count: u64,
+    /// UI text scale in permille (`1000` is the original 1.0 scale).
+    pub text_scale_permille: u16,
 }
 
 impl SpellState {
@@ -3016,7 +3128,28 @@ impl SpellState {
             status_name_key: None,
             status_name_fallback: None,
             request_count: panel.request_count,
+            text_scale_permille: 1000,
         }
+    }
+
+    /// Set the UI text scale used for the visible spell row window.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        let normalized = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        self.text_scale_permille = (normalized * 1000.0).round() as u16;
+        self.adjust_scroll();
+    }
+
+    pub fn text_scale(&self) -> f32 {
+        f32::from(self.text_scale_permille.max(1000)) / 1000.0
+    }
+
+    /// Number of spell rows visible at the configured text scale.
+    pub fn visible_rows(&self) -> usize {
+        spell_visible_rows(self.text_scale())
     }
 
     pub fn from_session(session: &GameSession, panel: &SpellPanelState) -> Self {
@@ -3036,7 +3169,7 @@ impl SpellState {
             self.scroll_top = 0;
             return;
         }
-        let visible = SPELL_VISIBLE_ROWS.max(1);
+        let visible = self.visible_rows().max(1);
         if self.selected < self.scroll_top {
             self.scroll_top = self.selected;
         }
@@ -3077,9 +3210,10 @@ impl SpellState {
         }
     }
 
-    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..SPELL_VISIBLE_ROWS)
-            .find(|&visible| spell_row_rect(visible).contains(x, y))
+    fn row_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        let visible_rows = spell_visible_rows(scale);
+        (0..visible_rows)
+            .find(|&visible| spell_row_rect_for(scale, visible).contains(x, y))
             .map(|visible| self.scroll_top + visible)
             .filter(|&index| index < self.row_count)
     }
@@ -3089,12 +3223,25 @@ impl SpellState {
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
-        self.hovered = self.row_at_point(x, y);
+        self.pointer_move_scaled(x, y, self.text_scale());
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.hovered = self.row_at_point_scaled(x, y, scale);
     }
 
     /// Select a visible spell row and request a cast of it.
     pub fn pointer_click(&mut self, x: f32, y: f32) -> Option<SpellScreenAction> {
-        let index = self.row_at_point(x, y)?;
+        self.pointer_click_scaled(x, y, self.text_scale())
+    }
+
+    pub fn pointer_click_scaled(
+        &mut self,
+        x: f32,
+        y: f32,
+        scale: f32,
+    ) -> Option<SpellScreenAction> {
+        let index = self.row_at_point_scaled(x, y, scale)?;
         self.selected = index;
         self.hovered = Some(index);
         self.adjust_scroll();
@@ -3212,14 +3359,15 @@ pub fn spell_screen_view_from_session(
     } else {
         state.selected.min(entries.len() - 1)
     };
-    let max_scroll = entries.len().saturating_sub(SPELL_VISIBLE_ROWS);
+    let visible_rows = state.visible_rows();
+    let max_scroll = entries.len().saturating_sub(visible_rows);
     let mut scroll_top = state.scroll_top.min(max_scroll);
     if !entries.is_empty() {
         if selected < scroll_top {
             scroll_top = selected;
         }
-        if selected >= scroll_top + SPELL_VISIBLE_ROWS {
-            scroll_top = selected + 1 - SPELL_VISIBLE_ROWS;
+        if selected >= scroll_top + visible_rows {
+            scroll_top = selected + 1 - visible_rows;
         }
         scroll_top = scroll_top.min(max_scroll);
     }
@@ -3227,7 +3375,7 @@ pub fn spell_screen_view_from_session(
         .iter()
         .enumerate()
         .skip(scroll_top)
-        .take(SPELL_VISIBLE_ROWS)
+        .take(visible_rows)
         .map(|(index, entry)| SpellRowView {
             action_id: entry.action_id,
             name: entry.name_key.clone(),
@@ -3412,14 +3560,23 @@ impl PauseState {
     }
 
     pub fn item_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        (0..PAUSE_MENU_ITEMS.len()).find(|&index| pause_menu_item_rect(index).contains(x, y))
+        self.item_at_point_scaled(x, y, 1.0)
+    }
+
+    pub fn item_at_point_scaled(&self, x: f32, y: f32, scale: f32) -> Option<usize> {
+        (0..PAUSE_MENU_ITEMS.len())
+            .find(|&index| pause_menu_item_rect_for(scale, index).contains(x, y))
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.pointer_move_scaled(x, y, 1.0);
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
         if self.confirm_quit {
             self.hovered = None;
         } else {
-            self.hovered = self.item_at_point(x, y);
+            self.hovered = self.item_at_point_scaled(x, y, scale);
         }
     }
 }
@@ -3463,6 +3620,10 @@ impl MessageState {
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         self.ok_hovered = MESSAGE_OK_RECT.contains(x, y);
+    }
+
+    pub fn pointer_move_scaled(&mut self, x: f32, y: f32, scale: f32) {
+        self.ok_hovered = message_ok_rect(scale).contains(x, y);
     }
 }
 
@@ -3626,14 +3787,56 @@ enum TopTag {
 /// Stack of modal screens. All transitions and hit tests are deterministic
 /// and independent of the renderer/session; the window loop converts
 /// [`ScreenOutcome`] values into load/save/open/quit side effects.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScreenStack {
     stack: Vec<Screen>,
+    /// UI text scale used for pointer hit-testing and scroll windows.
+    text_scale: f32,
+}
+
+impl Default for ScreenStack {
+    fn default() -> Self {
+        Self {
+            stack: Vec::new(),
+            text_scale: 1.0,
+        }
+    }
 }
 
 impl ScreenStack {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configure the UI text scale used by screen hit-testing and scroll
+    /// windows. Default `1.0` keeps original geometry.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = if scale.is_finite() {
+            scale.clamp(1.0, 2.0)
+        } else {
+            1.0
+        };
+        self.sync_state_scales();
+    }
+
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    fn apply_scale_to_screen(screen: &mut Screen, scale: f32) {
+        match screen {
+            Screen::Inventory(state) => state.set_text_scale(scale),
+            Screen::Journal(state) => state.set_text_scale(scale),
+            Screen::Spell(state) => state.set_text_scale(scale),
+            _ => {}
+        }
+    }
+
+    fn sync_state_scales(&mut self) {
+        let scale = self.text_scale;
+        for screen in &mut self.stack {
+            Self::apply_scale_to_screen(screen, scale);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -3656,7 +3859,8 @@ impl ScreenStack {
         self.stack.last_mut()
     }
 
-    pub fn push(&mut self, screen: Screen) {
+    pub fn push(&mut self, mut screen: Screen) {
+        Self::apply_scale_to_screen(&mut screen, self.text_scale);
         self.stack.push(screen);
     }
 
@@ -3692,6 +3896,7 @@ impl ScreenStack {
 
     /// Deliver logical input to the top screen.
     pub fn handle_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        self.sync_state_scales();
         let Some(tag) = self.top_tag() else {
             return ScreenOutcome::None;
         };
@@ -4028,8 +4233,9 @@ impl ScreenStack {
         if !matches!(self.top(), Some(Screen::Inventory(_))) {
             return None;
         }
-        let index = (0..INVENTORY_ACTION_BUTTON_COUNT)
-            .find(|&index| inventory_action_button_rect(index).contains(x, y))?;
+        let index = (0..INVENTORY_ACTION_BUTTON_COUNT).find(|&index| {
+            inventory_action_button_rect_for(self.text_scale, index).contains(x, y)
+        })?;
         InventoryScreenAction::for_button(index)
     }
 
@@ -4278,25 +4484,27 @@ impl ScreenStack {
 
     /// Update hover state of the top screen for a canvas pointer position.
     pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.sync_state_scales();
+        let scale = self.text_scale;
         let Some(tag) = self.top_tag() else {
             return;
         };
         match tag {
             TopTag::Message => {
                 if let Some(Screen::Message(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Pause => {
                 if let Some(Screen::Pause(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::LoadGame | TopTag::SaveGame => {
                 if let Some(screen) = self.stack.last_mut() {
                     match screen {
                         Screen::LoadGame(state) | Screen::SaveGame(state) => {
-                            state.pointer_move(x, y);
+                            state.pointer_move_scaled(x, y, scale);
                         }
                         _ => {}
                     }
@@ -4304,39 +4512,39 @@ impl ScreenStack {
             }
             TopTag::Options => {
                 if let Some(Screen::Options(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Inventory => {
                 if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Character => {
                 if let Some(Screen::Character(state)) = self.stack.last_mut() {
                     let hovered = (0..CharacterStat::ALL.len())
-                        .find(|&index| character_stat_row_rect(index).contains(x, y));
+                        .find(|&index| character_stat_row_rect_for(scale, index).contains(x, y));
                     state.hover_stat(hovered);
                 }
             }
             TopTag::Journal => {
                 if let Some(Screen::Journal(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::GameOver => {
                 if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Shop => {
                 if let Some(Screen::Shop(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Spell => {
                 if let Some(Screen::Spell(state)) = self.stack.last_mut() {
-                    state.pointer_move(x, y);
+                    state.pointer_move_scaled(x, y, scale);
                 }
             }
             TopTag::Credits => {}
@@ -4345,12 +4553,14 @@ impl ScreenStack {
 
     /// Handle a left click at a canvas pointer position.
     pub fn pointer_click(&mut self, x: f32, y: f32) -> ScreenOutcome {
+        self.sync_state_scales();
+        let scale = self.text_scale;
         let Some(tag) = self.top_tag() else {
             return ScreenOutcome::None;
         };
         match tag {
             TopTag::Message => {
-                if MESSAGE_OK_RECT.contains(x, y) {
+                if message_ok_rect(scale).contains(x, y) {
                     self.stack.pop();
                     ScreenOutcome::Closed
                 } else {
@@ -4361,27 +4571,27 @@ impl ScreenStack {
             TopTag::LoadGame => self.pointer_click_slot(x, y, true),
             TopTag::SaveGame => self.pointer_click_slot(x, y, false),
             TopTag::Options => {
-                if BACK_BUTTON_RECT.contains(x, y) {
+                if back_button_rect(scale).contains(x, y) {
                     self.stack.pop();
                     return ScreenOutcome::Closed;
                 }
                 if let Some(Screen::Options(state)) = self.stack.last_mut() {
-                    state.pointer_click(x, y);
+                    state.pointer_click_scaled(x, y, scale);
                 }
                 ScreenOutcome::None
             }
             TopTag::Inventory => {
-                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                if overlay_close_rect(scale).contains(x, y) {
                     self.stack.pop();
                     return ScreenOutcome::Closed;
                 }
                 if let Some(Screen::Inventory(state)) = self.stack.last_mut() {
-                    state.pointer_click(x, y);
+                    state.pointer_click_scaled(x, y, scale);
                 }
                 ScreenOutcome::None
             }
             TopTag::Character => {
-                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                if overlay_close_rect(scale).contains(x, y) {
                     let commit = match self.stack.last_mut() {
                         Some(Screen::Character(state)) => Some(state.leave_panel()),
                         _ => None,
@@ -4393,11 +4603,11 @@ impl ScreenStack {
                 }
                 if let Some(Screen::Character(state)) = self.stack.last_mut() {
                     for index in 0..CharacterStat::ALL.len() {
-                        if character_stat_row_rect(index).contains(x, y) {
+                        if character_stat_row_rect_for(scale, index).contains(x, y) {
                             state.select_index(index);
                             state.hover_stat(Some(index));
                             let stat = CharacterStat::ALL[index];
-                            if character_stat_minus_rect(index).contains(x, y) {
+                            if character_stat_minus_rect_for(scale, index).contains(x, y) {
                                 if state.decrement(stat) {
                                     state.set_status(Some(format!(
                                         "Refunded 1 point from {} ({} remaining)",
@@ -4405,7 +4615,7 @@ impl ScreenStack {
                                         state.advancement_points
                                     )));
                                 }
-                            } else if character_stat_plus_rect(index).contains(x, y) {
+                            } else if character_stat_plus_rect_for(scale, index).contains(x, y) {
                                 if state.increment(stat) {
                                     state.set_status(Some(format!(
                                         "Spent 1 point on {} ({} remaining)",
@@ -4426,21 +4636,21 @@ impl ScreenStack {
             }
             TopTag::Journal => {
                 let back = match self.stack.last() {
-                    Some(Screen::Journal(state)) => state.pointer_back(x, y),
-                    _ => OVERLAY_CLOSE_RECT.contains(x, y),
+                    Some(Screen::Journal(state)) => state.pointer_back_scaled(x, y, scale),
+                    _ => overlay_close_rect(scale).contains(x, y),
                 };
                 if back {
                     self.stack.pop();
                     return ScreenOutcome::Closed;
                 }
                 if let Some(Screen::Journal(state)) = self.stack.last_mut() {
-                    state.pointer_click(x, y);
+                    state.pointer_click_scaled(x, y, scale);
                 }
                 ScreenOutcome::None
             }
             TopTag::GameOver => {
                 let clicked = match self.stack.last() {
-                    Some(Screen::GameOver(state)) => state.item_at_point(x, y),
+                    Some(Screen::GameOver(state)) => state.item_at_point_scaled(x, y, scale),
                     _ => None,
                 };
                 if let Some(index) = clicked {
@@ -4454,7 +4664,7 @@ impl ScreenStack {
                 }
             }
             TopTag::Credits => {
-                if BACK_BUTTON_RECT.contains(x, y) {
+                if back_button_rect(scale).contains(x, y) {
                     self.stack.pop();
                     ScreenOutcome::Closed
                 } else {
@@ -4463,7 +4673,7 @@ impl ScreenStack {
             }
             TopTag::Shop => {
                 let action = match self.stack.last_mut() {
-                    Some(Screen::Shop(state)) => state.pointer_click(x, y),
+                    Some(Screen::Shop(state)) => state.pointer_click_scaled(x, y, scale),
                     _ => None,
                 };
                 action
@@ -4480,7 +4690,7 @@ impl ScreenStack {
                     return ScreenOutcome::Closed;
                 }
                 let action = match self.stack.last_mut() {
-                    Some(Screen::Spell(state)) => state.pointer_click(x, y),
+                    Some(Screen::Spell(state)) => state.pointer_click_scaled(x, y, scale),
                     _ => None,
                 };
                 action
@@ -4497,19 +4707,20 @@ impl ScreenStack {
             Activate(usize),
             CancelConfirm,
         }
+        let scale = self.text_scale;
         let click = {
             let Some(Screen::Pause(state)) = self.stack.last_mut() else {
                 return ScreenOutcome::None;
             };
             if state.confirm_quit {
-                if PAUSE_QUIT_YES_RECT.contains(x, y) {
+                if pause_quit_yes_rect(scale).contains(x, y) {
                     PauseClick::Quit
-                } else if PAUSE_QUIT_NO_RECT.contains(x, y) {
+                } else if pause_quit_no_rect(scale).contains(x, y) {
                     PauseClick::CancelConfirm
                 } else {
                     PauseClick::None
                 }
-            } else if let Some(index) = state.item_at_point(x, y) {
+            } else if let Some(index) = state.item_at_point_scaled(x, y, scale) {
                 state.selected = index;
                 state.hovered = Some(index);
                 PauseClick::Activate(index)
@@ -4532,6 +4743,7 @@ impl ScreenStack {
 
     fn pointer_click_slot(&mut self, x: f32, y: f32, is_load: bool) -> ScreenOutcome {
         let mut close = false;
+        let scale = self.text_scale;
         let action = {
             let Some(screen) = self.stack.last_mut() else {
                 return ScreenOutcome::None;
@@ -4540,32 +4752,33 @@ impl ScreenStack {
                 Screen::LoadGame(state) | Screen::SaveGame(state) => state,
                 _ => return ScreenOutcome::None,
             };
+            let back_rect = back_button_rect(scale);
             if state.name_entry.is_some() {
-                if BACK_BUTTON_RECT.contains(x, y) {
+                if back_rect.contains(x, y) {
                     state.cancel_name_entry();
                 }
                 SlotActionLocal::None
             } else if state.overwrite.is_some() {
-                if OVERWRITE_YES_RECT.contains(x, y) {
+                if overwrite_yes_rect(scale).contains(x, y) {
                     if let Some(overwrite) = state.overwrite.as_mut() {
                         overwrite.yes_selected = true;
                     }
                     confirm_slot_prompt(state, is_load)
-                } else if OVERWRITE_NO_RECT.contains(x, y) {
+                } else if overwrite_no_rect(scale).contains(x, y) {
                     state.overwrite = None;
                     state.pending_name = None;
                     SlotActionLocal::None
-                } else if BACK_BUTTON_RECT.contains(x, y) {
+                } else if back_rect.contains(x, y) {
                     state.overwrite = None;
                     state.pending_name = None;
                     SlotActionLocal::None
                 } else {
                     SlotActionLocal::None
                 }
-            } else if BACK_BUTTON_RECT.contains(x, y) {
+            } else if back_rect.contains(x, y) {
                 close = true;
                 SlotActionLocal::None
-            } else if let Some(index) = state.row_at_point(x, y) {
+            } else if let Some(index) = state.row_at_point_scaled(x, y, scale) {
                 state.selected = index;
                 state.hovered = Some(index);
                 activate_slot_state(state, is_load)

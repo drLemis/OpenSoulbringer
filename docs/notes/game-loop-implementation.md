@@ -15,6 +15,18 @@ The original game was not launched and no original installation file was
 modified. Tests that use the original data root are `#[ignore]`d and gated on
 `SOULBRINGER_GAME_DIR`; manual window runs used a temporary `--save-dir`.
 
+## Windowed presentation interpolation
+
+Windowed play decouples rendering from the fixed 100 ms tick without changing
+simulation, saves, replays, headless frames, or `--parity` output. See
+`docs/notes/presentation-interpolation.md` for the `PresentationTimeline`
+(previous/current samples, accumulator alpha, persistent game-over snap),
+transient per-character/global discontinuity serials, snap rules, pointer
+hit-test consistency, and measured release camera rebuild cost (~1.57 ms
+average ~1.55 ms on real `eriv` at 640x480). Camera-mesh rebuild failure falls back to
+the exact cached camera/meshes and live state; modal/paused frames refresh the
+live session and resolved arbiter camera instead of using stale snapshots.
+
 ## Files
 
 | Path | Role |

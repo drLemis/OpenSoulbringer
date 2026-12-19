@@ -32,8 +32,8 @@ use crate::renderer::{
     TextureId, UvRect,
 };
 use crate::text::{
-    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextStyle, UI_HEIGHT, UI_LAYOUT, UI_WIDTH,
-    draw_layout, layout_text, measure_text,
+    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextRenderOptions, TextStyle, UI_HEIGHT,
+    UI_LAYOUT, UI_WIDTH, draw_layout_with_options, layout_text, measure_text,
 };
 
 use super::Render3dError;
@@ -670,6 +670,7 @@ pub struct HudAssets {
     fonts: FontSet,
     localizer: Localizer,
     uploaded: Vec<TextureId>,
+    text_options: TextRenderOptions,
 }
 
 fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, Render3dError> {
@@ -704,6 +705,17 @@ fn text_error(path: &Path, err: impl std::fmt::Display) -> Render3dError {
 impl HudAssets {
     /// Load palettes, pages, fonts, and the cursor texture.
     pub fn load(renderer: &mut Renderer, data_root: &Path) -> Result<Self, Render3dError> {
+        Self::load_with_options(renderer, data_root, TextRenderOptions::default())
+    }
+
+    /// Load HUD assets with opt-in text scale/contrast options. Defaults keep
+    /// the original HUD text metrics and draw path byte-identical.
+    pub fn load_with_options(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        text_options: TextRenderOptions,
+    ) -> Result<Self, Render3dError> {
+        let text_options = text_options.normalized();
         let data_dir = data_root.join("data");
         let mut textures = BTreeMap::new();
         let mut uploaded = Vec::new();
@@ -740,7 +752,8 @@ impl HudAssets {
             Err(_) => None,
         };
         // Fonts and glyph pages.
-        let fonts = FontSet::load_dir(&data_dir).map_err(|err| text_error(&data_dir, err))?;
+        let mut fonts = FontSet::load_dir(&data_dir).map_err(|err| text_error(&data_dir, err))?;
+        fonts.apply_text_scale(text_options.scale);
         let pages = GlyphPages::load(&data_dir).map_err(|err| text_error(&data_dir, err))?;
         let atlas =
             FontAtlas::upload(renderer, &pages).map_err(|err| text_error(&data_dir, err))?;
@@ -752,7 +765,13 @@ impl HudAssets {
             fonts,
             localizer,
             uploaded,
+            text_options,
         })
+    }
+
+    /// Configured opt-in HUD text readability options.
+    pub fn text_options(&self) -> TextRenderOptions {
+        self.text_options
     }
 
     /// Borrow loaded textures.
@@ -836,8 +855,24 @@ fn draw_label(
         return Ok(());
     };
     let style = TextStyle::centered().with_color(color);
+    let rect = if assets.text_options.scale > 1.0 {
+        Rect::new(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height.max(font.scaled_line_height()),
+        )
+    } else {
+        rect
+    };
     let layout = layout_text(font, text, rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD text draw failed: {err}"),
     })?;
@@ -1008,7 +1043,7 @@ fn draw_hud_message_box(
         Some((MESSAGE_BOX_MAX_WIDTH - 16.0).max(1.0)),
     );
     let box_width = (metrics.width + 16.0).clamp(40.0, MESSAGE_BOX_MAX_WIDTH);
-    let box_height = (metrics.height + 8.0).max(font.line_height as f32 + 8.0);
+    let box_height = (metrics.height + 8.0).max(font.scaled_line_height() + 8.0);
     let top = (bottom_y - box_height).max(4.0);
     let rect = Rect::new((640.0 - box_width) * 0.5, top, box_width, box_height);
     draw_ui_box(
@@ -1024,7 +1059,13 @@ fn draw_hud_message_box(
         rect.height - 8.0,
     );
     let layout = layout_text(font, &resolved, text_rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD message draw failed: {err}"),
     })?;
@@ -1046,8 +1087,24 @@ fn draw_hud_text_left(
         return Ok(());
     };
     let style = TextStyle::left().with_color(color);
+    let rect = if assets.text_options.scale > 1.0 {
+        Rect::new(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height.max(font.scaled_line_height()),
+        )
+    } else {
+        rect
+    };
     let layout = layout_text(font, text, rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD text draw failed: {err}"),
     })?;

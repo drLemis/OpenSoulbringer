@@ -57,3 +57,19 @@ quad at 640x480, 1024x768, and 1024x600 and checks proportional bounds.
 proportionally at 640x480, 1024x768, and 1024x600.
 `tests/world_presentation.rs` checks a fire marker around its projected anchor at
 the same sizes, and `tests/combat_targeting.rs` checks scaled pointer hit-testing.
+
+## Text readability scaling
+
+The opt-in `qol.ui_text_scale` (`1.0..=2.0`) and `qol.ui_text_contrast` options
+affect the text-layer canvas draw path (menus, dialogue, journal, options,
+inventory, slot list, shop, spell, HUD text overlays, and modal panels), not the
+World/Output scaling formula above. The render3d HUD also receives the same
+`TextRenderOptions` in windowed play. Destination glyph quads, wrapping, line
+steps, visible counts, and hit-test rectangles scale/reflow from the loaded font
+metrics while source font-page texels keep their original 256 x 256 UV
+coordinates. Slot rows contain name+detail, spell rows reduce visible rows and
+wrap name/cost, console capacity is shared between renderer and state layout,
+and wrapped copyright/prompt/popup text fits its panel. Non-default readability
+enables the sharp-bilinear present blit (taking precedence over explicit
+`display.sharp_bilinear = false`) so the enlarged 640 x 480 canvas stays crisp.
+Defaults remain 1.0/off and byte-identical. See `docs/notes/text-readability.md`.

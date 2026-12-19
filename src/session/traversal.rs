@@ -266,8 +266,10 @@ impl GameSession {
             )
         };
         if let Ok(entity) = self.entities.character_by_name_mut("P") {
+            let player_id = entity.id;
             entity.position = placed;
             entity.facing = angle;
+            self.mark_character_discontinuity(player_id);
         }
         self.riding_cart = None;
         self.transition_input_lock_ticks = TRANSITION_INPUT_LOCK_TICKS;
@@ -473,8 +475,10 @@ impl GameSession {
             )
         };
         if let Ok(entity) = self.entities.character_by_name_mut(character) {
+            let character_id = entity.id;
             entity.position = placed;
             entity.facing = angle;
+            self.mark_character_discontinuity(character_id);
         }
         let is_player = character.eq_ignore_ascii_case("P");
         if is_player {

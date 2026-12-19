@@ -219,6 +219,15 @@ Low risk, high value, ships alongside the Phase 5 game loop:
   always-compiled windowed-only developer tool. It has no config key or
   `--parity` gate and no replay events. Keep it closed during captures and do
   not run its commands in parity runs (`docs/notes/debug-console.md`).
+- **Implemented since this research:** opt-in global UI text scale and text
+  contrast readability (`qol.ui_text_scale` in `1.0..=2.0`, default `1.0`;
+  `qol.ui_text_contrast`, default `false`) with layout reflow (dialogue,
+  journal, menus, HUD text, inventory, slot list, shop, spell rows, console
+  capacity/paging, prompts/popups), darker journal tint/outline contrast with
+  subtitle-outline deduplication, hit-testing alignment, parity guard entries,
+  and automatic sharp-bilinear windowed presentation when enabled (takes
+  precedence over `display.sharp_bilinear = false`). Defaults remain original
+  pixels; see `docs/notes/text-readability.md` (#133).
 - **Stretch:** gamepad support; camera free rotation/no auto-overhead; quest markers (needs decoded quest state); remappable HUD layout; physical container auto-sort; asset/script hot reload; TTS/localization helpers; hold-to-move alternative.
 
 ## 7. What NOT to do

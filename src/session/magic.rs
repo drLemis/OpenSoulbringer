@@ -1258,7 +1258,9 @@ impl GameSession {
                     return Err(SpellCastError::TargetDead(owner.to_owned()));
                 }
                 if let Ok(entity) = self.entities.character_by_name_mut(owner) {
+                    let owner_id = entity.id;
                     entity.position = WorldPosition::new(target_position.x, target_position.y, z);
+                    self.mark_character_discontinuity(owner_id);
                 }
                 self.sync_ai_from_entities();
                 self.record_spell_effect_marker(

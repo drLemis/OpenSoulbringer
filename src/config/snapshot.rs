@@ -86,6 +86,8 @@ pub fn effective_option_value(effective: &EffectiveSettings, key: &str) -> Optio
         "qol.inventory_sort" => effective.qol.inventory_sort.as_str().to_owned(),
         "qol.inventory_filter" => effective.qol.inventory_filter.to_string(),
         "qol.item_tooltips" => effective.qol.item_tooltips.to_string(),
+        "qol.ui_text_scale" => effective.qol.ui_text_scale.to_string(),
+        "qol.ui_text_contrast" => effective.qol.ui_text_contrast.to_string(),
         "audio.mute_on_focus_loss" => effective.audio.mute_on_focus_loss.to_string(),
         "audio.music" => effective.audio.music.to_string(),
         "audio.sfx" => effective.audio.sfx.to_string(),

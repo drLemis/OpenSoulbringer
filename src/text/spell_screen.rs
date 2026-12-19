@@ -16,9 +16,10 @@ use crate::renderer::{Color, Quad, Rect, Renderer, UvRect};
 
 use super::TextError;
 use super::fnt::FontRole;
-use super::layout::{TextStyle, draw_layout, layout_text};
+use super::layout::TextStyle;
 use super::render::{
     TextUiAssets, TileBackground, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED,
+    draw_role_text,
 };
 use super::screens::{ROW_HOVER_FILL, ROW_SELECTED_FILL, SCREEN_TEXT_ERROR, SCREEN_TEXT_MUTED};
 
@@ -151,8 +152,8 @@ fn draw_box(
     Ok(())
 }
 
-fn vcenter_rect(area: Rect, line_height: i32) -> Rect {
-    let height = line_height.max(1) as f32;
+fn vcenter_rect(area: Rect, line_height: f32) -> Rect {
+    let height = line_height.max(1.0);
     let y = area.y + ((area.height - height) * 0.5).max(0.0);
     Rect::new(area.x, y, area.width, height)
 }
@@ -165,13 +166,7 @@ fn draw_text(
     rect: Rect,
     style: &TextStyle,
 ) -> Result<(), TextError> {
-    let Some(font) = assets.fonts.role(role, 640) else {
-        return Ok(());
-    };
-    let layout = layout_text(font, text, rect, style);
-    draw_layout(renderer, &assets.atlas, &layout)
-        .map(|_| ())
-        .map_err(renderer_error)
+    draw_role_text(renderer, assets, role, 640, text, rect, style).map(|_| ())
 }
 
 fn draw_text_vcenter(
@@ -185,7 +180,7 @@ fn draw_text_vcenter(
     let Some(font) = assets.fonts.role(role, 640) else {
         return Ok(());
     };
-    let rect = vcenter_rect(area, font.line_height);
+    let rect = vcenter_rect(area, font.scaled_line_height());
     draw_text(renderer, assets, role, text, rect, style)
 }
 
@@ -272,6 +267,103 @@ pub fn spell_row_rect(index: usize) -> Rect {
     )
 }
 
+fn spell_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// Number of spell list rows that fit in the fixed list column at `scale`.
+/// The default `1.0` keeps the original five-row window. At larger scales the
+/// two-line interface rows need more pitch, so the window shrinks.
+pub fn spell_visible_rows(scale: f32) -> usize {
+    let scale = spell_scale(scale);
+    if scale == 1.0 {
+        return SPELL_VISIBLE_ROWS;
+    }
+    // Both the name and the mana-cost line can wrap to two lines at large
+    // scales (two lines = 21 * scale each) plus small padding.
+    let min_pitch = 42.0 * scale + 4.0;
+    let rows = (SPELL_LIST_RECT.height / min_pitch).floor() as usize;
+    rows.clamp(1, SPELL_VISIBLE_ROWS)
+}
+
+/// Scale-aware spell row rectangle. Rows never overlap and stay inside the
+/// original list column.
+pub fn spell_row_rect_for(scale: f32, index: usize) -> Rect {
+    let scale = spell_scale(scale);
+    if scale == 1.0 {
+        return spell_row_rect(index);
+    }
+    let visible = spell_visible_rows(scale);
+    let pitch = SPELL_LIST_RECT.height / visible as f32;
+    let height = (pitch - 2.0).max(42.0);
+    Rect::new(
+        SPELL_LIST_RECT.x,
+        SPELL_LIST_RECT.y + index as f32 * pitch,
+        SPELL_LIST_RECT.width,
+        height,
+    )
+}
+
+/// Name and cost text rectangles inside a scaled spell row. At scale `1.0`
+/// these match the original fixed row placement.
+pub fn spell_row_text_rects_for(scale: f32, index: usize) -> (Rect, Rect) {
+    let scale = spell_scale(scale);
+    let rect = spell_row_rect_for(scale, index);
+    let inner_x = rect.x + 4.0;
+    let inner_w = (rect.width - 8.0).max(0.0);
+    if scale == 1.0 {
+        return (
+            Rect::new(inner_x, rect.y + 3.0, inner_w, 18.0),
+            Rect::new(inner_x, rect.y + 21.0, inner_w, 16.0),
+        );
+    }
+    let line_h = 10.0 * scale;
+    let two_line_h = 21.0 * scale;
+    let cost_rect = Rect::new(
+        inner_x,
+        (rect.bottom() - 2.0 - two_line_h).max(rect.y),
+        inner_w,
+        two_line_h,
+    );
+    let name_top = rect.y + 2.0;
+    let name_height = (cost_rect.y - 2.0 - name_top).max(line_h);
+    (
+        Rect::new(inner_x, name_top, inner_w, name_height),
+        cost_rect,
+    )
+}
+
+fn draw_spell_text_area(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    text: &str,
+    area: Rect,
+    style: &TextStyle,
+) -> Result<(), TextError> {
+    let Some(font) = assets.fonts.role(FontRole::Interface, 640) else {
+        return Ok(());
+    };
+    let metrics = super::layout::measure_text(font, text, style, Some(area.width.max(1.0)));
+    let line_h = font.scaled_line_height();
+    let draw_height = metrics.height.min(area.height).max(line_h);
+    let y = area.y + ((area.height - draw_height) * 0.5).max(0.0);
+    let rect = Rect::new(area.x, y, area.width, draw_height);
+    super::render::draw_role_text(
+        renderer,
+        assets,
+        FontRole::Interface,
+        640,
+        text,
+        rect,
+        style,
+    )
+    .map(|_| ())
+}
+
 fn draw_spell_examine_sheet(
     renderer: &mut Renderer,
     assets: &TextUiAssets,
@@ -307,8 +399,10 @@ fn draw_spell_rows(
         )?;
         return Ok(());
     }
-    for (index, row) in view.rows.iter().take(SPELL_VISIBLE_ROWS).enumerate() {
-        let rect = spell_row_rect(index);
+    let scale = assets.text_scale();
+    let visible_rows = spell_visible_rows(scale);
+    for (index, row) in view.rows.iter().take(visible_rows).enumerate() {
+        let rect = spell_row_rect_for(scale, index);
         if row.selected || row.hovered {
             if vanilla {
                 renderer
@@ -347,20 +441,6 @@ fn draw_spell_rows(
         } else {
             UI_TEXT_NORMAL
         };
-        let name_rect = Rect::new(
-            rect.x + 4.0,
-            rect.y + 3.0,
-            (rect.width - 8.0).max(0.0),
-            18.0,
-        );
-        draw_text_vcenter(
-            renderer,
-            assets,
-            FontRole::Interface,
-            &resolved_name,
-            name_rect,
-            &TextStyle::left().with_color(color),
-        )?;
         let cost_text = if row.learned {
             format!("{} mana", row.cost)
         } else {
@@ -371,19 +451,46 @@ fn draw_spell_rows(
         } else {
             UI_TEXT_NORMAL
         };
-        draw_text_vcenter(
-            renderer,
-            assets,
-            FontRole::Interface,
-            &cost_text,
-            Rect::new(
+        let name_style = TextStyle::left().with_color(color);
+        if scale == 1.0 {
+            let name_rect = Rect::new(
                 rect.x + 4.0,
-                rect.y + 21.0,
+                rect.y + 3.0,
                 (rect.width - 8.0).max(0.0),
-                16.0,
-            ),
-            &TextStyle::left().with_color(cost_color),
-        )?;
+                18.0,
+            );
+            draw_text_vcenter(
+                renderer,
+                assets,
+                FontRole::Interface,
+                &resolved_name,
+                name_rect,
+                &name_style,
+            )?;
+            draw_text_vcenter(
+                renderer,
+                assets,
+                FontRole::Interface,
+                &cost_text,
+                Rect::new(
+                    rect.x + 4.0,
+                    rect.y + 21.0,
+                    (rect.width - 8.0).max(0.0),
+                    16.0,
+                ),
+                &TextStyle::left().with_color(cost_color),
+            )?;
+        } else {
+            let (name_area, cost_rect) = spell_row_text_rects_for(scale, index);
+            draw_spell_text_area(renderer, assets, &resolved_name, name_area, &name_style)?;
+            draw_spell_text_area(
+                renderer,
+                assets,
+                &cost_text,
+                cost_rect,
+                &TextStyle::left().with_color(cost_color),
+            )?;
+        }
     }
     Ok(())
 }
@@ -393,13 +500,64 @@ fn draw_spell_detail(
     assets: &TextUiAssets,
     view: &SpellScreenView,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(19.0 * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(10.0 * scale);
+    let (
+        name_rect,
+        element_rect,
+        target_rect,
+        description_label_rect,
+        description_rect,
+        cost_rect,
+        status_rect,
+    ) = if scale == 1.0 {
+        (
+            SPELL_DETAIL_NAME_RECT,
+            SPELL_ELEMENT_RECT,
+            SPELL_TARGET_RECT,
+            SPELL_DESCRIPTION_LABEL_RECT,
+            SPELL_DESCRIPTION_RECT,
+            SPELL_COST_RECT,
+            SPELL_STATUS_RECT,
+        )
+    } else {
+        let name_y = 72.0;
+        let element_y = name_y + main_lh + 2.0;
+        let target_y = element_y + interface_lh + 2.0;
+        let label_y = target_y + interface_lh + 2.0;
+        let desc_y = label_y + interface_lh + 2.0;
+        let desc_bottom = SPELL_COST_RECT.y - 4.0;
+        (
+            Rect::new(276.0, name_y, 166.0, main_lh),
+            Rect::new(276.0, element_y, 166.0, interface_lh),
+            Rect::new(276.0, target_y, 166.0, interface_lh),
+            Rect::new(276.0, label_y, 240.0, interface_lh),
+            Rect::new(276.0, desc_y, 240.0, (desc_bottom - desc_y).max(0.0)),
+            Rect::new(276.0, SPELL_COST_RECT.y, 240.0, interface_lh),
+            Rect::new(
+                SPELL_STATUS_RECT.x,
+                SPELL_STATUS_RECT.y,
+                SPELL_STATUS_RECT.width,
+                (SPELL_CONTENT_RECT.bottom() - SPELL_STATUS_RECT.y).max(32.0),
+            ),
+        )
+    };
     if view.selected_name.trim().is_empty() {
         draw_text_vcenter(
             renderer,
             assets,
             FontRole::Interface,
             "(no spell selected)",
-            SPELL_DETAIL_NAME_RECT,
+            name_rect,
             &TextStyle::left().with_color(SCREEN_TEXT_MUTED),
         )?;
     } else {
@@ -409,7 +567,7 @@ fn draw_spell_detail(
             assets,
             FontRole::MainMenu,
             &resolved_name,
-            SPELL_DETAIL_NAME_RECT,
+            name_rect,
             &TextStyle::left().with_color(UI_TEXT_SELECTED),
         )?;
     }
@@ -425,7 +583,7 @@ fn draw_spell_detail(
         assets,
         FontRole::Interface,
         &format!("{element_label}: {element_value}"),
-        SPELL_ELEMENT_RECT,
+        element_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
 
@@ -440,7 +598,7 @@ fn draw_spell_detail(
         assets,
         FontRole::Interface,
         &format!("{target_label}: {target_value}"),
-        SPELL_TARGET_RECT,
+        target_rect,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
 
@@ -450,7 +608,7 @@ fn draw_spell_detail(
         assets,
         FontRole::Interface,
         &description_label,
-        SPELL_DESCRIPTION_LABEL_RECT,
+        description_label_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     let resolved_description = assets.localizer.resolve(&view.description);
@@ -464,7 +622,7 @@ fn draw_spell_detail(
         assets,
         FontRole::Interface,
         description,
-        SPELL_DESCRIPTION_RECT,
+        description_rect,
         &TextStyle::left()
             .with_color(if resolved_description.trim().is_empty() {
                 SCREEN_TEXT_MUTED
@@ -480,7 +638,7 @@ fn draw_spell_detail(
             assets,
             FontRole::Interface,
             &view.cost_line,
-            SPELL_COST_RECT,
+            cost_rect,
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
     }
@@ -498,7 +656,7 @@ fn draw_spell_detail(
             assets,
             FontRole::Interface,
             &status,
-            SPELL_STATUS_RECT,
+            status_rect,
             &TextStyle::left().with_color(color),
         )?;
     }
@@ -511,13 +669,32 @@ fn draw_spell_content(
     view: &SpellScreenView,
     vanilla: bool,
 ) -> Result<(), TextError> {
+    let scale = assets.text_scale();
+    let main_lh = assets
+        .fonts
+        .role(FontRole::MainMenu, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(19.0 * scale);
+    let interface_lh = assets
+        .fonts
+        .role(FontRole::Interface, 640)
+        .map(|font| font.scaled_line_height())
+        .unwrap_or(10.0 * scale);
+    let (title_rect, subtitle_rect) = if scale == 1.0 {
+        (SPELL_TITLE_RECT, SPELL_SUBTITLE_RECT)
+    } else {
+        (
+            Rect::new(112.0, 4.0, 400.0, main_lh),
+            Rect::new(112.0, 4.0 + main_lh, 400.0, interface_lh),
+        )
+    };
     let title = resolve_spell_title(assets, view);
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
         &title,
-        SPELL_TITLE_RECT,
+        title_rect,
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
     let subtitle = if !view.subtitle.trim().is_empty() {
@@ -533,7 +710,7 @@ fn draw_spell_content(
             assets,
             FontRole::Interface,
             subtitle,
-            SPELL_SUBTITLE_RECT,
+            subtitle_rect,
             &TextStyle::left().with_color(UI_TEXT_NORMAL),
         )?;
     }

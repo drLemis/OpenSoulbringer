@@ -27,6 +27,7 @@ pub mod common;
 pub mod console;
 pub mod hud_click;
 pub mod input;
+pub mod interpolation;
 pub mod inventory_view;
 pub mod parity;
 pub mod play_model;
