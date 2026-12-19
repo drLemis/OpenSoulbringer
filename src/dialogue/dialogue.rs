@@ -961,6 +961,9 @@ impl Dialogue {
     }
 
     /// Cancel an active choice menu with the skip/abort result `0`.
+    ///
+    /// Resolving the menu drops its displayed rows while preserving the
+    /// `Choice` result and selection snapshot fields.
     pub fn cancel_choice(&mut self) -> bool {
         let was_active = self.menu_active;
         if was_active {
@@ -968,7 +971,7 @@ impl Dialogue {
             self.menu_active = false;
             self.selected_row = None;
             self.selected_choice = None;
-            self.hovered_row = None;
+            self.clear_choices();
         }
         was_active
     }
@@ -1000,6 +1003,11 @@ impl Dialogue {
     }
 
     /// Clear the displayed choice list (`ClearChoices`).
+    ///
+    /// The original `ClearChoices` handler sets the row count to zero. The
+    /// dialogue engine also drops rows when a menu resolves so stale choices
+    /// cannot leak into later lines or conversations. The `Choice` result and
+    /// selection snapshot fields are not modified here.
     pub fn clear_choices(&mut self) {
         self.choices.clear();
         self.hovered_row = None;
@@ -1059,7 +1067,7 @@ impl Dialogue {
             self.menu_active = false;
             self.selected_row = None;
             self.selected_choice = None;
-            self.hovered_row = None;
+            self.clear_choices();
             return Ok(CommandOutcome::Completed);
         }
 
@@ -1096,7 +1104,7 @@ impl Dialogue {
             self.menu_active = false;
             self.selected_row = None;
             self.selected_choice = None;
-            self.hovered_row = None;
+            self.clear_choices();
             return Ok(CommandOutcome::Completed);
         }
 
@@ -1226,6 +1234,10 @@ impl Dialogue {
     }
 
     /// Select a displayed row, writing its declared index byte into `Choice`.
+    ///
+    /// The resolved menu rows are cleared after the declared index is captured;
+    /// the `Choice` result and selection snapshot fields remain available for
+    /// the script's `SWITCH Choice` and view snapshots.
     pub fn select_choice_row(&mut self, row: usize) -> Result<u8, DialogueError> {
         if !self.menu_active {
             return Err(DialogueError::ChoiceMenuNotActive);
@@ -1241,7 +1253,7 @@ impl Dialogue {
         self.selected_row = Some(row);
         self.selected_choice = Some(declared);
         self.menu_active = false;
-        self.hovered_row = None;
+        self.clear_choices();
         Ok(declared)
     }
 

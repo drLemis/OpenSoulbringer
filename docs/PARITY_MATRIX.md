@@ -1,6 +1,6 @@
-# OpenSoulbringer 0.1.0 Parity Matrix
+# OpenSoulbringer 0.2.0 Parity Matrix
 
-Status: 0.1.0 release matrix, 2026-12-19. This document separates pixel parity
+Status: 0.2.0 release matrix, 2026-12-19. This document separates pixel parity
 from behavioral, data, and save parity. The release is playable, but it is not
 parity-complete.
 
@@ -46,7 +46,7 @@ The source is `docs/reference/manual-parity.md` plus the current play guide.
 Status values are **match**, **implemented with gaps**, **partial**, and
 **unverified**.
 
-| Area | Manual or original fact | 0.1.0 status | Main gap |
+| Area | Manual or original fact | 0.2.0 status | Main gap |
 |---|---|---|---|
 | Main menu | Five entries in fixed order | Match | Pixel parity open |
 | Options controls | Eight original controls with value lists | Implemented with gaps | Blood and Effects values persist but no renderer consumes them yet |
@@ -59,7 +59,7 @@ Status values are **match**, **implemented with gaps**, **partial**, and
 | Save flow | Slot click, typed name, Return, confirmation, overwrite check | Match | Art parity open |
 | Cursors | Seven cursor states with animated or still target | Partial | Cursor art and some target action details remain partial |
 | HUD elements | Compass, health and mana bars, sidebar, three buttons | Partial | Functional clicks work, while pixel parity and some states remain open |
-| Sidebar categories | Six item categories | Match | Exact original blue highlight unverified |
+| Sidebar categories | Six item categories | Match | Exact original blue highlight unverified; magic book rows match exact school book ids and cast through `cast_spell` |
 | Actions per object | Up to five actions with current highlight | Implemented with gaps | Exact original highlight color unverified |
 | Combos | Up to 15 actions, custom name, loop start | Match | Some editor add/remove controls remain keyboard-only |
 | Inventory grid | 25 visible slots | Match | Item icons and drag-drop absent |
@@ -68,19 +68,19 @@ Status values are **match**, **implemented with gaps**, **partial**, and
 | Maximum level | 41 | Match | None for the cap |
 | Advancement points | Award on start and level-up, lock on panel exit | Match | Derived stat formulas remain approximate |
 | Combat feedback and death | Hurt and death animation, dead input lock, retry flow | Implemented with gaps | Exact original death handler remains open |
-| Journal | Quest list, completed strike-through, detail updates, back | Partial | Quest-chain audit and full scroll flow remain open |
+| Journal | Quest list, completed strike-through, detail updates, back | Implemented with gaps | Live typed quest log, `qst` tile layout with fallback, completed strike-through, wrapped body scrolling, quest-chain save/load test, VIG audit triaged baseline. Gaps: `journal-open` capture parity, search/tracking/timestamps, legacy `field_a = 0` active-entry risk |
 | Combat damage types | Slashing, crushing, piercing | Partial | Manual labels do not map one-to-one to verified code enum rules |
 | Armor protection | Region coverage and material ratings | Partial | Hit-location and wear rules remain unverified |
 | Targeting | Click or target keys, combos need target | Partial | Acquisition order and fallback collision shapes are approximations |
-| Magic elements | Five elements with Seculorum | Partial | Seculorum balance and full spell flow absent |
-| Spell books and spells | Four named books, 11 named spells, partial list | Partial | Full spellbook UI and world effects remain open |
-| Trade, identify, repair | Conversation entries, panel layout, restrictions | Core only | Shop UI and conversation entry absent |
+| Magic elements | Five elements with Seculorum | Implemented with gaps | Zero-sum `Seculorum::adjust`, normalized input bounds, resistance shift on `profile_floats[20..25]` at `0.01`/point clamped `[-1, 1]`, status consumers. Exact retail formulas remain open |
+| Spell books and spells | Four named books, 11 named spells, partial list | Implemented with gaps | 13-school/63-spell catalog, exact keys/costs/requirements, manual-exact elements for listed spells, `spel` tile screen + `SPELLEX.BIN`, magic book sidebar, casting/world effects/status pipeline. Gaps: clean-room effect numbers, teacher flow, Hex-training sense gate, projectile visuals, pixel parity |
+| Trade, identify, repair | Conversation entries, panel layout, restrictions | Implemented with gaps | Shop screen, original `trd` background/portrait, Buy/Sell/Repair/Identify/Give/Take pages, validated transactions. Gaps: quantity/confirm dialogs, `WillBuy`/haggle/reputation, dedicated Give/Take, exact art/icons |
 | Weapon families | Seven families | Partial | Roster lives in original data and is not hard-coded |
 | World names | Rathenna, three realms, places, figures | Supported via data | No independent code-native world roster |
 
 ## 3. Data, script, and save parity
 
-| Area | 0.1.0 status | Evidence |
+| Area | 0.2.0 status | Evidence |
 |---|---|---|
 | Original data root access | Read-only validation, no launcher writes | `docs/DATA_POLICY.md` and setup tests |
 | Normal-play script closure | 267 of 267 corpus action commands routed, zero all-map setup errors, 12 zero-use engine-only commands are explicit rejects | `docs/notes/script-closure.md`, `docs/notes/script-closure-implementation.md` |
@@ -109,12 +109,10 @@ Default suite command:
 cargo test --lib --tests -- --test-threads=1
 ```
 
-The 0.1.0 release was verified on Windows x64 with the full default suite,
-real-data targeted checks, and an extracted archive smoke test. The Linux x64
-glibc 2.31-targeted build passed an extracted archive smoke test with headless
-play and replay frames. The macOS universal source path passed a compile check
-on the Apple target, and the release workflow builds the macOS artifact on a
-macOS runner.
+The 0.2.0 release is verified on Windows x64 with the full default suite and
+targeted real-data checks. The GitHub Actions Release workflow builds and
+publishes the Windows x64, Linux x64, and macOS universal archives from the
+`v0.2.0` tag, including the combined `SHA256SUMS.txt`.
 
 Real-data tests need `SOULBRINGER_GAME_DIR` set to a legal installation. Some
 local ignored real-data checks can fail when a local save slot is modified or
@@ -123,18 +121,18 @@ for release checks.
 
 ## 5. Parity release gate
 
-| Gate item | 0.1.0 result |
+| Gate item | 0.2.0 result |
 |---|---|
 | 2% frame parity on all manifest checkpoints | Not met |
 | All manifest original captures present | Not met, 8 pending |
-| Manual quick-start route end to end | Partial, magic and shop flows open |
+| Manual quick-start route end to end | Partial, exact magic/derived formulas, container/journal polish, and automated acceptance open |
 | Script closure for normal play | Met |
 | Deterministic replay and parity guard | Met |
 | Save integrity and untouched original round trip | Met for tested slots |
-| Multi-platform release artifacts | Windows x64 and Linux x64 built, macOS universal workflow defined |
+| Multi-platform release artifacts | Built by the GitHub Actions Release workflow for Windows x64, Linux x64, and macOS universal |
 | Real audio on all platforms | Not met, Windows only |
 
-Do not describe 0.1.0 as parity-complete. Use "playable preview" in release
+Do not describe 0.2.0 as parity-complete. Use "playable preview" in release
 notes and documentation until the frame gate, missing systems, and platform
 gaps close.
 
@@ -148,7 +146,7 @@ issues:
   gate failures.
 - P6-BUG-008, P6-BUG-009, P6-BUG-011, and P6-BUG-012 for visible world,
   character, terrain, object, and snow fidelity gaps.
-- Phase 8 issues for magic, shop UI, journal and VIG work, epilogue and
-  credits, and final acceptance.
+- Phase 8 issues for remaining magic fidelity, epilogue and credits,
+  container/journal polish, and final acceptance.
 - Phase 7 issues for full capture campaign, parity closure, and long-run soak
   evidence.

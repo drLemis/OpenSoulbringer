@@ -249,6 +249,94 @@ fn print_command_forwards_typed_and_set_overrides_and_enforces_parity() {
 }
 
 #[test]
+fn print_command_forwards_ui_text_readability_sets_and_enforces_parity() {
+    let temp = TempDir::new("print-readability");
+    let root = make_root(temp.path(), "Game");
+    let config_path = write_config(&temp, &root, "");
+    let engine = temp.path().join("engine.exe");
+
+    let out = output(
+        binary(&temp)
+            .arg("--print-command")
+            .arg("--config")
+            .arg(&config_path)
+            .arg("--engine")
+            .arg(&engine)
+            .arg("--set")
+            .arg("qol.ui_text_scale=1.5")
+            .arg("--set")
+            .arg("qol.ui_text_contrast=true"),
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let args: Vec<String> = json["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--set", "qol.ui_text_scale=1.5"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--set", "qol.ui_text_contrast=true"])
+    );
+
+    // --parity rejects non-default readability options and names both.
+    let out = output(
+        binary(&temp)
+            .arg("--print-command")
+            .arg("--config")
+            .arg(&config_path)
+            .arg("--engine")
+            .arg(&engine)
+            .arg("--set")
+            .arg("qol.ui_text_scale=1.5")
+            .arg("--set")
+            .arg("qol.ui_text_contrast=true")
+            .arg("--parity"),
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(err.contains("qol.ui_text_scale=1.5"), "stderr: {err}");
+    assert!(err.contains("qol.ui_text_contrast=true"), "stderr: {err}");
+
+    // Restoring defaults with --set passes --parity.
+    let out = output(
+        binary(&temp)
+            .arg("--print-command")
+            .arg("--config")
+            .arg(&config_path)
+            .arg("--engine")
+            .arg(&engine)
+            .arg("--parity")
+            .arg("--set")
+            .arg("qol.ui_text_scale=1.0")
+            .arg("--set")
+            .arg("qol.ui_text_contrast=false"),
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let args: Vec<String> = json["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect();
+    assert!(args.contains(&"--parity".to_owned()));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--set", "qol.ui_text_scale=1.0"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--set", "qol.ui_text_contrast=false"])
+    );
+}
+
+#[test]
 fn print_command_errors_use_exit_code_two() {
     let temp = TempDir::new("print-errors");
     let root = make_root(temp.path(), "Game");

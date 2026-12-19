@@ -32,8 +32,8 @@ use crate::renderer::{
     TextureId, UvRect,
 };
 use crate::text::{
-    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextStyle, UI_HEIGHT, UI_LAYOUT, UI_WIDTH,
-    draw_layout, layout_text, measure_text,
+    FontAtlas, FontRole, FontSet, GlyphPages, Localizer, TextRenderOptions, TextStyle, UI_HEIGHT,
+    UI_LAYOUT, UI_WIDTH, draw_layout_with_options, layout_text, measure_text,
 };
 
 use super::Render3dError;
@@ -175,6 +175,10 @@ pub const MESSAGE_BOX_MAX_WIDTH: f32 = 560.0;
 pub const MESSAGE_BOX_BOTTOM: f32 = 416.0;
 /// Maximum number of active messages drawn at once (newest first).
 pub const MAX_VISIBLE_HUD_MESSAGES: usize = 4;
+/// Top-left compact status/affliction line. It sits away from the bottom
+/// message-box stack (`MESSAGE_BOX_BOTTOM` / above the bottom HUD bar) and the
+/// right-side action sidebar.
+pub const HUD_STATUS_LINE_RECT: Rect = Rect::new(8.0, 6.0, 320.0, 14.0);
 
 /// One active script HUD message exposed to the renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,6 +339,12 @@ pub struct HudState {
     pub sidebar: Option<HudSidebar>,
     /// Optional open combo editor overlay.
     pub combo_editor: Option<HudComboEditor>,
+    /// Active status names on the player (lowercase, deterministic slot
+    /// order) rendered as a compact HUD status line.
+    pub statuses: Vec<String>,
+    /// Active affliction labels on the player (lowercase, deterministic
+    /// order) rendered alongside statuses.
+    pub afflictions: Vec<String>,
 }
 
 impl HudState {
@@ -356,6 +366,8 @@ impl HudState {
             compass_needle: 0.0,
             sidebar: None,
             combo_editor: None,
+            statuses: Vec::new(),
+            afflictions: Vec::new(),
         }
     }
 
@@ -376,6 +388,8 @@ impl HudState {
             compass_needle: 0.0,
             sidebar: None,
             combo_editor: None,
+            statuses: Vec::new(),
+            afflictions: Vec::new(),
         }
     }
 }
@@ -656,6 +670,7 @@ pub struct HudAssets {
     fonts: FontSet,
     localizer: Localizer,
     uploaded: Vec<TextureId>,
+    text_options: TextRenderOptions,
 }
 
 fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, Render3dError> {
@@ -667,6 +682,7 @@ fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, Render3dError> 
             "e_stage1.uni",
             "stage1.uni",
             "e_obj.uni",
+            "e_objact.uni",
             "e_qltext.uni",
         ] {
             if let Some(path) = find_child_ci(&lang_dir, candidate) {
@@ -689,6 +705,17 @@ fn text_error(path: &Path, err: impl std::fmt::Display) -> Render3dError {
 impl HudAssets {
     /// Load palettes, pages, fonts, and the cursor texture.
     pub fn load(renderer: &mut Renderer, data_root: &Path) -> Result<Self, Render3dError> {
+        Self::load_with_options(renderer, data_root, TextRenderOptions::default())
+    }
+
+    /// Load HUD assets with opt-in text scale/contrast options. Defaults keep
+    /// the original HUD text metrics and draw path byte-identical.
+    pub fn load_with_options(
+        renderer: &mut Renderer,
+        data_root: &Path,
+        text_options: TextRenderOptions,
+    ) -> Result<Self, Render3dError> {
+        let text_options = text_options.normalized();
         let data_dir = data_root.join("data");
         let mut textures = BTreeMap::new();
         let mut uploaded = Vec::new();
@@ -725,7 +752,8 @@ impl HudAssets {
             Err(_) => None,
         };
         // Fonts and glyph pages.
-        let fonts = FontSet::load_dir(&data_dir).map_err(|err| text_error(&data_dir, err))?;
+        let mut fonts = FontSet::load_dir(&data_dir).map_err(|err| text_error(&data_dir, err))?;
+        fonts.apply_text_scale(text_options.scale);
         let pages = GlyphPages::load(&data_dir).map_err(|err| text_error(&data_dir, err))?;
         let atlas =
             FontAtlas::upload(renderer, &pages).map_err(|err| text_error(&data_dir, err))?;
@@ -737,7 +765,13 @@ impl HudAssets {
             fonts,
             localizer,
             uploaded,
+            text_options,
         })
+    }
+
+    /// Configured opt-in HUD text readability options.
+    pub fn text_options(&self) -> TextRenderOptions {
+        self.text_options
     }
 
     /// Borrow loaded textures.
@@ -821,8 +855,24 @@ fn draw_label(
         return Ok(());
     };
     let style = TextStyle::centered().with_color(color);
+    let rect = if assets.text_options.scale > 1.0 {
+        Rect::new(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height.max(font.scaled_line_height()),
+        )
+    } else {
+        rect
+    };
     let layout = layout_text(font, text, rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD text draw failed: {err}"),
     })?;
@@ -993,7 +1043,7 @@ fn draw_hud_message_box(
         Some((MESSAGE_BOX_MAX_WIDTH - 16.0).max(1.0)),
     );
     let box_width = (metrics.width + 16.0).clamp(40.0, MESSAGE_BOX_MAX_WIDTH);
-    let box_height = (metrics.height + 8.0).max(font.line_height as f32 + 8.0);
+    let box_height = (metrics.height + 8.0).max(font.scaled_line_height() + 8.0);
     let top = (bottom_y - box_height).max(4.0);
     let rect = Rect::new((640.0 - box_width) * 0.5, top, box_width, box_height);
     draw_ui_box(
@@ -1009,7 +1059,13 @@ fn draw_hud_message_box(
         rect.height - 8.0,
     );
     let layout = layout_text(font, &resolved, text_rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD message draw failed: {err}"),
     })?;
@@ -1031,12 +1087,32 @@ fn draw_hud_text_left(
         return Ok(());
     };
     let style = TextStyle::left().with_color(color);
+    let rect = if assets.text_options.scale > 1.0 {
+        Rect::new(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height.max(font.scaled_line_height()),
+        )
+    } else {
+        rect
+    };
     let layout = layout_text(font, text, rect, &style);
-    draw_layout(renderer, &assets.atlas, &layout).map_err(|err| Render3dError::InvalidData {
+    draw_layout_with_options(
+        renderer,
+        &assets.atlas,
+        &layout,
+        assets.text_options.contrast,
+    )
+    .map_err(|err| Render3dError::InvalidData {
         path: std::path::PathBuf::new(),
         message: format!("HUD text draw failed: {err}"),
     })?;
     Ok(())
+}
+
+fn resolve_hud_action_label(localizer: &Localizer, label: &str) -> String {
+    localizer.resolve(label).into_owned()
 }
 
 fn draw_hud_sidebar(
@@ -1121,10 +1197,13 @@ fn draw_hud_sidebar(
         } else {
             Color::rgb(110, 110, 110)
         };
+        // Resolve localization keys at draw time. Missing keys, synthetic test
+        // names, and literal action labels stay unchanged.
+        let resolved_name = resolve_hud_action_label(&assets.localizer, &action.name);
         let text = if action.markers.is_empty() {
-            format!("{slot}{}", action.name)
+            format!("{slot}{resolved_name}")
         } else {
-            format!("{slot}{} ({})", action.name, action.markers)
+            format!("{slot}{resolved_name} ({})", action.markers)
         };
         draw_hud_text_left(
             renderer,
@@ -1339,6 +1418,23 @@ pub fn draw_hud(
         draw_hud_sidebar(renderer, assets, sidebar)?;
     }
 
+    // Compact status/affliction line at the top-left, clear of the bottom
+    // message-box stack. Uses the existing interface font path; missing
+    // fonts/assets leave the line blank.
+    if !state.statuses.is_empty() || !state.afflictions.is_empty() {
+        let mut labels: Vec<&str> = state.statuses.iter().map(String::as_str).collect();
+        labels.extend(state.afflictions.iter().map(String::as_str));
+        let text = format!("Status: {}", labels.join(", "));
+        draw_hud_text_left(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &text,
+            HUD_STATUS_LINE_RECT,
+            Color::rgb(224, 220, 200),
+        )?;
+    }
+
     // Active script HUD messages, newest at the bottom above the bottom bar.
     let mut bottom_y = MESSAGE_BOX_BOTTOM;
     for message in state
@@ -1397,4 +1493,39 @@ pub fn draw_hud(
         draw_textured_pixel_quad(renderer, texture, dest, uv, state)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_localizer_loads_objact_spell_labels_and_status_line_stays_clear() {
+        let dir =
+            std::env::temp_dir().join(format!("opensoulbringer-hud-objact-{}", std::process::id()));
+        let data_dir = dir.join("data");
+        let lang_dir = data_dir.join("lang").join("english");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&lang_dir).expect("create lang dir");
+        let text = "e_act044 \"Fire Bolt\"\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(lang_dir.join("e_objact.uni"), bytes).expect("write objact uni");
+        let localizer = load_optional_localizer(&data_dir).expect("load localizer");
+        assert_eq!(
+            resolve_hud_action_label(&localizer, "e_act044"),
+            "Fire Bolt"
+        );
+        assert_eq!(
+            resolve_hud_action_label(&localizer, "literal_action"),
+            "literal_action"
+        );
+        assert!(
+            HUD_STATUS_LINE_RECT.y + HUD_STATUS_LINE_RECT.height <= MESSAGE_BOX_BOTTOM,
+            "status line must not overlap the bottom message area"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

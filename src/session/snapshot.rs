@@ -14,6 +14,7 @@ use crate::inventory::{
 use crate::world::{PlayerStart, WorldSnapshot};
 
 use super::GameSession;
+use super::SpellbookState;
 use super::events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 use super::host::SessionEntityContext;
 use super::presentation::{PresentationState, QuestLog};
@@ -239,6 +240,8 @@ pub struct GameSnapshot {
     /// Timed effects, statuses, afflictions, bombs, and recent item events
     /// (transient).
     pub item_effects: ItemEffectSnapshot,
+    /// Per-character learned spells, attuned schools, and Seculorum state.
+    pub magic: BTreeMap<String, SpellbookState>,
     pub tick: u64,
     pub rng_state: u64,
     pub last_random: u64,
@@ -404,6 +407,16 @@ pub(crate) fn build_game_snapshot(session: &GameSession) -> GameSnapshot {
         skill_points: session.skill_points,
         item_use_log: session.item_use_log.clone(),
         item_effects: session.item_effects.snapshot(),
+        magic: {
+            let mut magic = BTreeMap::new();
+            for character in session.entities.characters() {
+                let state = session.spellbook(&character.script_id);
+                if !state.is_empty() {
+                    magic.insert(character.script_id.clone(), state);
+                }
+            }
+            magic
+        },
         tick: session.tick,
         rng_state: session.rng.state(),
         last_random: session.last_random,

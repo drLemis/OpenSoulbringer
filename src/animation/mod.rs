@@ -773,6 +773,23 @@ impl AnimationRuntime {
         }
     }
 
+    /// Finish one scripted capture immediately (cutscene fast-forward).
+    pub fn finish_capture(&mut self, name: &str) {
+        let key = name.to_ascii_lowercase();
+        self.pending_captures.remove(&key);
+        if let Some(state) = self
+            .actors
+            .values_mut()
+            .find(|state| state.name.eq_ignore_ascii_case(name))
+        {
+            if state.scripted_capture.take().is_some() {
+                state.pose = None;
+                state.capture_remaining_ms = None;
+                state.refresh();
+            }
+        }
+    }
+
     /// Start a scripted `Capture` / `TDCapture` / `TCapture` animation
     /// (`duration_ticks` follows the session capture timer unit of 100 ms).
     pub fn start_capture(&mut self, name: &str, animation: &str, duration_ticks: u32) {

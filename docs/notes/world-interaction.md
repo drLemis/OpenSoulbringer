@@ -95,9 +95,14 @@ pixel-parity work was done beyond a minimal selection marker.
 - `B` (`Drop`): drop first backpack item.
 - The follow scene and orthographic preview draw a small selection marker for
   `session.world_target()` in normal gameplay. The marker, hover/selection
-  brackets, fallback character markers, fallback door/cart markers, and the
-  light-radius helper are hidden while a cutscene, dialogue, `PlayerControl
-  off`, or scripted player control owns presentation (`world_markers_visible_from_session`).
+  brackets, fallback character markers, and fallback door/cart markers are
+  hidden while a cutscene, dialogue, `PlayerControl off`, or scripted player
+  control owns presentation (`world_markers_visible_from_session`).
+- Light-radius commands (`SetInsideLightRadius`, `SetOutsideLightRadius`,
+  `RestoreInsideLightRadius`, `RestoreOutsideLightRadius`) update
+  session/predicate state only and draw no overlay. Both `skip_cutscene` and
+  `retry_after_game_over` clear `presentation.light_radii` so cutscene and
+  game-over state does not leak.
 - Replay refreshes the transient world target each tick like the windowed loop
   so follow-camera replay frames exercise the same marker visibility rules.
 

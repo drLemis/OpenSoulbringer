@@ -802,6 +802,8 @@ fn segment_intersects_polygon(
     if point_in_polygon(from, points) || point_in_polygon(to, points) {
         return true;
     }
+    let padding = padding.max(0.0);
+    let padding_squared = padding * padding;
     for i in 0..points.len() {
         let a = [points[i].0, points[i].1];
         let b = [
@@ -811,11 +813,14 @@ fn segment_intersects_polygon(
         if segments_intersect(from, to, a, b) {
             return true;
         }
-        if padding > 0.0
-            && (point_segment_distance_squared(a, from, to) <= padding * padding
-                || point_segment_distance_squared(b, from, to) <= padding * padding)
-        {
-            return true;
+        if padding > 0.0 {
+            let distance_squared = point_segment_distance_squared(from, a, b)
+                .min(point_segment_distance_squared(to, a, b))
+                .min(point_segment_distance_squared(a, from, to))
+                .min(point_segment_distance_squared(b, from, to));
+            if distance_squared <= padding_squared {
+                return true;
+            }
         }
     }
     false
@@ -938,5 +943,27 @@ IS_DOOR\r\n";
             2000.0,
             std::f32::consts::FRAC_PI_2
         ));
+    }
+
+    #[test]
+    fn padded_polygon_blocks_point_and_segment_near_edge_midpoint() {
+        let col = ColFile {
+            axis_rects: Vec::new(),
+            polygons: vec![ColPolygon {
+                points: vec![(0, 0), (400, 0), (400, 40), (0, 40)],
+            }],
+            circles: Vec::new(),
+            can_collide: true,
+            can_move: false,
+            is_door: true,
+        };
+        let collider =
+            ObjectCollider::from_col(0, "door.ob", 0, 0, 0.0, 1.0, 1.0, &col).expect("collider");
+        // Point just outside the middle of the long top edge is blocked by
+        // the 16-unit body padding, not only near polygon vertices.
+        let near_edge = [200.0, 50.0];
+        assert!(collider.blocked_by_segment(near_edge, [200.01, 50.0], 16.0));
+        let clear = [200.0, 60.0];
+        assert!(!collider.blocked_by_segment(clear, [200.01, 60.0], 16.0));
     }
 }

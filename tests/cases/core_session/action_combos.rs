@@ -11,7 +11,7 @@ use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::session::{
     ComboButtonOutcome, ComboStopReason, GameSession, PlayerAttackOutcome, SessionConfig,
-    SidebarSlotOutcome,
+    SidebarSlotOutcome, SpellSchool,
 };
 
 fn obj_line(bucket: u8, id: &str, class: u16, subtype: u16, max_stack: u8) -> String {
@@ -73,6 +73,8 @@ fn fixture() -> Fixture {
         obj_line(1, "trinkets_book", 0, 0, 1),
         obj_line(5, "knife", 3, 2, 1),
         obj_line(5, "bow", 5, 5, 1),
+        obj_line(1, "dreams_book", 0, 0, 1),
+        obj_line(1, "advicebook", 0, 0, 1),
     ]
     .join("\n");
     fixture.write_text("data/obj.dat", &obj);
@@ -97,6 +99,11 @@ fn fixture() -> Fixture {
         ),
         action_line(
             900, "bow", "shoot", "MSL", 0, 1, "MSP_BOW1", 400, 8, 0, "Arrows",
+        ),
+        // Real retail-shaped named spell record: object_id None, school token
+        // Dreams, label act044 (Fire Bolt / e_act044).
+        action_line(
+            290, "#", "act044", "#", 15, 1, "MSP_1LB1", 364, 8, 0, "Dreams",
         ),
     ];
     for offset in 0..6 {
@@ -689,4 +696,88 @@ fn combo_editor_and_hud_views_reflect_live_sidebar_and_combos() {
     let hud = hud_state_from_session(&session, None);
     assert!(hud.combo_editor.is_none());
     assert!(hud.sidebar.is_some());
+}
+
+#[test]
+fn magic_book_sidebar_uses_school_spells_and_casts_through_cast_spell() {
+    let fixture = fixture();
+    let mut session = session(&fixture, &["dreams_book"]);
+    session.set_flag("f_ATTUNED_DREAMS", 0);
+    session.refresh_action_sidebar();
+    let categories = session.sidebar_objects_for_player();
+    let books = &categories[&SidebarCategory::MagicBooks];
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].name, "dreams_book");
+    let spell = &books[0].actions()[0];
+    assert_eq!(spell.action_id, Some(290));
+    assert_eq!(spell.name, "e_act044");
+    assert!(spell.markers.contains(&ActionMarker::Targeted));
+    assert!(
+        spell
+            .markers
+            .contains(&ActionMarker::Element(MagicElement::Fire))
+    );
+    assert!(spell.enabled);
+    assert!(
+        session
+            .spellbook("P")
+            .attuned_schools
+            .contains(&SpellSchool::Dreams)
+    );
+
+    let brigand = spawn_brigand(&mut session, 100);
+    session.select_sidebar_category(InputAction::SelectMagicBooks);
+    let outcome = session.activate_sidebar_slot(0);
+    match &outcome {
+        SidebarSlotOutcome::CastSpell { outcome, .. } => {
+            assert_eq!(outcome.action_id, 290);
+            assert_eq!(outcome.spell, "act044");
+            assert_eq!(outcome.name_key, "e_act044");
+            assert_eq!(outcome.school, SpellSchool::Dreams);
+            assert_eq!(outcome.mana_cost, 15);
+            assert_eq!(outcome.mana_before, 100);
+            assert_eq!(outcome.mana_after, 85);
+            assert_eq!(outcome.target.as_deref(), Some("BRIGAND"));
+        }
+        other => panic!("expected spell cast, got {other:?}"),
+    }
+    let feedback = outcome.message();
+    assert!(
+        feedback.starts_with("e_act044:"),
+        "cast feedback must use the localization key: {feedback}"
+    );
+    assert_eq!(
+        session
+            .entities()
+            .find_character_by_name("P")
+            .expect("P")
+            .secondary[0],
+        85
+    );
+    assert!(
+        session
+            .entities()
+            .find_character(brigand)
+            .expect("BRIGAND")
+            .hp
+            < 100
+    );
+    assert!(session.recent_combat_events().iter().any(|event| matches!(
+        event,
+        CombatEvent::DamageApplied { target, .. } if *target == brigand.0
+    )));
+
+    // Insufficient mana disables the school row.
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("P")
+        .secondary[0] = 5;
+    session.refresh_action_sidebar();
+    session.select_sidebar_category(InputAction::SelectMagicBooks);
+    assert!(!session.sidebar_slot_ready(0));
+    assert!(matches!(
+        session.activate_sidebar_slot(0),
+        SidebarSlotOutcome::Disabled { .. }
+    ));
 }

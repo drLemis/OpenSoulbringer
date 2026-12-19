@@ -20,6 +20,19 @@ use crate::launcher::{
     reset_config, validate_recent_root,
 };
 
+const UI_TEXT_SCALE_MIN: f32 = 1.0;
+const UI_TEXT_SCALE_MAX: f32 = 2.0;
+const UI_TEXT_SCALE_PRESETS: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// Clamp a UI text scale to the accepted `1.0..=2.0` range.
+/// Non-finite values fall back to the default `1.0`.
+fn clamp_ui_text_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return UI_TEXT_SCALE_MIN;
+    }
+    scale.clamp(UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_MAX)
+}
+
 enum WizardAction {
     None,
     Finish,
@@ -1055,6 +1068,47 @@ impl LauncherApp {
                 &badge,
                 active,
             );
+            let meta = option_meta("qol.ui_text_scale").expect("registered option");
+            let (badge, active) = option_badge_pair(&self.effective, meta.key);
+            self.effective.qol.ui_text_scale =
+                clamp_ui_text_scale(self.effective.qol.ui_text_scale);
+            let scale_text = format!("{:.2}×", self.effective.qol.ui_text_scale);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(meta.label).strong());
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.effective.qol.ui_text_scale,
+                        UI_TEXT_SCALE_MIN..=UI_TEXT_SCALE_MAX,
+                    )
+                    .step_by(0.05)
+                    .text(scale_text),
+                );
+                draw_parity_badge(ui, &badge, active);
+            });
+            self.effective.qol.ui_text_scale =
+                clamp_ui_text_scale(self.effective.qol.ui_text_scale);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Presets").color(MUTED));
+                for preset in UI_TEXT_SCALE_PRESETS {
+                    let selected = (self.effective.qol.ui_text_scale - preset).abs() < 0.005;
+                    if ui
+                        .selectable_label(selected, format!("{preset:.2}×"))
+                        .clicked()
+                    {
+                        self.effective.qol.ui_text_scale = preset;
+                    }
+                }
+            });
+            ui.label(RichText::new(meta.help).small().color(MUTED));
+            ui.add_space(4.0);
+            let (badge, active) = option_badge_pair(&self.effective, "qol.ui_text_contrast");
+            draw_bool_option(
+                ui,
+                option_meta("qol.ui_text_contrast").expect("registered option"),
+                &mut self.effective.qol.ui_text_contrast,
+                &badge,
+                active,
+            );
             let (badge, active) = option_badge_pair(&self.effective, "qol.subtitle_contrast");
             draw_enum_option(
                 ui,
@@ -1434,4 +1488,31 @@ fn open_folder(path: &Path) {
     let _ = std::process::Command::new("open").arg(&dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UI_TEXT_SCALE_MAX, UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_PRESETS, clamp_ui_text_scale};
+
+    #[test]
+    fn ui_text_scale_clamps_to_accepted_range() {
+        assert_eq!(clamp_ui_text_scale(1.0), 1.0);
+        assert_eq!(clamp_ui_text_scale(1.5), 1.5);
+        assert_eq!(clamp_ui_text_scale(2.0), 2.0);
+        assert_eq!(clamp_ui_text_scale(0.5), 1.0);
+        assert_eq!(clamp_ui_text_scale(3.0), 2.0);
+        assert_eq!(clamp_ui_text_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_ui_text_scale(f32::INFINITY), 1.0);
+        assert_eq!(clamp_ui_text_scale(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn ui_text_scale_presets_are_in_range_and_include_default() {
+        assert_eq!(UI_TEXT_SCALE_MIN, 1.0);
+        assert_eq!(UI_TEXT_SCALE_MAX, 2.0);
+        assert_eq!(UI_TEXT_SCALE_PRESETS, [1.0, 1.25, 1.5, 2.0]);
+        for preset in UI_TEXT_SCALE_PRESETS {
+            assert_eq!(clamp_ui_text_scale(preset), preset);
+        }
+    }
 }

@@ -33,11 +33,13 @@ use crate::session::{
     TargetSelectionOutcome, WorldInteractionOutcome, WorldTarget,
 };
 use crate::text::{
-    DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
-    UI_LAYOUT, draw_character_screen, draw_credits_screen, draw_dialogue_log_screen,
+    CONSOLE_PANEL_BORDER, CONSOLE_PANEL_FILL, CONSOLE_PANEL_RECT, DialogueRenderOptions, FontRole,
+    MainMenuAction, MainMenuState, TextRenderOptions, TextStyle, TextUiAssets, UI_LAYOUT,
+    draw_character_screen, draw_console_overlay, draw_credits_screen, draw_dialogue_log_screen,
     draw_game_over_screen, draw_inventory_screen, draw_journal_screen, draw_main_menu_screen,
-    draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text,
-    draw_slot_list_screen,
+    draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text, draw_shop_screen,
+    draw_slot_list_screen, draw_spell_screen, journal_body_scroll_limit, journal_layout_for_assets,
+    status_line_rects_for,
 };
 use crate::world::{
     WorldMap, WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
@@ -55,15 +57,17 @@ use super::common::{
     dialogue_render_options_from_qol, dialogue_view_from_session, draw_fade_overlay,
     draw_hud_message_overlay, draw_session_dialogue_overlay_with_options,
     draw_session_overlays_with_options, draw_teleport_names_overlay, frame_limit_interval,
-    hud_visible_from_session, load_ui_assets_for_language, present_options_from_display,
-    present_rgba_frame, render_session_frame, resolve_intro_path,
-    world_markers_visible_from_session,
+    hud_visible_from_session, load_ui_assets_for_language_with_options,
+    present_options_from_display_and_qol, present_rgba_frame, render_session_frame,
+    resolve_intro_path, world_markers_visible_from_session,
 };
+use super::console::DebugConsoleState;
 use super::hud_click::dispatch_hud_click;
 use super::input::{
     BindingMap, CursorDragState, CursorVisibilityState, InputAction, MouseSettings,
     PointerCaptureState, TargetArrowPolicy, action_slot_takes_priority,
 };
+use super::interpolation::{PresentationSample, PresentationTimeline, capture_presentation_sample};
 use super::inventory_view::InventoryViewOptions;
 use super::parity::{
     ComboAction, ComboDefinition, CursorClickAction, CursorContext, CursorState, HoverTarget,
@@ -78,13 +82,16 @@ use super::screens::{
     credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
     examine_selected_inventory_item, game_over_view, inventory_entry_count,
     inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
-    message_popup_view, options_screen_view, pause_screen_view, refresh_inventory_state,
-    save_menu_slot, screen_input_for_actions, slot_list_screen_view,
-    unequip_selected_inventory_item, use_selected_inventory_item,
+    message_popup_view, options_screen_view, pause_screen_view, perform_shop_action,
+    perform_spell_action, refresh_inventory_state, save_menu_slot, screen_input_for_actions,
+    shop_screen_view_from_session, shop_state_from_session, slot_list_screen_view,
+    spell_screen_view_from_session, spell_state_from_session, sync_journal_state, sync_shop_state,
+    sync_spell_state, unequip_selected_inventory_item, use_selected_inventory_item,
 };
 use super::terrain::{
-    CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, hud_state_from_session,
-    project_world_position, target_character_at_screen_position,
+    CameraDecision, CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView,
+    hud_state_from_session, project_world_position,
+    target_character_at_screen_position_with_visuals,
 };
 use super::window_state::{
     MonitorRect, WindowPlacement, load_window_placement, save_window_placement, sidecar_allowed,
@@ -135,6 +142,148 @@ fn dialogue_timing_for_text_display(setting: crate::config::TextDisplaySetting) 
         crate::config::TextDisplaySetting::Slow => TimingModel::new(2, 0, 1),
         crate::config::TextDisplaySetting::Click => TimingModel::new(6, 0, 1),
     }
+}
+
+/// True when the windowed simulation and audio tick loop may advance.
+///
+/// An open debug console pauses simulation only when its pause flag is set.
+/// A resumed console lets the game tick behind the overlay.
+fn debug_gameplay_tick_active(
+    in_game: bool,
+    screens_empty: bool,
+    console_open: bool,
+    console_paused: bool,
+) -> bool {
+    in_game && screens_empty && !(console_open && console_paused)
+}
+
+/// True when a console `step [N]` command may advance the normal game tick
+/// path. Manual steps bypass only the console pause gate; modal screens and
+/// the combo editor still stop simulation like regular ticks.
+fn console_step_can_tick(in_game: bool, screens_empty: bool, combo_open: bool) -> bool {
+    in_game && screens_empty && !combo_open
+}
+
+/// True when the debug console owns pointer input and gameplay/HUD pointer
+/// routing must stay idle.
+fn console_blocks_pointer(console_open: bool) -> bool {
+    console_open
+}
+
+/// True when the windowed render path must show the exact current tick sample
+/// instead of an interpolated sample (intro, transition, modal screens, combo
+/// editor, or a paused debug console).
+fn presentation_force_current(
+    intro_active: bool,
+    transition_active: bool,
+    screens_empty: bool,
+    combo_open: bool,
+    console_open: bool,
+    console_paused: bool,
+) -> bool {
+    intro_active
+        || transition_active
+        || !screens_empty
+        || combo_open
+        || (console_open && console_paused)
+}
+
+/// True when a key press may route to the debug console. A closed console
+/// cannot open outside active gameplay; an already-open console still receives
+/// a key while not in game so the window can close it safely.
+fn console_dispatch_allowed(in_game: bool, console_open: bool) -> bool {
+    in_game || console_open
+}
+
+/// Routing classes for a key press after console handling and before gameplay
+/// action lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PressKeyRoute {
+    /// The debug console consumed the key, including keys inside input grace.
+    Console,
+    /// Gameplay skip-key suppression or post-entry input grace blocks it.
+    GraceBlocked,
+    /// Normal gameplay, screen, or menu key routing.
+    Gameplay,
+}
+
+/// Decide the press-key route while keeping console handling ahead of the
+/// gameplay input-grace gate.
+fn press_key_route(console_consumed: bool, suppressed: bool, in_grace: bool) -> PressKeyRoute {
+    if console_consumed {
+        PressKeyRoute::Console
+    } else if suppressed || in_grace {
+        PressKeyRoute::GraceBlocked
+    } else {
+        PressKeyRoute::Gameplay
+    }
+}
+
+/// True when a console key event changed the console open state and the
+/// window must reset held/click/pointer state.
+fn console_state_changed(was_open: bool, is_open: bool) -> bool {
+    was_open != is_open
+}
+
+/// True when the key that opened or closed the console must be suppressed
+/// until release so repeats cannot retoggle the console or reach combo
+/// editor/name entry/skip handling. Opening uses Backquote; closing may use
+/// Backquote or Escape.
+fn console_toggle_suppresses_key(was_open: bool, is_open: bool, code: KeyCode) -> bool {
+    if !console_state_changed(was_open, is_open) {
+        return false;
+    }
+    if was_open {
+        matches!(code, KeyCode::Backquote | KeyCode::Escape)
+    } else {
+        code == KeyCode::Backquote
+    }
+}
+
+/// True when a submitted console command needs a non-tick world/camera sync.
+fn console_submit_refresh_required(in_game: bool, command_submitted: bool) -> bool {
+    in_game && command_submitted
+}
+
+/// True when a console submit must snap presentation instead of preserving an
+/// active interpolation: paused console, world/map refresh, or mutated sample.
+/// Read-only commands while unpaused match the cached sample and stay smooth.
+fn console_submit_should_snap(
+    console_paused: bool,
+    world_refreshed: bool,
+    sample_changed: bool,
+) -> bool {
+    console_paused || world_refreshed || sample_changed
+}
+
+/// Hide gameplay hover state from rendering while the console owns input;
+/// preserve the supplied hover value unchanged when the console is closed.
+fn console_visible_hover<T>(console_open: bool, hovered: Option<T>) -> Option<T> {
+    if console_blocks_pointer(console_open) {
+        None
+    } else {
+        hovered
+    }
+}
+
+/// True when the render3d HUD/cursor pass draws the software cursor in the
+/// game view. The console overlay hides it so the OS cursor stays available.
+fn software_cursor_drawn_for(
+    in_game: bool,
+    focused: bool,
+    intro_active: bool,
+    screens_empty: bool,
+    console_open: bool,
+    session_cursor_visible: bool,
+    render3d_hud_enabled: bool,
+) -> bool {
+    in_game
+        && focused
+        && !intro_active
+        && screens_empty
+        && !console_blocks_pointer(console_open)
+        && session_cursor_visible
+        && render3d_hud_enabled
 }
 
 /// Convert held movement input into a rounded fixed-step world delta.
@@ -190,6 +339,72 @@ pub fn player_click_step(
     }
     let step = click_move_step(player, target, run);
     (step != (0, 0)).then_some(step)
+}
+
+/// Outcome of one click-to-move movement attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickMoveStep {
+    /// The player moved this tick.
+    Moved,
+    /// `slow` status skipped movement on this odd tick; keep the destination.
+    Delayed,
+    /// Collision/walkability or another non-status condition blocked movement.
+    Blocked,
+}
+
+/// Attempt one click-to-move step against the session, distinguishing a
+/// status-delayed tick from a real collision/walkability block.
+pub fn attempt_click_move_step(
+    session: &mut GameSession,
+    character: &str,
+    step: (i32, i32),
+) -> ClickMoveStep {
+    if session.move_player(step.0, step.1) {
+        ClickMoveStep::Moved
+    } else if session.movement_tick_delayed(character) {
+        ClickMoveStep::Delayed
+    } else {
+        ClickMoveStep::Blocked
+    }
+}
+
+/// Advance a click destination/run flag by one movement attempt.
+///
+/// A status-delayed tick keeps the click destination and run flag so the path
+/// resumes on the next tick; a real blockage clears both.
+pub fn advance_click_destination(
+    session: &mut GameSession,
+    character: &str,
+    step: (i32, i32),
+    click_destination: &mut Option<[f32; 2]>,
+    click_run: &mut bool,
+) -> ClickMoveStep {
+    let outcome = attempt_click_move_step(session, character, step);
+    if outcome == ClickMoveStep::Blocked {
+        *click_destination = None;
+        *click_run = false;
+    }
+    outcome
+}
+
+/// Consume a one-shot `SpellPanel` request and open `Screen::Spell` only when
+/// gameplay is active with no modal screen already open. Requests consumed
+/// while suppressed are discarded (the session marks them inactive), matching
+/// the shop panel lifecycle. Returns `true` when a spell screen was pushed.
+pub fn poll_spell_panel_request_into_stack(
+    session: &mut GameSession,
+    in_game: bool,
+    screens: &mut ScreenStack,
+) -> bool {
+    let Some(panel) = session.take_spell_panel_request() else {
+        return false;
+    };
+    if !in_game || !screens.is_empty() {
+        return false;
+    }
+    let state = spell_state_from_session(session, &panel);
+    screens.push(Screen::Spell(state));
+    true
 }
 
 /// Convert a pointer in 640x480 UI canvas units to renderer output pixels.
@@ -458,21 +673,37 @@ pub fn world_hover_at_cursor(
     pointer: (f32, f32),
     radius: f32,
 ) -> Option<LmbWorldHover> {
+    world_hover_at_cursor_with_visuals(session, camera, output_size, pointer, radius, None)
+}
+
+/// Same as [`world_hover_at_cursor`] with optional interpolated character,
+/// door, and cart visual positions from the active presentation sample.
+pub fn world_hover_at_cursor_with_visuals(
+    session: &GameSession,
+    camera: Camera,
+    output_size: (u32, u32),
+    pointer: (f32, f32),
+    radius: f32,
+    visuals: Option<&PresentationSample>,
+) -> Option<LmbWorldHover> {
     if !pointer.0.is_finite() || !pointer.1.is_finite() || !radius.is_finite() || radius < 0.0 {
         return None;
     }
-    if let Some(id) = target_character_at_screen_position(
+    if let Some(id) = target_character_at_screen_position_with_visuals(
         session,
         session.map(),
         camera,
         output_size,
         pointer,
         radius,
+        visuals,
     ) {
         let attackable = session.character_is_attackable(id);
         return Some(LmbWorldHover::Character { id, attackable });
     }
     let world = session.map()?;
+    let visuals =
+        visuals.filter(|visuals| world.entry().level.eq_ignore_ascii_case(&visuals.map_key));
     let mut best: Option<(f32, LmbWorldHover)> = None;
     for target in session.world_targets_in_range() {
         if matches!(target, WorldTarget::Character { .. }) {
@@ -483,11 +714,37 @@ pub fn world_hover_at_cursor(
             .height_at(i32::from(position.x), i32::from(position.y))
             .map(|value| value as f32)
             .unwrap_or(position.z as f32);
-        let Some(anchor) = project_world_position(
-            camera,
-            output_size,
-            [f32::from(position.x), f32::from(position.y), height],
-        ) else {
+        let mut point = [f32::from(position.x), f32::from(position.y), height];
+        if let Some(visuals) = visuals {
+            match &target {
+                WorldTarget::Door { id, .. } => {
+                    if let Some(door) = visuals.doors.get(id)
+                        && let Ok(entity) = session.entities().door(*id)
+                        && let Some(component) = entity
+                            .components
+                            .iter()
+                            .find(|component| component.is_present())
+                    {
+                        point = component.interpolated_position(door.closed_ratio);
+                    }
+                }
+                WorldTarget::Cart { id, .. } => {
+                    if let Some(cart) = visuals.carts.get(id)
+                        && let Some(cart_position) = cart.position
+                    {
+                        let x = cart_position[0].round() as i32;
+                        let y = cart_position[1].round() as i32;
+                        let z = world
+                            .height_at(x, y)
+                            .map(|height| height as f32)
+                            .unwrap_or(height);
+                        point = [cart_position[0], cart_position[1], z];
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(anchor) = project_world_position(camera, output_size, point) else {
             continue;
         };
         let canvas_anchor = output_to_ui_point(anchor[0], anchor[1], output_size.0, output_size.1);
@@ -756,6 +1013,7 @@ struct GameWindowApp {
     menu: MainMenuState,
     in_game: bool,
     screens: ScreenStack,
+    console: DebugConsoleState,
     status: Option<String>,
     hovered_dialogue_row: Option<usize>,
     hovered_target: Option<CharacterId>,
@@ -799,6 +1057,8 @@ struct GameWindowApp {
     ui: Option<TextUiAssets>,
     terrain: Option<TerrainView>,
     camera_arbiter: Option<CameraArbiter>,
+    resolved_camera_decision: Option<CameraDecision>,
+    presentation_timeline: PresentationTimeline,
     gamma: GammaControl,
     world_resources: Option<WorldRenderResources>,
     current_map: Option<String>,
@@ -849,7 +1109,10 @@ impl GameWindowApp {
         let inventory_tooltips = qol.item_tooltips && ctx.resolved.effective.options.tooltips;
         let quicksave_enabled = ctx.resolved.effective.save.quicksave;
         let options_always_run = ctx.resolved.effective.options.always_run;
-        let present_options = present_options_from_display(&ctx.resolved.effective.display);
+        let present_options = present_options_from_display_and_qol(
+            &ctx.resolved.effective.display,
+            &ctx.resolved.effective.qol,
+        );
         let config_path = ctx.resolved.config_path.path.clone();
         let state_path = window_state_path(&config_path);
         let persist_window = ctx.resolved.effective.display.window_persist
@@ -863,6 +1126,7 @@ impl GameWindowApp {
             menu: MainMenuState::new(),
             in_game: false,
             screens: ScreenStack::new(),
+            console: DebugConsoleState::new(),
             status: None,
             hovered_dialogue_row: None,
             hovered_target: None,
@@ -909,6 +1173,8 @@ impl GameWindowApp {
             ui: None,
             terrain: None,
             camera_arbiter: None,
+            resolved_camera_decision: None,
+            presentation_timeline: PresentationTimeline::new(),
             gamma: GammaControl::new(),
             world_resources: None,
             current_map: None,
@@ -1163,12 +1429,21 @@ impl GameWindowApp {
         )
         .map_err(|error| AppError::runtime(format!("window presenter failed: {error}")))?;
 
-        match load_ui_assets_for_language(
+        let text_options = TextRenderOptions::new(
+            self.ctx.resolved.effective.qol.ui_text_scale,
+            self.ctx.resolved.effective.qol.ui_text_contrast,
+        );
+        match load_ui_assets_for_language_with_options(
             &mut renderer,
             &self.ctx.data_dir,
             self.ctx.resolved.effective.language.current,
+            text_options,
         ) {
-            Ok(assets) => self.ui = Some(assets),
+            Ok(assets) => {
+                self.screens.set_text_scale(assets.text_scale());
+                self.console.set_text_scale(assets.text_scale());
+                self.ui = Some(assets);
+            }
             Err(reason) => {
                 eprintln!("warning: UI assets unavailable, drawing placeholder UI: {reason}");
                 self.ui = None;
@@ -1184,6 +1459,8 @@ impl GameWindowApp {
 
     fn refresh_world_resources(&mut self) {
         self.hovered_target = None;
+        self.resolved_camera_decision = None;
+        self.presentation_timeline.clear();
         if let (Some(renderer), Some(mut resources)) =
             (self.renderer.as_mut(), self.world_resources.take())
         {
@@ -1201,16 +1478,27 @@ impl GameWindowApp {
         let camera_preference = self.args.camera;
         let data_root = self.ctx.game_root.clone();
         let save_camera = self.session.loaded_camera_section();
+        let text_options = TextRenderOptions::new(
+            self.ctx.resolved.effective.qol.ui_text_scale,
+            self.ctx.resolved.effective.qol.ui_text_contrast,
+        );
         if let Some(renderer) = self.renderer.as_mut() {
             let prepared = if camera_preference == CameraPreference::Follow {
-                TerrainView::prepare_following(renderer, &data_root, world, &self.session)
+                TerrainView::prepare_following_with_options(
+                    renderer,
+                    &data_root,
+                    world,
+                    &self.session,
+                    text_options,
+                )
             } else {
-                TerrainView::prepare(
+                TerrainView::prepare_with_options(
                     renderer,
                     &data_root,
                     world,
                     save_camera.as_ref(),
                     camera_preference,
+                    text_options,
                 )
             };
             match prepared {
@@ -1231,9 +1519,11 @@ impl GameWindowApp {
                         camera_preference,
                         cam_presets_from_world(world),
                     );
-                    let _ = arbiter.resolve(world, &self.session);
+                    let decision = arbiter.resolve(world, &self.session);
                     self.terrain = Some(view);
                     self.camera_arbiter = Some(arbiter);
+                    self.resolved_camera_decision = Some(decision);
+                    self.snap_presentation_timeline();
                     return;
                 }
                 Err(error) => {
@@ -1284,6 +1574,7 @@ impl GameWindowApp {
         self.click_destination = None;
         self.click_run = false;
         self.click_sparkle = None;
+        self.snap_presentation_timeline();
         self.refresh_pointer_capture();
     }
 
@@ -1292,6 +1583,7 @@ impl GameWindowApp {
         self.transition = Some(SceneTransitionPhase::FadeIn);
         self.transition_accumulated = Duration::ZERO;
         self.accumulated = Duration::ZERO;
+        self.snap_presentation_timeline();
     }
 
     fn transition_ready_to_finish(&self) -> bool {
@@ -1420,6 +1712,7 @@ impl GameWindowApp {
         self.held_keys.clear();
         self.input_grace_until = Instant::now() + INTRO_INPUT_GRACE;
         self.dialogue_log_open = false;
+        self.console.close();
         self.camera_pan = (0.0, 0.0);
         self.right_button_down = false;
         self.left_button_down = false;
@@ -1448,8 +1741,11 @@ impl GameWindowApp {
         self.session.set_combo_editor_open(false);
         self.session.refresh_action_sidebar();
         self.last_combo_stop_seen = self.session.combo_stop_sequence();
+        let _ = self.session.take_shop_panel_request();
+        let _ = self.session.take_spell_panel_request();
         self.session.refresh_world_target();
         self.map_model.sync(&self.session);
+        self.snap_presentation_timeline();
     }
 
     fn player_facing(&self) -> Option<f32> {
@@ -1483,9 +1779,106 @@ impl GameWindowApp {
             return;
         };
         let decision = arbiter.resolve(world, &self.session);
+        self.resolved_camera_decision = Some(decision);
         if let (Some(terrain), Some(renderer)) = (self.terrain.as_mut(), self.renderer.as_mut()) {
             terrain.apply_camera(renderer, world, decision.camera, decision.source);
         }
+    }
+
+    /// Capture a presentation-only snapshot using the last resolved camera.
+    fn capture_presentation_snapshot(&self) -> Option<PresentationSample> {
+        let (camera, source) = if let Some(decision) = self.resolved_camera_decision {
+            (decision.camera, decision.source)
+        } else if let Some(arbiter) = self.camera_arbiter.as_ref() {
+            let decision = arbiter.decision();
+            (decision.camera, decision.source)
+        } else if let Some(terrain) = self.terrain.as_ref() {
+            (terrain.camera(), terrain.camera_source())
+        } else {
+            return None;
+        };
+        capture_presentation_sample(&self.session, camera, source)
+    }
+
+    /// Snap the presentation timeline to the current session state.
+    fn snap_presentation_timeline(&mut self) {
+        self.snap_presentation_timeline_with_persistence(false);
+    }
+
+    fn snap_presentation_timeline_with_persistence(&mut self, persistent: bool) {
+        match self.capture_presentation_snapshot() {
+            Some(sample) => {
+                if persistent {
+                    self.presentation_timeline.snap_persistent(sample);
+                } else {
+                    self.presentation_timeline.snap(sample);
+                }
+            }
+            None => self.presentation_timeline.clear(),
+        }
+    }
+
+    fn hold_presentation_current(&mut self) {
+        if self.presentation_timeline.has_sample() {
+            self.presentation_timeline.hold_current();
+        }
+    }
+
+    /// Re-resolve the camera arbiter after a camera control input and update
+    /// the timeline camera immediately without disturbing character
+    /// interpolation.
+    fn refresh_camera_control_decision(&mut self) {
+        let Some(world) = self.session.map() else {
+            return;
+        };
+        let Some(arbiter) = self.camera_arbiter.as_mut() else {
+            return;
+        };
+        let decision = arbiter.resolve(world, &self.session);
+        self.resolved_camera_decision = Some(decision);
+        let camera_state = &self.session.presentation().camera;
+        self.presentation_timeline.snap_camera(
+            decision.camera,
+            decision.source,
+            camera_state.cut_count,
+            camera_state.centre_count,
+        );
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
+    /// Resolve the visual sample passed to the additive interpolated draw path.
+    fn presentation_visuals_for_render(&mut self) -> Option<PresentationSample> {
+        if !self.in_game || self.terrain.is_none() {
+            return None;
+        }
+        let force_current = presentation_force_current(
+            self.intro_active,
+            self.transition.is_some(),
+            self.screens.is_empty(),
+            self.session.combo_editor().open(),
+            self.console.is_open(),
+            self.console.is_paused(),
+        );
+        if force_current {
+            // Modal/paused/mutated state renders the live session and live
+            // resolved camera rather than a cached tick snapshot.
+            self.sync_camera_pose();
+            self.snap_presentation_timeline_with_persistence(
+                self.presentation_timeline.is_persistent_snap(),
+            );
+            self.presentation_timeline.current().cloned()
+        } else {
+            self.presentation_timeline.visual_sample()
+        }
+    }
+
+    fn active_visual_sample(&self) -> Option<PresentationSample> {
+        if !self.in_game || self.terrain.is_none() {
+            return None;
+        }
+        self.presentation_timeline.visual_sample()
     }
 
     fn set_feedback(&mut self, message: String) {
@@ -1623,6 +2016,9 @@ impl GameWindowApp {
         let outcome = self.screens.handle_input(input);
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
+        self.sync_shop_screen();
+        self.sync_journal_screen();
+        self.sync_spell_screen();
     }
 
     fn dispatch_screen_click(&mut self, x: f32, y: f32, event_loop: &ActiveEventLoop) {
@@ -1630,6 +2026,9 @@ impl GameWindowApp {
         let outcome = self.screens.pointer_click(x, y);
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
+        self.sync_shop_screen();
+        self.sync_journal_screen();
+        self.sync_spell_screen();
     }
 
     fn open_credits_screen(&mut self) {
@@ -1648,8 +2047,14 @@ impl GameWindowApp {
 
     fn open_journal_screen(&mut self) {
         let entry_count = self.session.quest_log().len();
-        self.screens
-            .push(Screen::Journal(JournalState::new(entry_count)));
+        let mut state = JournalState::new(entry_count);
+        if let (Some(renderer), Some(assets)) = (self.renderer.as_mut(), self.ui.as_ref()) {
+            if let Ok(layout) = journal_layout_for_assets(renderer, assets) {
+                state.set_layout(layout);
+            }
+        }
+        self.screens.push(Screen::Journal(state));
+        self.sync_journal_screen();
     }
 
     fn open_character_screen(&mut self) {
@@ -1668,6 +2073,7 @@ impl GameWindowApp {
         self.right_button_down = false;
         self.left_button_down = false;
         self.reset_click_move();
+        self.snap_presentation_timeline_with_persistence(true);
         self.refresh_pointer_capture();
     }
 
@@ -1693,6 +2099,66 @@ impl GameWindowApp {
         self.inventory_filter_category = snapshot_state.filter_category;
         if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
             state.set_row_count(row_count);
+        }
+    }
+
+    fn sync_shop_screen(&mut self) {
+        let Some(Screen::Shop(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_shop_state(&self.session, &mut snapshot);
+        if let Some(Screen::Shop(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
+    fn sync_journal_screen(&mut self) {
+        let Some(Screen::Journal(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_journal_state(&self.session, &mut snapshot);
+        let layout = snapshot.layout;
+        let body_limit = if let Some(assets) = self.ui.as_ref() {
+            let view = journal_view_from_session(&self.session, &snapshot);
+            journal_body_scroll_limit(assets, layout, &view)
+        } else {
+            0
+        };
+        snapshot.set_body_max_scroll(body_limit);
+        if let Some(Screen::Journal(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
+    fn sync_spell_screen(&mut self) {
+        let Some(Screen::Spell(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_spell_state(&self.session, &mut snapshot);
+        if let Some(Screen::Spell(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
+    fn poll_shop_panel_request(&mut self) {
+        let Some(panel) = self.session.take_shop_panel_request() else {
+            return;
+        };
+        if !self.in_game || !self.screens.is_empty() {
+            return;
+        }
+        let mut state = shop_state_from_session(&self.session, &panel);
+        sync_shop_state(&self.session, &mut state);
+        self.screens.push(Screen::Shop(state));
+        self.reset_input_state_after_screen_open();
+    }
+
+    fn poll_spell_panel_request(&mut self) {
+        if poll_spell_panel_request_into_stack(&mut self.session, self.in_game, &mut self.screens) {
+            self.reset_input_state_after_screen_open();
         }
     }
 
@@ -1814,19 +2280,60 @@ impl GameWindowApp {
                 }
                 self.held_keys.clear();
                 self.reset_click_move();
+                self.snap_presentation_timeline();
+            }
+            ScreenOutcome::ShopAction(action) => {
+                let close = match self.screens.top_mut() {
+                    Some(Screen::Shop(state)) => {
+                        let close = perform_shop_action(&mut self.session, state, action);
+                        if !close {
+                            sync_shop_state(&self.session, state);
+                        }
+                        close
+                    }
+                    _ => false,
+                };
+                if close {
+                    self.screens.pop();
+                    self.held_keys.clear();
+                    self.reset_click_move();
+                    self.refresh_pointer_capture();
+                }
+            }
+            ScreenOutcome::SpellAction(action) => {
+                let close = match self.screens.top_mut() {
+                    Some(Screen::Spell(state)) => {
+                        let close = perform_spell_action(&mut self.session, state, action);
+                        if !close {
+                            sync_spell_state(&self.session, state);
+                        }
+                        close
+                    }
+                    _ => false,
+                };
+                if close {
+                    self.screens.pop();
+                    self.held_keys.clear();
+                    self.reset_click_move();
+                    self.refresh_pointer_capture();
+                }
             }
         }
         self.refresh_pointer_capture();
     }
 
     fn modal_paused(&self) -> bool {
-        self.in_game && (!self.screens.is_empty() || self.session.combo_editor().open())
+        self.in_game
+            && (!self.screens.is_empty()
+                || self.session.combo_editor().open()
+                || self.console.is_open())
     }
 
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
         if self.exit_requested {
             return;
         }
+        self.console.close();
         if self.intro_active {
             self.finish_quit(event_loop);
             return;
@@ -1899,16 +2406,19 @@ impl GameWindowApp {
     /// HUD-hidden states, `HideMouse`/PhotoOn, and fallback rendering leave
     /// the OS cursor as the only pointer.
     fn software_cursor_drawn(&self) -> bool {
-        self.in_game
-            && self.focused
-            && !self.intro_active
-            && self.screens.is_empty()
-            && self.session.presentation().ui_toggles.mouse_visible
-            && hud_visible_from_session(&self.session)
-            && self
-                .terrain
+        let session_cursor_visible = self.session.presentation().ui_toggles.mouse_visible
+            && hud_visible_from_session(&self.session);
+        software_cursor_drawn_for(
+            self.in_game,
+            self.focused,
+            self.intro_active,
+            self.screens.is_empty(),
+            self.console.is_open(),
+            session_cursor_visible,
+            self.terrain
                 .as_ref()
-                .is_some_and(TerrainView::render3d_hud_enabled)
+                .is_some_and(TerrainView::render3d_hud_enabled),
+        )
     }
 
     fn sync_cursor_visibility(&mut self) {
@@ -1925,7 +2435,10 @@ impl GameWindowApp {
     }
 
     fn refresh_pointer_capture(&mut self) {
-        let dragging = self.right_button_down && self.in_game && self.screens.is_empty();
+        let dragging = self.right_button_down
+            && self.in_game
+            && self.screens.is_empty()
+            && !console_blocks_pointer(self.console.is_open());
         self.cursor_drag.set_rmb_down(dragging);
         let was_active = self.pointer_capture.active();
         self.pointer_capture
@@ -1946,7 +2459,10 @@ impl GameWindowApp {
     fn current_hud_sparkle(&self) -> Option<HudClickSparkle> {
         let sparkle = self.click_sparkle?;
         let frame = sparkle.frame()?;
-        let camera = self.projection_camera()?;
+        let camera = self
+            .active_visual_sample()
+            .map(|sample| sample.camera)
+            .or_else(|| self.projection_camera())?;
         let world = self.session.map()?;
         let ground = sparkle.ground();
         let z = world
@@ -1963,6 +2479,7 @@ impl GameWindowApp {
     fn player_input_locked(&self) -> bool {
         !self.screens.is_empty()
             || self.session.combo_editor().open()
+            || console_blocks_pointer(self.console.is_open())
             || self.session.player_input_locked()
     }
 
@@ -2058,13 +2575,15 @@ impl GameWindowApp {
 
     fn hovered_target_at_cursor(&self) -> Option<CharacterId> {
         let terrain = self.terrain.as_ref()?;
-        target_character_at_screen_position(
+        let visuals = self.active_visual_sample();
+        target_character_at_screen_position_with_visuals(
             &self.session,
             self.session.map(),
-            terrain.camera(),
+            self.projection_camera().unwrap_or_else(|| terrain.camera()),
             terrain.size(),
             self.cursor_canvas,
             TARGET_SCREEN_RADIUS,
+            visuals.as_ref(),
         )
     }
 
@@ -2152,11 +2671,13 @@ impl GameWindowApp {
                 self.refresh_world_resources();
                 self.screens.clear();
                 self.dialogue_log_open = false;
+                self.console.close();
                 self.camera_pan = (0.0, 0.0);
                 self.hovered_dialogue_row = None;
                 self.set_feedback(format!("Quickload loaded {description}"));
                 self.session.refresh_world_target();
                 self.map_model.sync(&self.session);
+                self.snap_presentation_timeline();
                 self.refresh_pointer_capture();
                 true
             }
@@ -2448,12 +2969,40 @@ impl GameWindowApp {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.clear_zoom();
                     }
+                    self.refresh_camera_control_decision();
                 }
             }
             return;
         }
-        if self.suppressed_skip_keys.contains(&code) || Instant::now() < self.input_grace_until {
-            return;
+        let console_was_open = self.console.is_open();
+        let console_consumed = if console_dispatch_allowed(self.in_game, console_was_open) {
+            if self.in_game {
+                self.console.handle_key(
+                    code,
+                    event.text.as_deref(),
+                    event.repeat,
+                    &mut self.session,
+                )
+            } else {
+                self.console.close();
+                true
+            }
+        } else {
+            false
+        };
+        match press_key_route(
+            console_consumed,
+            self.suppressed_skip_keys.contains(&code),
+            Instant::now() < self.input_grace_until,
+        ) {
+            PressKeyRoute::Console => {
+                self.after_console_key(console_was_open, code);
+                self.refresh_after_console_command();
+                self.run_console_step_request();
+                return;
+            }
+            PressKeyRoute::GraceBlocked => return,
+            PressKeyRoute::Gameplay => {}
         }
         if self.in_game && self.screens.is_empty() && self.session.combo_editor().open() {
             let actions = self.bindings.actions_for_key(code);
@@ -2558,6 +3107,7 @@ impl GameWindowApp {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.set_zoom_held(true);
                     }
+                    self.refresh_camera_control_decision();
                 }
             }
         }
@@ -2689,6 +3239,110 @@ impl GameWindowApp {
         }
     }
 
+    /// Reset gameplay input state after a debug console key event. On an
+    /// open/close transition, mirror normal modal screen cleanup so held keys,
+    /// click-move, hover, and pointer capture cannot leak into gameplay.
+    /// Suppress the opening/closing key until release so repeats cannot
+    /// retoggle the console or reach combo-editor/name-entry/skip handling.
+    /// Request a redraw so the console state change is presented immediately.
+    fn after_console_key(&mut self, was_open: bool, code: KeyCode) {
+        let is_open = self.console.is_open();
+        if !console_state_changed(was_open, is_open) {
+            if is_open {
+                self.held_keys.clear();
+                self.hovered_target = None;
+                self.hovered_dialogue_row = None;
+            }
+            return;
+        }
+        let suppress_key = console_toggle_suppresses_key(was_open, is_open, code);
+        self.held_keys.clear();
+        self.right_button_down = false;
+        self.left_button_down = false;
+        self.reset_click_move();
+        self.click_sparkle = None;
+        if let Some(arbiter) = self.camera_arbiter.as_mut() {
+            arbiter.clear_zoom();
+        }
+        if suppress_key {
+            self.suppressed_skip_keys.insert(code);
+        }
+        self.hovered_target = None;
+        self.hovered_dialogue_row = None;
+        self.status = None;
+        self.refresh_camera_control_decision();
+        self.refresh_pointer_capture();
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
+    /// Sync world/camera state after a submitted non-empty console command
+    /// while simulation stays paused (for example map travel, load, or
+    /// teleport). This runs the same map-model observation and world/camera
+    /// refresh used by a regular tick, without advancing simulation or audio.
+    fn refresh_after_console_command(&mut self) {
+        let submitted = self.console.take_command_submitted();
+        if !console_submit_refresh_required(self.in_game, submitted) {
+            return;
+        }
+        let was_paused = self.console.is_paused();
+        let before_sample = self.presentation_timeline.current().cloned();
+        let observation = self.map_model.observe(&self.session);
+        let world_refreshed = observation.needs_world_refresh();
+        if world_refreshed {
+            self.refresh_world_resources();
+        }
+        self.sync_camera_pose();
+        if let Some(status) = observation.status {
+            self.status = Some(status);
+        }
+        self.session.refresh_action_sidebar();
+        self.session.refresh_world_target();
+        let after_sample = self.capture_presentation_snapshot();
+        let sample_changed = before_sample.is_none() || after_sample != before_sample;
+        // Read-only console commands while unpaused leave the interpolated
+        // timeline untouched; paused console submits and world/teleport
+        // changes refresh/snap.
+        if console_submit_should_snap(was_paused, world_refreshed, sample_changed) {
+            self.snap_presentation_timeline();
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
+    /// Drain any tick count requested by a console `step [N]` command and run
+    /// the normal game tick path that many times. The window drains the request
+    /// even outside gameplay so a stale count cannot survive. Manual steps run
+    /// while the console holds simulation paused, stop if a modal screen opens
+    /// (for example the game-over screen), reset accumulated timing, and
+    /// request a redraw of the advanced state.
+    fn run_console_step_request(&mut self) {
+        let Some(steps) = self.console.take_step_request() else {
+            return;
+        };
+        if !self.in_game || steps == 0 {
+            return;
+        }
+        for _ in 0..steps {
+            if !console_step_can_tick(
+                self.in_game,
+                self.screens.is_empty(),
+                self.session.combo_editor().open(),
+            ) {
+                break;
+            }
+            self.advance_game_tick();
+        }
+        self.accumulated = Duration::ZERO;
+        self.last_update = Instant::now();
+        self.snap_presentation_timeline();
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
     /// Open a manual panel shortcut, or report explicitly when its backing
     /// screen/system is not implemented in this branch.
     fn open_manual_panel(&mut self, panel: PanelScreen) {
@@ -2746,7 +3400,11 @@ impl GameWindowApp {
         if skipped {
             self.held_keys.clear();
             self.refresh_pointer_capture();
-            self.set_feedback("Cutscene skipped".to_owned());
+            if self.session.last_skip_cutscene_incomplete() {
+                self.set_feedback("Cutscene skipped (incomplete)".to_owned());
+            } else {
+                self.set_feedback("Cutscene skipped".to_owned());
+            }
         } else {
             self.set_feedback("No active cutscene".to_owned());
         }
@@ -2923,12 +3581,14 @@ impl GameWindowApp {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.add_yaw(super::camera::PLAYER_YAW_STEP);
                 }
+                self.refresh_camera_control_decision();
                 true
             }
             InputAction::CameraSpinRight => {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.add_yaw(-super::camera::PLAYER_YAW_STEP);
                 }
+                self.refresh_camera_control_decision();
                 true
             }
             InputAction::CameraFront => {
@@ -2936,6 +3596,7 @@ impl GameWindowApp {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.set_camera_front(facing);
                     }
+                    self.refresh_camera_control_decision();
                 }
                 true
             }
@@ -2944,6 +3605,7 @@ impl GameWindowApp {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.set_camera_behind(facing);
                     }
+                    self.refresh_camera_control_decision();
                 }
                 true
             }
@@ -2951,6 +3613,7 @@ impl GameWindowApp {
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.set_zoom_held(true);
                 }
+                self.refresh_camera_control_decision();
                 true
             }
             InputAction::AdjustGamma => {
@@ -3010,11 +3673,14 @@ impl GameWindowApp {
     }
 
     fn projection_camera(&self) -> Option<Camera> {
-        self.terrain.as_ref().map(TerrainView::camera).or_else(|| {
-            self.camera_arbiter
-                .as_ref()
-                .map(|arbiter| arbiter.decision().camera)
-        })
+        self.active_visual_sample()
+            .map(|sample| sample.camera)
+            .or_else(|| self.terrain.as_ref().map(TerrainView::camera))
+            .or_else(|| {
+                self.camera_arbiter
+                    .as_ref()
+                    .map(|arbiter| arbiter.decision().camera)
+            })
     }
 
     fn render_output_size(&self) -> (u32, u32) {
@@ -3055,12 +3721,14 @@ impl GameWindowApp {
 
     fn hover_at_cursor(&self) -> Option<LmbWorldHover> {
         let camera = self.projection_camera()?;
-        world_hover_at_cursor(
+        let visuals = self.active_visual_sample();
+        world_hover_at_cursor_with_visuals(
             &self.session,
             camera,
             self.render_output_size(),
             self.cursor_canvas,
             WORLD_TARGET_SCREEN_RADIUS,
+            visuals.as_ref(),
         )
     }
 
@@ -3076,6 +3744,10 @@ impl GameWindowApp {
 
     fn handle_mouse_click(&mut self, event_loop: &ActiveEventLoop) {
         if Instant::now() < self.input_grace_until || self.transition.is_some() {
+            return;
+        }
+        if console_blocks_pointer(self.console.is_open()) {
+            self.reset_click_move();
             return;
         }
         let (cx, cy) = self.cursor_canvas;
@@ -3185,6 +3857,11 @@ impl GameWindowApp {
     }
 
     fn update_cursor_hover(&mut self) {
+        if console_blocks_pointer(self.console.is_open()) {
+            self.hovered_dialogue_row = None;
+            self.hovered_target = None;
+            return;
+        }
         let (cx, cy) = self.cursor_canvas;
         if !self.screens.is_empty() {
             self.screens.pointer_move(cx, cy);
@@ -3222,9 +3899,24 @@ impl GameWindowApp {
     }
 
     fn step_game_tick(&mut self) {
-        if !self.in_game || !self.screens.is_empty() || self.session.combo_editor().open() {
+        if !debug_gameplay_tick_active(
+            self.in_game,
+            self.screens.is_empty(),
+            self.console.is_open(),
+            self.console.is_paused(),
+        ) || self.session.combo_editor().open()
+        {
             return;
         }
+        self.advance_game_tick();
+    }
+
+    /// Advance one game tick with all regular side effects: input movement,
+    /// audio advance, session tick, game-over and panel polling, world/model
+    /// observation, camera pose sync, and HUD/target refresh. Callers gate
+    /// modal and console-pause conditions before calling.
+    fn advance_game_tick(&mut self) {
+        let before_presentation = self.capture_presentation_snapshot();
         let dead_player = !self.session.player_is_alive();
         let movement_locked = self.player_input_locked();
         if dead_player || movement_locked {
@@ -3263,7 +3955,14 @@ impl GameWindowApp {
                     if let Some((step_x, step_y)) =
                         player_click_step(player, destination, run, movement_locked, dead_player)
                     {
-                        if self.session.move_player(step_x, step_y) {
+                        let outcome = advance_click_destination(
+                            &mut self.session,
+                            "P",
+                            (step_x, step_y),
+                            &mut self.click_destination,
+                            &mut self.click_run,
+                        );
+                        if outcome == ClickMoveStep::Moved {
                             if let Some(arbiter) = self.camera_arbiter.as_mut() {
                                 arbiter.clear_zoom();
                             }
@@ -3276,10 +3975,6 @@ impl GameWindowApp {
                                     self.click_run = false;
                                 }
                             }
-                        } else {
-                            // Blocked by collision/walkability: stop deterministically.
-                            self.click_destination = None;
-                            self.click_run = false;
                         }
                     } else {
                         self.click_destination = None;
@@ -3300,6 +3995,9 @@ impl GameWindowApp {
         if let Some(request) = self.session.take_game_over_request() {
             self.open_game_over_screen(request);
         }
+        self.poll_shop_panel_request();
+        self.poll_spell_panel_request();
+        self.sync_journal_screen();
         self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
         let observation = self.map_model.observe(&self.session);
@@ -3327,11 +4025,23 @@ impl GameWindowApp {
             self.hovered_dialogue_row = None;
         }
         self.prune_hovered_target();
+        match (before_presentation, self.capture_presentation_snapshot()) {
+            (Some(before), Some(after)) => {
+                self.presentation_timeline.commit_tick(before, after);
+            }
+            _ => self.snap_presentation_timeline(),
+        }
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_cursor_visibility();
-        let hud_sparkle = self.current_hud_sparkle();
+        let presentation_visuals = self.presentation_visuals_for_render();
+        let console_open = self.console.is_open();
+        let hud_sparkle = if console_open {
+            None
+        } else {
+            self.current_hud_sparkle()
+        };
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -3381,15 +4091,21 @@ impl GameWindowApp {
             let selected_target = self.session.combat_target();
             let dialogue_active =
                 self.session.dialogue().menu_active() || self.session.dialogue().is_speaking();
-            let hovered_target = if self.screens.is_empty() && !dialogue_active {
-                self.hovered_target
-                    .filter(|id| Some(*id) != selected_target)
-            } else {
-                None
-            };
+            let hovered_target = console_visible_hover(
+                console_open,
+                if self.screens.is_empty() && !dialogue_active {
+                    self.hovered_target
+                        .filter(|id| Some(*id) != selected_target)
+                } else {
+                    None
+                },
+            );
             let sparkle = hud_sparkle;
             let options = GameFrameOptions {
-                hovered_dialogue_row: self.hovered_dialogue_row,
+                hovered_dialogue_row: console_visible_hover(
+                    console_open,
+                    self.hovered_dialogue_row,
+                ),
                 number_choices: self.number_choices,
                 status: self.status.as_deref(),
                 dialogue: self.dialogue_render_options,
@@ -3398,7 +4114,7 @@ impl GameWindowApp {
                 inventory_options: &self.inventory_options,
                 inventory_tooltips: self.inventory_tooltips,
                 camera_pan: self.camera_pan,
-                cursor: self.cursor_canvas,
+                cursor: (!console_open).then_some(self.cursor_canvas),
                 sparkle,
                 screens: &self.screens,
                 selected_target,
@@ -3410,6 +4126,7 @@ impl GameWindowApp {
                 &self.session,
                 self.terrain.as_mut(),
                 self.world_resources.as_ref(),
+                presentation_visuals.as_ref(),
                 &options,
             )
         };
@@ -3420,6 +4137,19 @@ impl GameWindowApp {
         if let Err(message) = draw_fade_overlay(renderer, &self.session) {
             self.fail_message(message, event_loop);
             return;
+        }
+        if console_open {
+            let overlay_result = match self.ui.as_ref() {
+                Some(assets) => {
+                    let view = self.console.view();
+                    draw_console_overlay(renderer, assets, &view).map_err(|error| error.to_string())
+                }
+                None => draw_console_fallback_overlay(renderer),
+            };
+            if let Err(message) = overlay_result {
+                self.fail_message(message, event_loop);
+                return;
+            }
         }
         if let Err(error) = renderer.end_frame() {
             self.fail(error, event_loop);
@@ -3530,6 +4260,7 @@ impl ApplicationHandler for GameWindowApp {
                     if let Some(arbiter) = self.camera_arbiter.as_mut() {
                         arbiter.clear_zoom();
                     }
+                    self.refresh_camera_control_decision();
                 }
                 self.audio.set_window_focus(focused);
                 if self.audio.focus_mute_enabled() {
@@ -3580,8 +4311,10 @@ impl ApplicationHandler for GameWindowApp {
                 ..
             } => {
                 if state == ElementState::Pressed {
-                    self.left_button_down =
-                        self.in_game && self.screens.is_empty() && !self.player_input_locked();
+                    self.left_button_down = self.in_game
+                        && self.screens.is_empty()
+                        && !console_blocks_pointer(self.console.is_open())
+                        && !self.player_input_locked();
                     self.handle_mouse_click(event_loop);
                 } else {
                     self.left_button_down = false;
@@ -3593,7 +4326,10 @@ impl ApplicationHandler for GameWindowApp {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
-                self.right_button_down = pressed && self.in_game && self.screens.is_empty();
+                self.right_button_down = pressed
+                    && self.in_game
+                    && self.screens.is_empty()
+                    && !console_blocks_pointer(self.console.is_open());
                 self.refresh_pointer_capture();
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3616,13 +4352,18 @@ impl ApplicationHandler for GameWindowApp {
         event: DeviceEvent,
     ) {
         if let DeviceEvent::MouseMotion { delta } = event {
-            if self.right_button_down && self.in_game && self.screens.is_empty() {
+            if self.right_button_down
+                && self.in_game
+                && self.screens.is_empty()
+                && !console_blocks_pointer(self.console.is_open())
+            {
                 let (yaw, pitch) =
                     rmb_camera_rotation(&self.mouse, (delta.0 as f32, delta.1 as f32));
                 if let Some(arbiter) = self.camera_arbiter.as_mut() {
                     arbiter.add_yaw(yaw);
                     arbiter.add_pitch(pitch);
                 }
+                self.refresh_camera_control_decision();
             }
         }
     }
@@ -3641,6 +4382,7 @@ impl ApplicationHandler for GameWindowApp {
             if self.exit_requested {
                 return;
             }
+            self.hold_presentation_current();
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
             }
@@ -3674,6 +4416,7 @@ impl ApplicationHandler for GameWindowApp {
             if steps >= 10 {
                 self.transition_accumulated = Duration::ZERO;
             }
+            self.hold_presentation_current();
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
             }
@@ -3685,7 +4428,13 @@ impl ApplicationHandler for GameWindowApp {
             }
             return;
         }
-        if self.in_game && self.screens.is_empty() {
+        if debug_gameplay_tick_active(
+            self.in_game,
+            self.screens.is_empty(),
+            self.console.is_open(),
+            self.console.is_paused(),
+        ) {
+            let presentation_active = !self.session.combo_editor().open();
             self.accumulated += dt;
             let tick_dt = Duration::from_millis(TICK_MS);
             let mut steps = 0u32;
@@ -3696,9 +4445,20 @@ impl ApplicationHandler for GameWindowApp {
             }
             if steps >= 10 {
                 self.accumulated = Duration::ZERO;
+                self.snap_presentation_timeline();
+            }
+            if presentation_active {
+                self.presentation_timeline.clear_persistent_snap();
+                let accumulated_ms =
+                    u64::try_from(self.accumulated.as_millis()).unwrap_or(u64::MAX);
+                self.presentation_timeline
+                    .set_active_alpha(accumulated_ms, TICK_MS);
+            } else {
+                self.hold_presentation_current();
             }
         } else {
             self.accumulated = Duration::ZERO;
+            self.hold_presentation_current();
         }
         if self.in_game
             && self
@@ -3834,6 +4594,18 @@ fn draw_box(renderer: &mut Renderer, rect: Rect, fill: Color, border: Color) -> 
     Ok(())
 }
 
+/// Minimal visible console panel when UI text assets are unavailable. Uses
+/// the shared console panel geometry and palette so it cannot drift from the
+/// full text overlay.
+fn draw_console_fallback_overlay(renderer: &mut Renderer) -> Result<(), String> {
+    draw_box(
+        renderer,
+        CONSOLE_PANEL_RECT,
+        CONSOLE_PANEL_FILL,
+        CONSOLE_PANEL_BORDER,
+    )
+}
+
 fn draw_status_line(
     renderer: &mut Renderer,
     ui: Option<&TextUiAssets>,
@@ -3842,7 +4614,13 @@ fn draw_status_line(
     let Some(text) = status else {
         return Ok(());
     };
-    let rect = Rect::new(40.0, 430.0, 560.0, 36.0);
+    let (rect, inner) = match ui {
+        Some(assets) => status_line_rects_for(assets, text),
+        None => (
+            Rect::new(40.0, 430.0, 560.0, 36.0),
+            Rect::new(46.0, 434.0, 548.0, 28.0),
+        ),
+    };
     draw_box(
         renderer,
         rect,
@@ -3850,12 +4628,6 @@ fn draw_status_line(
         Color::rgb(168, 138, 72),
     )?;
     if let Some(assets) = ui {
-        let inner = Rect::new(
-            rect.x + 6.0,
-            rect.y + 4.0,
-            rect.width - 12.0,
-            rect.height - 8.0,
-        );
         let _ = draw_role_text(
             renderer,
             assets,
@@ -3975,11 +4747,10 @@ fn draw_fallback_dialogue(
     hovered_row: Option<usize>,
     number_choices: bool,
 ) -> Result<(), String> {
-    if dialogue_view_from_session(session, hovered_row, number_choices).is_none() {
+    let Some(dialogue) = dialogue_view_from_session(session, hovered_row, number_choices) else {
         return Ok(());
-    }
-    let count = session.dialogue().choice_count();
-    for index in 0..count {
+    };
+    for index in 0..dialogue.choices.len() {
         let row = UI_LAYOUT.dialogue.choice_row(index);
         let hovered = hovered_row == Some(index);
         draw_box(
@@ -4010,7 +4781,7 @@ struct GameFrameOptions<'a> {
     inventory_options: &'a InventoryViewOptions,
     inventory_tooltips: bool,
     camera_pan: (f32, f32),
-    cursor: (f32, f32),
+    cursor: Option<(f32, f32)>,
     sparkle: Option<HudClickSparkle>,
     screens: &'a ScreenStack,
     selected_target: Option<CharacterId>,
@@ -4077,6 +4848,14 @@ fn draw_screen_stack(
                 let view = credits_screen_view(state);
                 draw_credits_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
             }
+            Screen::Shop(state) => {
+                let view = shop_screen_view_from_session(session, state);
+                draw_shop_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
+            Screen::Spell(state) => {
+                let view = spell_screen_view_from_session(session, state);
+                draw_spell_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
             Screen::Message(state) => {
                 let view = message_popup_view(state);
                 draw_message_popup(renderer, assets, &view).map_err(|error| error.to_string())?;
@@ -4096,6 +4875,8 @@ fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), 
             (true, Rect::new(24.0, 24.0, 592.0, 432.0))
         }
         Screen::GameOver(_) => (true, Rect::new(170.0, 104.0, 300.0, 272.0)),
+        Screen::Shop(_) => (false, Rect::new(8.0, 8.0, 624.0, 464.0)),
+        Screen::Spell(_) => (false, Rect::new(16.0, 16.0, 608.0, 448.0)),
         Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
     };
     let clear = if dim {
@@ -4120,21 +4901,35 @@ fn draw_game_frame(
     session: &GameSession,
     terrain: Option<&mut TerrainView>,
     world_resources: Option<&WorldRenderResources>,
+    visuals: Option<&PresentationSample>,
     options: &GameFrameOptions<'_>,
 ) -> Result<(), String> {
     let mut render3d_hud = false;
     if let Some(terrain) = terrain {
         let (cursor, sparkle) = if options.screens.is_empty() {
-            (Some([options.cursor.0, options.cursor.1]), options.sparkle)
+            (
+                options.cursor.map(|cursor| [cursor.0, cursor.1]),
+                options.sparkle,
+            )
         } else {
             (None, None)
         };
-        terrain.draw_scene_with_sparkle(renderer, session, cursor, sparkle)?;
-        terrain.draw_target_indicators(
+        let used_visuals = match visuals {
+            Some(visuals) => {
+                terrain.draw_scene_interpolated(renderer, session, cursor, sparkle, visuals)?;
+                terrain.last_scene_used_visuals()
+            }
+            None => {
+                terrain.draw_scene_with_sparkle(renderer, session, cursor, sparkle)?;
+                false
+            }
+        };
+        terrain.draw_target_indicators_with_visuals(
             renderer,
             session,
             options.hovered_target,
             options.selected_target,
+            if used_visuals { visuals } else { None },
         )?;
         render3d_hud = terrain.render3d_hud_enabled();
     } else {
@@ -4467,9 +5262,17 @@ mod tests {
 
     use winit::keyboard::KeyCode;
 
-    use super::{RMB_CAMERA_RADIANS_PER_DELTA, movement_step, rmb_camera_rotation};
+    use super::{
+        PressKeyRoute, RMB_CAMERA_RADIANS_PER_DELTA, console_blocks_pointer,
+        console_dispatch_allowed, console_state_changed, console_step_can_tick,
+        console_submit_refresh_required, console_submit_should_snap, console_toggle_suppresses_key,
+        console_visible_hover, debug_gameplay_tick_active, movement_step,
+        presentation_force_current, press_key_route, rmb_camera_rotation,
+        software_cursor_drawn_for,
+    };
     use crate::app::input::{BindingMap, MouseSettings};
     use crate::render3d::Camera;
+    use crate::text::{CONSOLE_PANEL_BORDER, CONSOLE_PANEL_RECT};
 
     #[test]
     fn held_keys_map_to_camera_relative_movement_steps() {
@@ -4541,6 +5344,195 @@ mod tests {
             player_click_step([0.0, 0.0], [500.0, 0.0], false, false, false),
             Some((48, 0))
         );
+    }
+
+    #[test]
+    fn console_pause_gates_gameplay_ticks_and_pointer_routing() {
+        assert!(debug_gameplay_tick_active(true, true, false, false));
+        assert!(debug_gameplay_tick_active(true, true, true, false));
+        assert!(!debug_gameplay_tick_active(true, true, true, true));
+        assert!(!debug_gameplay_tick_active(false, true, true, false));
+        assert!(!debug_gameplay_tick_active(true, false, true, false));
+        assert!(debug_gameplay_tick_active(true, true, false, true));
+
+        assert!(!console_blocks_pointer(false));
+        assert!(console_blocks_pointer(true));
+
+        // Manual console step bypasses only the console pause gate.
+        assert!(console_step_can_tick(true, true, false));
+        assert!(!console_step_can_tick(false, true, false));
+        assert!(!console_step_can_tick(true, false, false));
+        assert!(!console_step_can_tick(true, true, true));
+    }
+
+    #[test]
+    fn console_routing_respects_game_scope_and_input_grace() {
+        // A closed console cannot open outside active gameplay. An already
+        // open console still receives a key so the window can close it.
+        assert!(!console_dispatch_allowed(false, false));
+        assert!(console_dispatch_allowed(false, true));
+        assert!(console_dispatch_allowed(true, false));
+        assert!(console_dispatch_allowed(true, true));
+
+        // Console handling runs ahead of gameplay skip-key/input grace.
+        assert_eq!(press_key_route(true, true, true), PressKeyRoute::Console);
+        assert_eq!(
+            press_key_route(false, true, true),
+            PressKeyRoute::GraceBlocked
+        );
+        assert_eq!(
+            press_key_route(false, true, false),
+            PressKeyRoute::GraceBlocked
+        );
+        assert_eq!(
+            press_key_route(false, false, true),
+            PressKeyRoute::GraceBlocked
+        );
+        assert_eq!(
+            press_key_route(false, false, false),
+            PressKeyRoute::Gameplay
+        );
+    }
+
+    #[test]
+    fn software_cursor_hides_when_console_open_or_modal() {
+        assert!(software_cursor_drawn_for(
+            true, true, false, true, false, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, true, false, true, true, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            false, true, false, true, false, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, false, false, true, false, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, true, true, true, false, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, true, false, false, false, true, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, true, false, true, false, false, true
+        ));
+        assert!(!software_cursor_drawn_for(
+            true, true, false, true, false, true, false
+        ));
+    }
+
+    #[test]
+    fn console_toggle_detection_and_key_suppression() {
+        assert!(!console_state_changed(false, false));
+        assert!(console_state_changed(false, true));
+        assert!(console_state_changed(true, false));
+        assert!(!console_state_changed(true, true));
+
+        // Opening suppresses Backquote; closing suppresses Backquote or Escape.
+        assert!(console_toggle_suppresses_key(
+            false,
+            true,
+            KeyCode::Backquote
+        ));
+        assert!(!console_toggle_suppresses_key(false, true, KeyCode::Escape));
+        assert!(console_toggle_suppresses_key(
+            true,
+            false,
+            KeyCode::Backquote
+        ));
+        assert!(console_toggle_suppresses_key(true, false, KeyCode::Escape));
+        assert!(!console_toggle_suppresses_key(true, false, KeyCode::KeyA));
+        assert!(!console_toggle_suppresses_key(
+            true,
+            true,
+            KeyCode::Backquote
+        ));
+        assert!(!console_toggle_suppresses_key(true, true, KeyCode::Escape));
+        assert!(!console_toggle_suppresses_key(
+            false,
+            false,
+            KeyCode::Backquote
+        ));
+    }
+
+    #[test]
+    fn console_submit_refresh_and_hover_visibility_helpers() {
+        assert!(console_submit_refresh_required(true, true));
+        assert!(!console_submit_refresh_required(true, false));
+        assert!(!console_submit_refresh_required(false, true));
+        assert!(!console_submit_refresh_required(false, false));
+
+        assert_eq!(console_visible_hover(true, Some(7u32)), None);
+        assert_eq!(console_visible_hover(false, Some(7u32)), Some(7u32));
+        assert_eq!(console_visible_hover(true, None::<u32>), None);
+        assert_eq!(console_visible_hover(false, None::<u32>), None);
+    }
+
+    #[test]
+    fn console_submit_snaps_only_when_paused_or_world_changed() {
+        assert!(!console_submit_should_snap(false, false, false));
+        assert!(console_submit_should_snap(true, false, false));
+        assert!(console_submit_should_snap(false, true, false));
+        assert!(console_submit_should_snap(false, false, true));
+        assert!(console_submit_should_snap(true, false, true));
+    }
+
+    #[test]
+    fn presentation_holds_current_for_intro_transition_modal_combo_and_paused_console() {
+        // Active gameplay (including an unpaused console overlay) interpolates.
+        assert!(!presentation_force_current(
+            false, false, true, false, false, false
+        ));
+        assert!(!presentation_force_current(
+            false, false, true, false, true, false
+        ));
+        // Intro, transition, modal screens, combo editor, and paused console
+        // render the exact current tick sample.
+        assert!(presentation_force_current(
+            true, false, true, false, false, false
+        ));
+        assert!(presentation_force_current(
+            false, true, true, false, false, false
+        ));
+        assert!(presentation_force_current(
+            false, false, false, false, false, false
+        ));
+        assert!(presentation_force_current(
+            false, false, true, true, false, false
+        ));
+        assert!(presentation_force_current(
+            false, false, true, false, true, true
+        ));
+    }
+
+    #[test]
+    fn fallback_console_overlay_draws_shared_panel_geometry() {
+        use crate::renderer::{Color, RenderConfig, Renderer};
+
+        let mut renderer =
+            Renderer::new(&RenderConfig::headless(640, 480)).expect("headless renderer");
+        renderer.begin_frame().expect("begin frame");
+        renderer.clear(Color::BLACK).expect("clear");
+        super::draw_console_fallback_overlay(&mut renderer).expect("draw fallback overlay");
+        let frame = renderer.end_frame().expect("end frame");
+
+        // Outside the shared panel stays cleared black.
+        assert_eq!(frame.pixel(320, 100), Some([0, 0, 0, 255]));
+        assert_eq!(frame.pixel(639, 479), Some([0, 0, 0, 255]));
+        // The shared border color is drawn at the panel's top-left corner.
+        let border_x = CONSOLE_PANEL_RECT.x as u32;
+        let border_y = CONSOLE_PANEL_RECT.y as u32;
+        assert_eq!(
+            frame.pixel(border_x, border_y),
+            Some(CONSOLE_PANEL_BORDER.to_rgba())
+        );
+        // The panel interior is filled and opaque.
+        let inner_x = (CONSOLE_PANEL_RECT.x + CONSOLE_PANEL_RECT.width * 0.5) as u32;
+        let inner_y = (CONSOLE_PANEL_RECT.y + CONSOLE_PANEL_RECT.height * 0.5) as u32;
+        let inside = frame.pixel(inner_x, inner_y).expect("inside panel pixel");
+        assert_ne!(inside, [0, 0, 0, 255]);
+        assert_eq!(inside[3], 255);
     }
 
     #[test]

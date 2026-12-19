@@ -24,8 +24,10 @@
 pub mod camera;
 pub mod cli;
 pub mod common;
+pub mod console;
 pub mod hud_click;
 pub mod input;
+pub mod interpolation;
 pub mod inventory_view;
 pub mod parity;
 pub mod play_model;
@@ -38,6 +40,7 @@ pub mod window;
 pub mod window_state;
 
 pub use cli::usage;
+pub use console::DebugConsoleState;
 /// Run the engine command-line entry point and return the process exit code.
 pub fn run<I, S>(args: I) -> i32
 where

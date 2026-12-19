@@ -317,3 +317,192 @@ fn exiting_allis_hut_through_closed_door_offsets_clear_and_restores_input() {
         "must not bounce back into the door trigger"
     );
 }
+
+fn placement_clear_of_solid_colliders(session: &GameSession, x: u16, y: u16) -> bool {
+    let Some(world) = session.map() else {
+        return false;
+    };
+    let point = [f32::from(x), f32::from(y)];
+    let end = [point[0] + 0.01, point[1]];
+    let radius = opensoulbringer::combat::CHARACTER_COLLISION_RADIUS;
+    let proxy_hits = |center: opensoulbringer::ai::WorldPoint, proxy_radius: f32| {
+        let dx = point[0] - center.x;
+        let dy = point[1] - center.y;
+        dx * dx + dy * dy <= proxy_radius * proxy_radius
+    };
+    for collider in world.colliders() {
+        if collider.is_door {
+            continue;
+        }
+        if collider.blocked_by_segment(point, end, radius)
+            || collider
+                .proxy_circles(radius)
+                .into_iter()
+                .any(|(center, proxy_radius)| proxy_hits(center, proxy_radius))
+        {
+            return false;
+        }
+    }
+    let level = world.entry().level.as_str();
+    for door in session.entities().doors() {
+        if !door.map.eq_ignore_ascii_case(level)
+            || door.is_not_a_door()
+            || door.closed_ratio <= 0.05
+        {
+            continue;
+        }
+        let ratio = door.closed_ratio.clamp(0.0, 1.0);
+        for component in door
+            .components
+            .iter()
+            .filter(|component| component.is_present())
+        {
+            let position = component.interpolated_position(ratio);
+            let angle = component.interpolated_angle(ratio);
+            if let Some(collider) = world.collider_for_object(component.object_index as usize) {
+                if collider.blocked_by_segment_with_pose(
+                    point,
+                    end,
+                    radius,
+                    position[0],
+                    position[1],
+                    angle,
+                ) || collider
+                    .proxy_circles_with_pose(radius, position[0], position[1], angle)
+                    .into_iter()
+                    .any(|(center, proxy_radius)| proxy_hits(center, proxy_radius))
+                {
+                    return false;
+                }
+            } else {
+                let dx = point[0] - position[0];
+                let dy = point[1] - position[1];
+                let limit = 32.0 + radius;
+                if dx * dx + dy * dy <= limit * limit {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn exiting_faith1_alph_cross_map_lands_clear_of_closed_door_and_restores_input() {
+    use opensoulbringer::entity::DoorState;
+    use opensoulbringer::session::TRANSITION_INPUT_LOCK_TICKS;
+
+    let root = game_root();
+    let run = || {
+        let mut session =
+            GameSession::new(SessionConfig::new(&root).with_seed(0).without_scripts())
+                .expect("session");
+        session.load_map("faith1").expect("load faith1");
+        session.tick();
+        // Step into FI_ALPH (11264..11776, 13312..13568) on faith1. Its
+        // cross-map link targets FS_ALPH on faith, whose rectangle center is
+        // inside the closed `dalph` door leaf.
+        let z = session
+            .map()
+            .expect("world")
+            .height_at(11_520, 13_440)
+            .unwrap_or(0);
+        session
+            .entities_mut()
+            .character_by_name_mut("P")
+            .expect("P")
+            .position = WorldPosition::new(11_520, 13_440, z);
+        session.tick();
+
+        let level = session.map().expect("world").entry().level.clone();
+        assert_eq!(level, "faith");
+        let arrival = session.last_map_arrival().expect("arrival").clone();
+        assert_eq!(arrival.from_map, "faith1");
+        assert_eq!(arrival.to_map, "faith");
+        assert_eq!(arrival.entry, "t_FS_ALPH");
+        assert!(arrival.fade_started);
+        assert_eq!(session.game_snapshot().save.last_teleport, "t_FS_ALPH");
+        let door = session
+            .entities()
+            .door_by_map_name("faith", "dalph")
+            .expect("dalph")
+            .clone();
+        assert_eq!(door.state, DoorState::Closed);
+        assert_eq!(door.closed_ratio, 1.0);
+
+        // Original FUN_00549c8c quarter offset for angle 0 lands south of
+        // the leaf (record 11008,20224, size 512x256 -> 11264,20416).
+        let p = player_xy(&session);
+        assert_eq!(p, (11_264, 20_416));
+        assert!(
+            session
+                .map()
+                .expect("world")
+                .walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
+            "cross-map door landing {:?} must be walkable",
+            p
+        );
+        assert!(
+            placement_clear_of_solid_colliders(&session, p.0, p.1),
+            "cross-map door landing {:?} must be clear of closed door and static colliders",
+            p
+        );
+        assert!(session.transition_input_locked());
+        assert!(session.player_input_locked());
+        let locked_blocked = !session.move_player(64, 0);
+        let mut lock_states = vec![(
+            session.transition_input_locked(),
+            session.player_input_locked(),
+        )];
+        for _ in 0..TRANSITION_INPUT_LOCK_TICKS {
+            session.tick();
+            lock_states.push((
+                session.transition_input_locked(),
+                session.player_input_locked(),
+            ));
+        }
+        assert_eq!(session.transition_input_lock_ticks(), 0);
+        assert!(!session.player_input_locked());
+        assert!(!session.presentation().fade.active);
+        assert_eq!(player_xy(&session), p);
+        for _ in 0..5 {
+            session.tick();
+        }
+        assert_eq!(session.map().expect("map").entry().level, "faith");
+        assert_eq!(
+            player_xy(&session),
+            p,
+            "must not bounce back into the faith1 return trigger"
+        );
+        let moved = session.move_player(64, 0);
+        let moved_position = player_xy(&session);
+        assert!(
+            moved,
+            "movement must work after the transition lock restores"
+        );
+        assert_eq!(moved_position, (p.0 + 64, p.1));
+        (
+            level,
+            p,
+            locked_blocked,
+            lock_states,
+            moved_position,
+            session.game_snapshot().save.last_teleport,
+        )
+    };
+    let first = run();
+    assert!(first.2, "transition lock suppresses movement");
+    assert!(first.3[0].0 && first.3[0].1);
+    assert!(
+        first.3[1..].iter().any(|(locked, _)| *locked),
+        "player stays locked briefly through the transition"
+    );
+    assert_eq!(first.3.last().copied(), Some((false, false)));
+    assert_eq!(first.4, (first.1.0 + 64, first.1.1));
+    assert_eq!(
+        run(),
+        first,
+        "cross-map door exit transition is deterministic"
+    );
+}

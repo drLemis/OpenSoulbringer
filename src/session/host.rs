@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::ai::ControllerKind;
 use crate::dialogue::{self, CommandOutcome as DialogueOutcome};
 use crate::entity::{
     Alignment, EntityContext, EntityError, EntityMessage, NamedPosition, WorldPosition,
@@ -20,9 +21,10 @@ use super::presentation::{
     AmbientRecord, CameraMode, CaptureNotification, CaptureRecord, CartState, ControlSpec,
     ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState, EffectRecord,
     EquipmentTheftRecord, FilterControlRecord, FilterRecord, FireRecord, HudMessage,
-    HudMessageRecord, InlineFilterRecord, LiquidState, McapOverride, MessagePumpState, QuestEntry,
-    ScheduledNotification, SequenceMode, SequenceState, ShopPanelState, SightTriggerRecord,
-    SpecialControlRecord, SpellPanelState, SwapRecord, TeleportMoveRecord, UiPanelState,
+    HudMessageRecord, InlineFilterRecord, LiquidState, McapOverride, MessagePumpState,
+    QUEST_ACTIVE, QuestEntry, ScheduledNotification, SequenceMode, SequenceState, ShopPanelState,
+    SightTriggerRecord, SpecialControlRecord, SpellPanelState, SwapRecord, TeleportMoveRecord,
+    UiPanelState,
 };
 use super::state::{PendingWait, SessionInventoryState};
 
@@ -315,6 +317,10 @@ impl ScriptHost for SessionScriptHost<'_> {
         self.session.predicate_with_variables(atom, variables)
     }
 
+    fn sync_variables(&mut self, variables: &HashMap<String, i64>) {
+        self.session.active_script_variables = Some(variables.clone());
+    }
+
     fn action(&mut self, command: &str, args: &[Value]) -> Result<(), VmError> {
         let lower = command.to_ascii_lowercase();
         let args: Vec<String> = args
@@ -563,7 +569,19 @@ impl GameSession {
         }
         if let Some(actor_id) = self.ai_actor_for_character.get(&character.id) {
             if let Some(actor) = self.ai.actor(*actor_id) {
-                return actor.is_idle();
+                // Finite `LookAt`/`LookAtTurn` controllers complete on the next
+                // AI update, while persistent `LookAtTurnFollow` controllers
+                // stay on the stack. `MeetBartIntro` (faith) and
+                // `playerandskorn` (monex) leave persistent `LookAtTurnFollow`
+                // controllers on P before `AddControl P LookAtTurn ...` and
+                // `UUComplete P`, so a stack of only LookAt facing controllers
+                // must not block UUComplete. Non-LookAt movement/attack/engage/
+                // follow controllers still hold it.
+                return actor.is_idle()
+                    || actor
+                        .controllers
+                        .iter()
+                        .all(|controller| matches!(controller.kind, ControllerKind::LookAt(_)));
             }
         }
         true
@@ -722,6 +740,7 @@ impl GameSession {
                     .register_character(script_id, profile);
             }
             crate::entity::CommandResult::CharacterPlaced { character_id, .. } => {
+                self.mark_character_discontinuity(*character_id);
                 let name_and_profile = self
                     .entities
                     .character(*character_id)
@@ -786,7 +805,7 @@ impl GameSession {
                 if duration_ms == 0 {
                     return Ok(ActionOutcome::Continue);
                 }
-                let deadline_ms = self.clock_ms().saturating_add(duration_ms);
+                let deadline_ms = self.script_clock_ms().saturating_add(duration_ms);
                 return Ok(ActionOutcome::Wait(PendingWait::Clock { deadline_ms }));
             }
             "loadscript" => {
@@ -1129,8 +1148,11 @@ impl GameSession {
                     self.record_script_command(&lower, args);
                 }
                 Err(SessionError::Entity(EntityError::CharacterNameNotFound(_)))
-                    if lower == "removec" || lower == "killc" =>
+                    if lower == "removec" || lower == "killc" || lower == "stopc" =>
                 {
+                    // `tpalace.s` `GuardsPeaceful` calls `StopC` unconditionally
+                    // on characters that may be absent. Treat a missing-character
+                    // `StopC` as a recorded no-op like missing `KillC`/`RemoveC`.
                     self.record_script_command(&lower, args);
                 }
                 Err(error) => return Err(error),
@@ -1289,22 +1311,15 @@ impl GameSession {
             notifications: notifications.clone(),
             command: command.to_owned(),
         };
-        let duration_ticks = duration_ms
-            .map(|ms| ms.div_ceil(100).max(1))
-            .unwrap_or(DEFAULT_CAPTURE_TICKS);
-        self.presentation
-            .active_captures
-            .insert(character.to_ascii_lowercase(), duration_ticks);
-        let _ = self.dialogue.begin_control_action(character);
+        let key = character.to_ascii_lowercase();
         self.presentation
             .captures
-            .insert(character.to_ascii_lowercase(), animation.to_owned());
+            .insert(key.clone(), animation.to_owned());
         self.presentation.last_capture = Some(record);
-        self.animations
-            .start_capture(character, animation, duration_ticks);
+        self.note_script_touched_character(character);
         for notification in notifications {
             let due_ms = self
-                .clock_ms()
+                .script_clock_ms()
                 .saturating_add(u64::from(notification.delay_ms));
             self.presentation
                 .scheduled_notifications
@@ -1314,6 +1329,21 @@ impl GameSession {
                     source_character: character.to_owned(),
                 });
         }
+        if self.cutscene_fast_forward {
+            // Fast-forwarded cutscenes finish captures instantaneously: keep
+            // the last-capture record and queued notifications, but leave no
+            // active timer, controller wait, or scripted animation pose.
+            return Ok(());
+        }
+        let duration_ticks = duration_ms
+            .map(|ms| ms.div_ceil(100).max(1))
+            .unwrap_or(DEFAULT_CAPTURE_TICKS);
+        self.presentation
+            .active_captures
+            .insert(key, duration_ticks);
+        let _ = self.dialogue.begin_control_action(character);
+        self.animations
+            .start_capture(character, animation, duration_ticks);
         if let Ok(entity) = self.entities.character_by_name_mut(character) {
             entity.ai.animation = Some(animation.to_owned());
         }
@@ -1547,14 +1577,19 @@ impl GameSession {
                     Some((WorldPosition::new(x, y, z), point.angle))
                 });
                 let mut applied = false;
+                let mut moved_character_id = None;
                 if let Some((position, angle)) = position {
                     if let Ok(entity) = self.entities.character_by_name_mut(character) {
                         entity.position = position;
                         entity.facing = angle;
+                        moved_character_id = Some(entity.id);
                         applied = true;
                     }
                 }
                 if applied {
+                    if let Some(character_id) = moved_character_id {
+                        self.mark_character_discontinuity(character_id);
+                    }
                     self.sync_ai_from_entities();
                 }
                 self.presentation.teleports.moves.push(TeleportMoveRecord {
@@ -1743,20 +1778,27 @@ impl GameSession {
             }
             "qladd" | "qladdscroll" => {
                 expect_arg_range(lower, args, 1, 3)?;
+                let field_b = u32::from(lower == "qladdscroll");
                 let entry = QuestEntry::new(
                     args[0].clone(),
                     args.get(1).cloned().unwrap_or_default(),
                     args.get(2).cloned().unwrap_or_default(),
-                    0,
-                    0,
+                    QUEST_ACTIVE,
+                    field_b,
                 );
                 self.quest_log.add(entry);
                 self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
                 continue_outcome(ActionOutcome::Continue)
             }
-            "qlremove" | "qldelete" => {
+            "qlremove" => {
                 expect_arg_range(lower, args, 1, 1)?;
-                self.quest_log.remove(&args[0]);
+                self.quest_log.complete(&args[0]);
+                self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "qldelete" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.quest_log.delete(&args[0]);
                 self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
                 continue_outcome(ActionOutcome::Continue)
             }
@@ -2498,6 +2540,10 @@ impl GameSession {
                     active: true,
                     request_count: previous.saturating_add(1),
                 });
+                if let Some(shop) = self.inventory.shop_mut(&args[0]) {
+                    shop.buy_factor = factor_a as f32 * 0.01;
+                    shop.sell_factor = factor_b as f32 * 0.01;
+                }
                 self.presentation.ui_panel = Some(UiPanelState {
                     kind: "shoppanel".to_owned(),
                     fields: args.to_vec(),

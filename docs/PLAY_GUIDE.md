@@ -48,7 +48,7 @@ The engine needs FFmpeg for the intro video and other Bink cutscenes. Set
 engine executable, or add `ffmpeg` to `PATH`. Windowed play needs Direct3D 12
 or Vulkan on Windows, Vulkan on Linux, and Metal on macOS. The Linux x64
 archive needs glibc 2.31 or newer and a Vulkan loader and driver. Linux and
-macOS builds use a silent audio fallback in 0.1.0. Real audio output works on
+macOS builds use a silent audio fallback in 0.2.0. Real audio output works on
 Windows.
 
 ## 2. Start play and skip the intro
@@ -234,9 +234,11 @@ contextually:
   open.
 - `Space` closes a panel while one is open, and skips dialogue speech outside
   panels.
-- `.` cancels the active scripted cutscene/sequence, clears captures and
-  waits, and resumes gameplay.
+- `.` fast-forwards the active scripted cutscene/sequence to completion,
+  applies its remaining movement, item, quest, flag, and callback effects,
+  and resumes gameplay.
 - `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
+- Script `SpellPanel <school>` requests open the spell screen for that school.
 
 ### Action sidebar, action slots, and combos
 
@@ -246,10 +248,15 @@ backpack:
 - `Insert`, `Home`, `PageUp`, `Delete`, `End`, `PageDown` select
   Potions/Scrolls, Magic Books, Ranged Weapons, Melee Weapons, Food, and
   Miscellaneous.
+- A real magic book is an item with an exact retail school book id
+  (`<school>_book`). Its sidebar rows list that school's named spells with
+  localized names. A disabled row (for example a spell not learned or without
+  enough mana) reports that it is unavailable. Activating a spell row casts
+  it through the spellbook casting path.
 - `=` and `-` cycle objects in the selected category.
 - The current object lists up to five actions; the highlighted row is the
   current action. `Q`, `W`, `E`, `R`, `T` activate rows 1 to 5. A disabled row
-  (for example a spell without enough mana) reports that it is unavailable.
+  reports that it is unavailable.
 - `Q` uses the top action when one exists. `W` keeps movement priority unless
   a combat target is selected. `E` interacts with a nearby world target and
   otherwise uses slot 3. `R` and `T` have no conflicting gameplay keys.
@@ -315,7 +322,14 @@ combo, combo list, action markers, and loop start.
   against the matching equipped item. Equipped armor changes defense and
   reduces incoming armored damage. An equipped weapon and positive ring
   strength change attack damage.
-- **Journal (`J`)**: Shows the current quest log. `J` or `Esc` closes it.
+- **Journal (`J`)**: Shows the quest log with active and completed quests.
+  `Up`/`Down` select a quest. `Left`/`Right` scroll the detail text by one
+  wrapped line, and `Tab` scrolls the detail text forward by up to four lines.
+  Completed quest titles are struck through in the list and detail pane.
+  Changing the selected quest resets the detail scroll. `J`, `Esc`, Space
+  panel-back, the header Back label, or the Close button closes the journal.
+  The window uses the original `qst` tile art when present and a dark-panel
+  fallback otherwise. Selection and scroll position are not saved.
 - **Save Game / Load Game**: Shows save slots with validation status. Use the
   arrow keys and `Enter`, or the mouse. `Esc` returns. An invalid load slot
   shows an error popup. Load a row and answer the Yes/No prompt: Yes loads and
@@ -336,6 +350,74 @@ combo, combo list, action markers, and loop start.
 - **Game Over**: Opens automatically when the player dies or a script runs
   `GameOver`. Use `Up`/`Down` and `Enter`, number keys `1`-`3`, or the mouse
   to choose Retry, Load Game, or Quit. Back does not dismiss this prompt.
+
+### Shop and trade panel
+
+Open the shop from conversation trade choices or the script that those choices
+run. `ShopPanel` scripts choose the keeper and mode: `BUYSELL` (buy and sell),
+`REPAIR`, `IDENTIFY`, or `GIVETAKE` (take and give).
+
+- `Up`/`Down`/`Left`/`Right` (or `W`/`A`/`S`/`D`) move the selection on the
+  5 x 5 item grid.
+- `Tab` switches between `Buy` and `Sell` in `BUYSELL` mode and between
+  `Take` and `Give` in `GIVETAKE` mode. `REPAIR` and `IDENTIFY` have one page.
+- `Enter` or `NumpadEnter` transacts the selected row. Left-click a grid cell
+  to select and transact it in one click.
+- Digits `1` to `4` activate the action bars under the portrait: page buttons,
+  the Repair or Identify action, and `Exit`.
+- Click an action bar to switch page, run the selected-row Repair or Identify
+  action, or exit. `Esc`, `Space`, `Backspace`, or the `Exit` button returns to
+  gameplay.
+
+The gold amount and last result appear in the bottom bar. Unaffordable rows
+are dimmed. `Buy` and `Sell` trade one unit per activation at the verified
+shop price. `Repair` lists damaged backpack items; remove worn, held, or
+equipped items first. `Identify` identifies one unidentified non-container
+item instance per activation and does not list containers or identified items.
+`Repair` and `Identify` act on the selected item row.
+
+`Give` and `Take` approximate the original pages with zero-price buy and sell
+behavior through the same shop factors and stock rules. The screen does not
+yet implement quantity or confirmation dialogs, `WillBuy`, haggling, or
+reputation checks.
+
+### Spell screen and magic
+
+A script or conversation `SpellPanel <school>` request opens the spell screen
+for that school. The request is consumed once and does not reopen on its own.
+If another panel is open when the request arrives, the request is discarded.
+
+- `Up`/`Down` select a spell and scroll the five-row list window.
+- `Enter` or `NumpadEnter` casts the selected spell. `Yes` also casts.
+- Digits `1` to `5` select a visible row.
+- Left-click a row to select and cast it. Left-click the header Back label,
+  or press `Esc`/panel-back, to close the screen.
+- The detail pane shows the spell element, target type, description, mana
+  cost, Magic requirement, and the last cast result or error. The cast status
+  uses the localized spell name when the localizer provides it.
+- The screen uses the original `spel` palette tile background and the optional
+  `SPELLEX.BIN` examine sprite when those assets exist. Otherwise it uses a
+  dark/gold fallback panel.
+
+A named spell cast requires a learned spell or an attuned school, the Magic
+requirement, and enough mana. Mana is deducted at the spell's exact record
+cost. Damage spells use the shared combat and death pipeline. Heal clamps to
+maximum HP. Status and cure spells use the item-effect status runtime. Area
+damage uses a deterministic radius conversion. Undead-only effects use a
+conservative name/profile token rule. Teleport moves only to a living
+target's walkable tile on the active map. Targetless passage spells do not
+move the caster. Light, Detect, and Utility spells record markers and text
+only. The spell numbers, durations, radii, status bonuses, and Seculorum
+resistance shift are clean-room approximations, not retail formulas.
+
+Each named spell cast with a known element shifts its Seculorum balance by one
+point while keeping the total zero. Each bias point shifts the matching
+elemental resistance float by `0.01`, clamped to `[-1, 1]`. Scroll and wand
+casts do not shift Seculorum. The character panel shows Seculorum only when
+the character can sense it (`f_SECULORUM`, attuned school, or learned spell).
+Active statuses and afflictions appear in a compact HUD status line at the top
+left. Haste attempts one extra step, slow skips odd-tick player movement, and
+status attack/defense bonuses apply in combat as documented approximations.
 
 ## 5. Save, load, and quit
 
@@ -399,6 +481,25 @@ motion, and `invert_y` flips vertical motion. Both invert options default to
 `false`, which keeps the original direction. Edit them in `config.toml` or the
 launcher.
 
+Opt-in UI text readability uses `[qol] ui_text_scale` (default `1.0`, accepted
+`1.0..=2.0`; recommended `1.25`, `1.5`, `2.0`) and `ui_text_contrast`
+(default `false`). Enable them in the launcher under `QoL` (`--tab qol`) →
+`Dialogue and UI` (`UI text scale` slider with `1.00×`/`1.25×`/`1.50×`/`2.00×`
+presets and `UI text contrast` checkbox; launcher changes apply on the next
+launch), through `--set`, for example
+`opensoulbringer play --set qol.ui_text_scale=1.5 --set qol.ui_text_contrast=true`,
+or in `config.toml`. Scaled text reflows menus, dialogue, journal, inventory,
+slot list, shop, spell rows, HUD text, and console layouts; contrast adds a dark
+outline/shadow, darker journal text tint on the parchment, and main-menu backing
+boxes. Both options are off by default and block `--parity` when non-default;
+the launcher shows a parity badge for each option (`Reset QoL to defaults`
+restores `1.0` and `false`). Non-default readability enables the sharp-bilinear
+present blit (taking precedence over `display.sharp_bilinear = false`) so scaled
+text stays crisp; default config keeps the original linear stretch. Wrapped
+diagnostic status banners grow upward within the canvas and console paging
+follows the scaled visible-line capacity. See `docs/notes/text-readability.md`
+for details, quantization, and layout limits.
+
 `F2` and `F3` adjust the windowed present-pass gamma only. Headless replays
 and captured frames do not apply gamma.
 
@@ -420,11 +521,18 @@ Script commands change the game presentation:
   change the weapon-box sword silhouette.
 - `Message` and `MessageId` show a timed HUD message above the HUD.
 
-Press `.` to skip the active scripted cutscene/sequence. The skip cancels the
-suspended script wait, clears active captures and queued capture callbacks,
-releases pending character control waits, stops scripted actor controllers,
-restores the normal camera and HUD cursor state, and resumes gameplay/VIG
-polling without script errors.
+Press `.` to skip the active scripted cutscene/sequence. Skip fast-forwards
+the suspended script to completion instead of dropping it: blocking waits
+(`Wait`, `Say`, `UUComplete`, `UUFade`, `UUCameraComplete`, `UUDoorStill`)
+complete immediately, `GetChoice` takes the original skip result `0` branch,
+remaining commands run normally (flags, items, gold, EP, quests, placements,
+teleports, triggers, and capture callbacks), and finite `MoveC`/`LookAt`
+transforms snap to their final destination and facing. Captures and queued
+`notify`/`Notifies` callbacks finish in due order. Skip then stops voice,
+restores normal camera/HUD/player-control state, clears widescreen, light
+radius, captures, pending controls, and scripted actor controllers, and resumes
+gameplay/VIG polling without script errors. See
+`docs/notes/cutscene-skip-fast-forward.md` for parity evidence and guards.
 
 ## 8. Known limitations
 
@@ -444,8 +552,12 @@ polling without script errors.
   approximations.
 - The windowed inventory supports use, equip, unequip, drop, examine, filter,
   and mouse action buttons. It does not show item icon sprites (it shows the
-  icon key), drag-and-drop, Hex/sack boxes, nested container browsing, or shop
-  UI yet.
+  icon key), drag-and-drop, Hex/sack boxes, or nested container browsing.
+- The shop screen supports script/conversation Buy/Sell, Repair, Identify, and
+  Give/Take pages with the original trade background when present. It transacts
+  one unit per activation, approximates Give/Take with zero-price Buy/Sell
+  behavior, and does not model quantity/confirmation dialogs, `WillBuy`,
+  haggling, or reputation checks.
 - Armor region defense uses the manual regions (head, body, arms, legs; cloak
   covers all) as a region-weighted rating. The exact retail combat linkage of
   item armor fields and the T126..T128 weapon floats is not verified; this
@@ -469,12 +581,23 @@ polling without script errors.
   player, ambient AI controllers stay at 48/60, and scripted cutscene
   `MoveC`/`MoveCDir` use the source 2000/2500 units/s (200/250 per tick), while
   exact original movement speed curves remain approximate.
-- The journal and credits screens are read-only summaries.
+- The journal is a live screen over the typed quest log with wrapped detail
+  scrolling, active/completed counts, and completed strike-through. The
+  credits screen is a read-only summary. Journal selection, scroll position,
+  search, and tracking flags are not stored.
+- The spell screen and magic book sidebar use the deterministic spell catalog
+  and casting path. Exact retail spell coefficients, teacher flow, the
+  Hex-training Seculorum sense gate, spell projectiles, and exact spell icon
+  or highlight art remain open approximations (`docs/notes/magic-implementation.md`).
+- Timed poison/sickness damage and bomb detonations route through the shared
+  combat pipeline with combat events, death handling, and game-over flow.
+  Exact original poison, sickness, and bomb formulas remain open.
 - The character panel stores the five manual statistics in the verified raw
   stat offsets and applies Strength to melee damage and Speed to the defense
-  profile. Exact original formulas for derived maximum health, mana, defense,
-  and Seculorum display remain open research; spending points updates the raw
-  live stats and advancement counter.
+  profile. Exact original formulas for derived maximum health, mana, and
+  defense remain open research; spending points updates the raw live stats and
+  advancement counter. Seculorum balance and resistance shifts use the
+  documented deterministic rule.
 - The game-over Retry choice restores the player at the current position with
   maximum HP. It does not return to a checkpoint or previous map. The exact
   original player death handler behavior remains open research.
@@ -508,17 +631,28 @@ polling without script errors.
   the legacy snow default unless the level script clears weather on entry or
   the player is in an original indoor `areas.dat` zone. Snow particles scale to
   the full output at any resolution.
-- Door, cart, fire, FX, dove, ambient, and light-radius visuals are basic
-  markers unless the level supplies a matching object model. Door opening
+- Door, cart, fire, FX, dove, and ambient visuals are basic markers unless the
+  level supplies a matching object model. `SetInsideLightRadius` and
+  `SetOutsideLightRadius` update simulation-only light-radius state and draw
+  no overlay; cutscene skip and game-over retry clear that state. Door opening
   interpolates `closed_ratio`, and closed doors block player movement within
   a small radius.
+- Windowed play smooths player/NPC movement, follow/script camera, doors, and
+  carts between fixed 100 ms simulation ticks at the display refresh rate.
+  Teleports, `PlaceC`, map loads, respawns, direct door state jumps, and large
+  camera/character jumps snap instead of sliding. The simulation tick, saves,
+  replays, headless frames, and `--parity` output stay tick-exact. Paused,
+  modal, intro, and transition frames show the live current state. Pointer
+  hover/click and click sparkle use the same visual camera/positions as the
+  rendered scene. Toggle targets capture and console commands apply live; see
+  `docs/notes/presentation-interpolation.md`.
 - `SwapObj` swaps matching model names. `SwapModel` changes character marker
   color. Exact original swap object references remain open research.
 - Liquid rendering uses a lower-screen color band. Exact original liquid
   surface geometry and `SetWeather` field curves remain open research.
 - Audio uses the configured Windows `winmm` device when available. Without a
   device, the engine continues with a silent backend. Linux and macOS builds
-  use the silent Null backend in 0.1.0.
+  use the silent Null backend in 0.2.0.
 - If the window cannot open on a locked desktop, use `--headless` for smoke
   checks or try again on an interactive desktop. Linux windowed play needs an
   X11 or Wayland desktop session. macOS windowed play needs a Metal-capable
@@ -526,4 +660,87 @@ polling without script errors.
 - Intro video and other Bink cutscenes need an external FFmpeg executable. If
   FFmpeg is missing, the intro is skipped with a warning and the game
   continues to the main menu.
+
+## 9. Developer debug console
+
+Windowed play has an in-game developer debug console. It is always compiled
+but available only in game. It is not available on the main menu and is not
+part of headless play or replay. Open or close it with the backquote/tilde key
+(`Backquote`) while in game. `Esc` without key repeat also closes it. The
+console starts paused on each open. Closing the console returns to normal
+input and play. There is no config key or `--parity` gate for the console.
+
+- `Enter` or `NumpadEnter` runs the input line. `Backspace` edits it.
+- `Up` and `Down` browse command history. `PageUp` and `PageDown` scroll the
+  output by one page.
+- `pause` and `resume` suspend or resume simulation while the console stays
+  open. While resumed, the game ticks behind the overlay, but the console
+  still captures gameplay keys and pointer input.
+- `step [ticks]` runs the full normal game tick path for the requested count
+  while paused. The default is 1 tick. The maximum is 100000 ticks. Steps stop
+  if a modal screen or combo editor opens.
+- Console map changes and other non-empty submits refresh world resources, the
+  map model, and camera state while the console stays paused.
+- `walk <pos> [walk|run]` starts AI movement for `P` to a named `spos.dat` or
+  `tele.dat` point. It does not teleport. `attack start <who> <target>` starts
+  a looping `AttackDemo2` controller. `attack stop <who> [target]` stops
+  `who` and clears its targets and controllers. If a target is given, it must
+  match `who`'s current attack target or the command returns an error without
+  changing state.
+- `interact [<target>] [with <item>]` runs the normal world interaction on
+  the nearest target or a named target. `interact <character>` talks like
+  `talk <character>`. `interact <container>` searches a container, and
+  `interact <object>` picks up a loose NWOBJ object. `interact dallis with
+  allis_key` uses a key from `P` inventory (backpack or equipment) on a locked
+  door. Examples: `interact erfish`, `interact dallis`,
+  `interact <character>`, and `interact dallis with allis_key`.
+- Input is append-only. There is no cursor movement, clipboard, or tab
+  completion. The input line holds 512 characters, the transcript holds 500
+  lines, and command history holds 100 entries.
+
+Use `help` to list commands. Common examples:
+
+```text
+status
+item add apple 3
+quest add ql001 "Title" "Body"
+tp 120 90
+map travel nforest
+talk ALLIS
+step
+vig run ErivFerryVig
+script Gold+ P 5
+set P hp 0
+status apply haste 5 0.5 P
+magic cast 290 TARGET P
+walk pP_POINT
+attack start P TARGET
+attack stop P TARGET
+interact erfish
+interact dallis
+interact ALLIS
+interact dallis with allis_key
+step 10
+```
+
+`tp 120 90` uses tile coordinates. `tp --raw 30720 23040` uses raw world
+units. `talk ALLIS` posts `iALLIS`. Dialogue starts on the next tick or
+`step`. `walk`, `attack start`, and `interact <character>` change state
+immediately, but movement, attacks, and dialogue advance only on ticks. The
+console starts paused on each open. Use `resume`, `step`, or close the
+console to advance the simulation. `interact <target> with <item>` supports
+locked doors only. Other target types return an error, and the key is not
+consumed. `interact` on an object picks up a loose NWOBJ object or searches a
+container. It does not operate levers, switches, or generic world-object
+state. Scripted puzzle levers, switches, and message-driven VIGs require their
+script, VIG, area, or command path (for example `vig run`, `script`, `postmsg`,
+or walking into a trigger area).
+
+**Warning:** This is a developer tool. Accepted commands mutate live session
+and save state immediately, with no confirmation or undo. Use a scratch save
+directory for testing. Do not open the console or run commands during parity
+captures. The overlay changes captures, and commands change captured state.
+
+See `docs/notes/debug-console.md` for the full command reference, limits,
+controls, and behavior.
 

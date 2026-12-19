@@ -18,10 +18,11 @@ use crate::app::parity::{
 };
 use crate::entity::{Character, CharacterId, WorldPosition};
 use crate::inventory::{
-    ActionKind, ActionRecord, ITEM_USE_OBJECT_IDS, ItemClass, ItemDef, ItemId, item_use_spec,
+    ActionKind, ActionRecord, ITEM_USE_OBJECT_IDS, ItemClass, ItemDef, ItemId, SpellElement,
+    SpellSchool, item_use_spec,
 };
 
-use super::{GameSession, PlayerAttackOutcome};
+use super::{GameSession, PlayerAttackOutcome, SpellCastOutcome};
 
 /// Result of pressing one sidebar action slot (`Q/W/E/R/T`).
 #[derive(Debug, Clone, PartialEq)]
@@ -37,10 +38,15 @@ pub enum SidebarSlotOutcome {
         applied: bool,
         consumed_units: u8,
     },
-    /// A weapon or spell action attack started or resolved.
+    /// A weapon or action attack started or resolved.
     Attack {
         name: String,
         outcome: PlayerAttackOutcome,
+    },
+    /// A named spell action cast through `GameSession::cast_spell`.
+    CastSpell {
+        name: String,
+        outcome: SpellCastOutcome,
     },
     /// The action could not be resolved to decoded action data.
     Failed { name: String, message: String },
@@ -87,6 +93,9 @@ impl SidebarSlotOutcome {
                 PlayerAttackOutcome::Failed { message } => format!("{name}: {message}"),
                 other => format!("{name}: {other:?}"),
             },
+            Self::CastSpell { outcome, .. } => {
+                format!("{}: {}", outcome.name_key, outcome.effect)
+            }
             Self::Failed { name, message } => format!("{name}: {message}"),
         }
     }
@@ -250,6 +259,16 @@ fn element_from_text(text: &str) -> Option<MagicElement> {
         .find(|element| lower.contains(element.id()))
 }
 
+fn parity_magic_element(element: SpellElement) -> MagicElement {
+    match element {
+        SpellElement::Fire => MagicElement::Fire,
+        SpellElement::Earth => MagicElement::Earth,
+        SpellElement::Air => MagicElement::Air,
+        SpellElement::Water => MagicElement::Water,
+        SpellElement::Spirit => MagicElement::Spirit,
+    }
+}
+
 fn damage_marker_for_weapon(def: Option<&ItemDef>, record: &ActionRecord) -> DamageMarker {
     if record.is_ranged_action()
         || def.is_some_and(|def| def.class == ItemClass::Bow || def.ammo_kind().raw() != 0)
@@ -284,10 +303,16 @@ fn action_markers_for_record(
         ActionKind::AbilitySpell | ActionKind::Utility => {
             markers.push(ActionMarker::Targeted);
             if let Some(element) = record
-                .spell_label
-                .as_deref()
-                .and_then(element_from_text)
-                .or_else(|| record.object_id.as_deref().and_then(element_from_text))
+                .spell_element()
+                .map(parity_magic_element)
+                .or_else(|| {
+                    record
+                        .spell_label
+                        .as_deref()
+                        .and_then(element_from_text)
+                        .or_else(|| record.object_id.as_deref().and_then(element_from_text))
+                        .or_else(|| element_from_text(&record.label))
+                })
             {
                 markers.push(ActionMarker::Element(element));
             }
@@ -352,6 +377,7 @@ impl GameSession {
     /// Rebuild sidebar objects from the player's inventory and decoded
     /// actions while preserving the selected category/object/action.
     pub fn refresh_action_sidebar(&mut self) {
+        self.sync_attuned_schools_from_flags("P");
         let objects = self.sidebar_objects_for_player();
         self.action_sidebar.replace_objects(objects);
         self.sync_selected_sidebar_action();
@@ -425,7 +451,41 @@ impl GameSession {
         def: &ItemDef,
         character: Option<&Character>,
     ) -> Vec<SidebarAction> {
-        if is_magic_book(def) {
+        if let Some(school) = magic_book_school(def) {
+            let records = self.actions().spells_for_school(school);
+            if !records.is_empty() {
+                let character_name = character
+                    .map(|character| character.script_id.clone())
+                    .unwrap_or_else(|| "P".to_owned());
+                let entries = self.spell_panel_entries(&character_name, school);
+                let mut actions = Vec::new();
+                for entry in entries.into_iter().take(MAX_ACTIONS_PER_OBJECT) {
+                    let Some(record) = self.actions().spell_by_id(entry.action_id) else {
+                        continue;
+                    };
+                    let markers = action_markers_for_record(Some(def), record, None);
+                    let name = if entry.name_key.trim().is_empty() {
+                        action_label(record, None)
+                    } else {
+                        entry.name_key.clone()
+                    };
+                    let object_id = record
+                        .object_id
+                        .clone()
+                        .or_else(|| Some(def.id.clone()))
+                        .unwrap_or_default();
+                    actions.push(
+                        SidebarAction::new(name)
+                            .with_markers(markers)
+                            .with_enabled(entry.enabled)
+                            .with_action_id(entry.action_id)
+                            .with_object_id(object_id),
+                    );
+                }
+                return actions;
+            }
+            // Legacy synthetic fixture fallback: records bound directly to the
+            // book object ID instead of a retail school token.
             let mut records: Vec<&ActionRecord> = self
                 .actions()
                 .records_for_object(&def.id)
@@ -652,6 +712,18 @@ impl GameSession {
                     outcome,
                 }
             }
+            Some(SidebarBacking::CastSpell { action_id }) => {
+                match self.cast_spell("P", action_id, None) {
+                    Ok(outcome) => SidebarSlotOutcome::CastSpell {
+                        name: action.name.clone(),
+                        outcome,
+                    },
+                    Err(error) => SidebarSlotOutcome::Failed {
+                        name: action.name.clone(),
+                        message: error.to_string(),
+                    },
+                }
+            }
             None => SidebarSlotOutcome::Failed {
                 name: action.name.clone(),
                 message: "no decoded action data".to_owned(),
@@ -672,6 +744,13 @@ impl GameSession {
                 return Some(SidebarBacking::ItemUse { object_id });
             }
             if self.actions().contains_id(action_id) {
+                if self
+                    .actions()
+                    .spell_by_id(action_id)
+                    .is_some_and(|record| record.is_named_spell())
+                {
+                    return Some(SidebarBacking::CastSpell { action_id });
+                }
                 return Some(SidebarBacking::Attack { action_id });
             }
         }
@@ -1202,6 +1281,7 @@ impl GameSession {
 enum SidebarBacking {
     ItemUse { object_id: String },
     Attack { action_id: i32 },
+    CastSpell { action_id: i32 },
 }
 
 enum ComboStepResult {
@@ -1234,13 +1314,14 @@ fn combo_attack_outcome_message(outcome: &PlayerAttackOutcome) -> String {
     }
 }
 
-fn is_magic_book(def: &ItemDef) -> bool {
-    let id = def.id.to_ascii_lowercase();
-    id.contains("book") || id.contains("tome")
+fn magic_book_school(def: &ItemDef) -> Option<SpellSchool> {
+    SpellSchool::ALL
+        .into_iter()
+        .find(|school| def.id.eq_ignore_ascii_case(school.book_object_id()))
 }
 
 fn sidebar_category_for_def(def: &ItemDef, session: &GameSession) -> Option<SidebarCategory> {
-    if is_magic_book(def) {
+    if magic_book_school(def).is_some() {
         return Some(SidebarCategory::MagicBooks);
     }
     let class_category = SidebarCategory::from_item_class(def.class);

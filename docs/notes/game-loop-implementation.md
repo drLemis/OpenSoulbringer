@@ -15,6 +15,18 @@ The original game was not launched and no original installation file was
 modified. Tests that use the original data root are `#[ignore]`d and gated on
 `SOULBRINGER_GAME_DIR`; manual window runs used a temporary `--save-dir`.
 
+## Windowed presentation interpolation
+
+Windowed play decouples rendering from the fixed 100 ms tick without changing
+simulation, saves, replays, headless frames, or `--parity` output. See
+`docs/notes/presentation-interpolation.md` for the `PresentationTimeline`
+(previous/current samples, accumulator alpha, persistent game-over snap),
+transient per-character/global discontinuity serials, snap rules, pointer
+hit-test consistency, and measured release camera rebuild cost (~1.57 ms
+average ~1.55 ms on real `eriv` at 640x480). Camera-mesh rebuild failure falls back to
+the exact cached camera/meshes and live state; modal/paused frames refresh the
+live session and resolved arbiter camera instead of using stale snapshots.
+
 ## Files
 
 | Path | Role |
@@ -418,8 +430,11 @@ All `[qol]` defaults remain off/original. In Phase 5.1:
   sprites, lighting, or order-table buckets. The documented ~97% `eriv` frame
   diff remains Phase 6 P6.3 work.
 - **UI parity:** menu/HUD/dialogue layouts come from the Phase 5.1 approximation
-  notes; exact colors, glyph placement, input screens (inventory/equipment/
-  journal/save/options), cursor sprite, and hover feedback are incomplete.
+  notes; exact colors, glyph placement, cursor sprite, and hover feedback are
+  incomplete. Update 2026-12-19: screen states were later expanded in the
+  P6.1 follow-up and #77/#81/#76 notes (Shop, Journal with `qst` layout, Spell
+  screen with `spel`/`SPELLEX`, interactive Inventory/Character). Exact pixel
+  parity and several panel art/flow details remain open.
 - **UI pause overlay:** text order/geometry is a minimal placeholder and the
   pause overlay is not localized.
 - **Input:** no action-based input layer, key rebinding, mouse sensitivity/
@@ -840,54 +855,63 @@ is passed.
 
 ## P6.1 UI screens follow-up
 
-Status: implemented, 2026-12-17. See `docs/notes/ui-screens.md` for the full
-screen map, controls, rendering approximations, save integration, and
-screenshots.
+Status: implemented, 2026-12-17; updated 2026-12-19 after #77 shop, #81
+journal, and #76 spell screens. See `docs/notes/ui-screens.md`,
+`docs/notes/shop-ui.md`, `docs/notes/journal-ui.md`, and
+`docs/notes/magic-implementation.md` for the full screen map, controls,
+rendering approximations, save integration, and screenshots.
 
 - **Screen state machine (`src/app/screens.rs`):** deterministic modal stack
-  with LoadGame, SaveGame, Options (read-only resolved settings summary),
-  view-only Inventory (25-slot backpack view, verified item detail lines,
-  description, equipped lines, QoL sort/filter/tooltip reuse), read-only
-  Journal from `quest_log()` using `phil`, Pause menu with quit confirmation,
-  Credits/About, and Message/error popup states. `ScreenInput` maps existing
-  `InputAction`s (Escape/Back, Enter, arrows/WASD, digits, Y/N/Tab) and mouse
-  hover/click uses shared layout rectangles. New default action
-  `ToggleJournal` (`J`) opens the Journal.
-- **Rendering (`src/text/screens.rs`):** styled dark panels with the existing
-  gold border and loaded fonts (`magc`, `5px*`, `hbut`, `phil`, `cred`) draw
-  every screen through the existing `Renderer` UI API. Load/Save/Options/
-  Credits are full-screen; Inventory/Journal/Pause/Message draw over the
-  current frame. Original panel art is not modeled; approximations are listed
-  in `docs/notes/ui-screens.md`. Default in-game frames with no screen open
-  and headless replay/headless play output are unchanged.
-- **Window loop (`src/app/window.rs`):** Esc opens Pause, `I` opens Inventory,
-  `J` opens Journal, Pause items open Save/Load/Options/Credits, and the main
-  menu Load/Options/Credits actions now open their screens. Any open screen
-  pauses fixed-tick simulation and held-key movement; closing resumes.
-  Mouse hover/click is routed to the screen stack; loading a valid slot
-  enters the game and clears the stack, failed loads push an error popup and
-  leave the session unchanged.
+  with LoadGame, SaveGame, interactive Options, Inventory overlay (use, equip,
+  unequip, drop, examine, filter), Character panel, live Journal, Combo editor,
+  Shop, Spell, Pause menu with quit confirmation, Credits/About, Game Over,
+  and Message/error popup states. Journal reads live `quest_log()` entries
+  with active/completed counts, wrapped body scrolling, and completed
+  strike-through. Spell state is driven by one-shot `SpellPanel` requests and
+  casts through `cast_spell`. `ScreenInput` maps existing `InputAction`s
+  (Escape/Back, Enter, arrows/WASD, digits, Y/N/Tab) and mouse hover/click
+  uses shared layout rectangles. New default action `ToggleJournal` (`J`)
+  opens or closes the Journal.
+- **Rendering (`src/text/screens.rs`, `src/text/spell_screen.rs`,
+  `src/text/render.rs`):** full-screen Load/Save/Options/Credits and the
+  Inventory/Pause/Message overlays use the styled dark panels and loaded fonts.
+  Shop, Journal, and Spell use original `trd`, `qst`, and `spel` tile
+  backgrounds when present, plus the `data/ports` shop portrait and optional
+  `SPELLEX.BIN` spell examine sheet. Missing tiles use deterministic dark/gold
+  fallbacks. Original panel art is not modeled for the remaining screens.
+  Default in-game frames with no screen open and headless replay/headless play
+  output are unchanged.
+- **Window loop (`src/app/window.rs`):** Esc opens Pause, `I`/`J`/`C`/`M` open
+  their panels, Pause items open Save/Load/Options/Credits, Shop and Spell
+  open from one-shot script panel requests, and the main menu
+  Load/Options/Credits actions open their screens. Any open screen pauses
+  fixed-tick simulation and held-key movement; closing resumes. Mouse
+  hover/click is routed to the screen stack; loading a valid slot enters the
+  game and clears the stack, failed loads push an error popup and leave the
+  session unchanged.
 - **Save integration:** Load Game lists menu slots `0..=4` from configured
   `save.dat` metadata plus the quicksave row when enabled and present, with
   full hardened bundle validation and `valid`/`empty`/`missing`/`corrupt`
   statuses. Save Game uses existing hardened slot writes and metadata updates
   with overwrite confirmation and metadata refresh. Corrupt/empty/missing
   slot activation shows the hardened error popup instead of exiting.
-- **Tests and samples:** `tests/ui_screens.rs` adds 5 default synthetic tests
-  (state transitions/hit testing, overwrite flow, slot validation and
-  load/save error safety with temp `save.dir` + `save.dat`, view-only
-  inventory/journal rendering determinism). `examples/ui_screens_demo.rs`
-  rendered 9 real-data PNGs under `captures/ui/` (`load_game.png`,
-  `save_game_overwrite.png`, `options.png`, `inventory.png`, `journal.png`,
-  `pause.png`, `pause_quit_confirm.png`, `credits.png`, `message_error.png`;
-  inventory uses original save-1 content read-only, journal falls back to
-  sample entries when the save quest log is empty).
-  Targeted tests passed: `ui_screens` 5, `text` 16, `qol` 7, `qol_parity` 2,
-  `app_cli` 2, `app_settings` 8, `app_terrain` 7, `replay_cli` 5 (0 failed).
-- **Remaining gaps:** exact original panel art/layout/localization, item
-  icons/actions/containers/shops, journal scrolling, save previews/rename,
-  editable options/rebinding UI, and windowed manual GPU smoke in this batch
-  (another agent was editing `src/render3d/**`).
+- **Tests and samples:** `tests/cases/ui_text_cli/ui_screens.rs` adds 5 default
+  synthetic tests (state transitions/hit testing, overwrite flow, slot
+  validation and load/save error safety with temp `save.dir` + `save.dat`,
+  view-only rendering determinism). Later focused tests cover journal
+  (`journal_ui.rs`, 3), spell screen (`spell_ui.rs`, 7), shop (`shop_ui.rs`,
+  5), and ignored real-data journal/spell/tile renders.
+  `examples/ui_screens_demo.rs` renders 9 real-data PNGs under `captures/ui/`
+  (`load_game.png`, `save_game_overwrite.png`, `options.png`,
+  `inventory.png`, `journal.png`, `pause.png`, `pause_quit_confirm.png`,
+  `credits.png`, `message_error.png`); inventory uses original save-1 content
+  read-only, and the journal seeds one active and one completed long quest
+  entry with `QLAdd`/`QLRemove` when absent.
+- **Remaining gaps:** exact original panel art/layout/localization for the
+  styled fallback screens, journal search/tracking/timestamps and capture
+  parity, spell icon/highlight parity and exact retail magic formulas, item
+  icons/containers/bags, save previews/rename, and windowed manual GPU smoke
+  in this batch.
 
 ## P6.3 wave 2 app integration: full scene and capture camera
 
@@ -1048,3 +1072,122 @@ New/updated tests:
 - **Wave-2 render residuals:** full-frame diff remains ~68% at capture camera,
   far above the 2% gate, for the reasons listed in
   `docs/notes/render3d-wave2.md`.
+
+## Debug console window integration (#129)
+
+Status: implemented 2026-12-19. The windowed app owns
+`console: DebugConsoleState` (`src/app/console.rs`). Headless replay and
+`play --headless` do not create it. No replay event or CLI flag exposes it.
+Default frames, replay frames, checkpoints, and saves stay unchanged while the
+console is closed. See `docs/notes/debug-console.md` for commands, limits, and
+state rules.
+
+### Key routing and lifecycle
+
+- `handle_key` consults the console before the input-grace and gameplay skip
+  gates. `console_dispatch_allowed(in_game, console_open)` allows dispatch
+  only in game or while the console is already open.
+- A closed console opens only on a non-repeat physical
+  `KeyCode::Backquote` in game. Other closed-console keys return false and do
+  not change state. An open console consumes every key.
+- `DebugConsoleState::handle_key` starts paused on open. It handles
+  non-repeat `Backquote` and non-repeat `Escape` close, `Enter`/`NumpadEnter`
+  submit, `Backspace` edit, `ArrowUp`/`ArrowDown` history,
+  `PageUp`/`PageDown` scroll, and printable ASCII input. All other keys are
+  consumed with no effect. Repeated `Escape` does not close the console.
+- On an open/close transition, `after_console_key` clears held keys, mouse
+  button state, click-move/run state, click sparkle, camera zoom, hover state,
+  and status text. It refreshes pointer capture, suppresses the opening or
+  closing key (`Backquote`, or `Escape` when closing) until release so repeat
+  cannot retoggle the console or reach combo-editor/name-entry/skip handling,
+  and requests a redraw. While the console stays open on a key event,
+  `held_keys` and hover state are cleared so movement and hover cannot leak.
+- After any non-empty submit, `DebugConsoleState` sets a one-shot
+  `command_submitted` flag drained by `take_command_submitted`. The window's
+  `refresh_after_console_command` runs when `console_submit_refresh_required`
+  is true and handles non-tick world/camera sync while the console stays
+  paused. It observes the map model, refreshes world resources when needed,
+  syncs camera pose, updates status, refreshes sidebar/world target, and
+  requests a redraw. Whitespace-only submits do not set the flag. The flag
+  survives open/close until drained.
+- `enter_game` closes the console on New Game/load. `apply_quickload` and
+  `request_quit` also close it. Map travel does not call `enter_game`, so the
+  console stays open across map travel.
+
+### Tick, audio, and pause gating
+
+- Normal fixed-tick accumulation in `about_to_wait` uses
+  `debug_gameplay_tick_active(in_game, screens_empty, console_open,
+  console_paused)`. Its condition is `in_game && screens_empty &&
+  !(console_open && console_paused)`.
+- An open paused console stops normal simulation and audio advancement. An
+  open resumed console continues the normal tick and audio loop behind the
+  overlay. `modal_paused` also treats an open console as paused for pointer
+  capture and window state.
+- `step_game_tick` still rejects combo-editor and modal screen states. The
+  window's fixed-tick path does not step while a modal screen is open.
+- `DebugConsoleState` stores a pending step count. `submit` adds a
+  `DebugConsoleEffect::Step(n)` with saturating arithmetic. Pending counts
+  survive open, close, and unrelated submits until `take_step_request` drains
+  them.
+- `run_console_step_request` drains the pending count after a console-handled
+  key event. It clears the request even outside gameplay. In game, it calls
+  `advance_game_tick` up to N times while
+  `console_step_can_tick(in_game, screens_empty, combo_open)` is true. Steps
+  stop early if a modal screen or combo editor opens.
+- `advance_game_tick` is the full regular tick path: input movement and
+  click-move handling, audio `advance_tick`, `session.tick`, click sparkle
+  advance, game-over and shop/spell panel polling, journal sync, cursor sync,
+  audio event sync, world observation/resource refresh or camera sync,
+  combo-stop feedback, action sidebar refresh, and world target refresh. After
+  stepping, the window resets accumulated timing and requests a redraw.
+- `step` works while the console pause flag is set. It does not bypass modal
+  screen or combo editor gates.
+
+### Pointer and cursor handling
+
+- `console_blocks_pointer(console_open)` stops gameplay pointer routing while
+  the console is open. Left/right mouse press handlers ignore gameplay state,
+  `handle_mouse_click` resets click-move and returns, and `update_cursor_hover`
+  clears dialogue/world hover.
+- RMB camera drag and device mouse motion check the console block. Pointer
+  capture is refreshed inactive while the console is open via `modal_paused`.
+- `software_cursor_drawn` hides the in-game software cursor while the console
+  is open so the OS cursor stays available. `render_frame` also disables the
+  HUD click sparkle and does not pass the software cursor position to the game
+  frame while the console is open.
+- `after_console_key` clears stale pointer/click/zoom state on transitions.
+  Typing while already open still clears held keys.
+
+### Rendering order and fallback
+
+- `render_frame` draws the normal game frame (screen stack included), then
+  `draw_fade_overlay`, then the console overlay when `console.is_open()`. The
+  console overlay is therefore visible above the world, HUD/screens, and fade
+  overlay.
+- When `self.ui` is present, the window calls
+  `draw_console_overlay(renderer, assets, &self.console.view())`. Missing
+  fonts skip text without failing. The overlay draws the bottom panel and
+  visible output/input/footer.
+- When `self.ui` is absent, the window calls
+  `draw_console_fallback_overlay(renderer)`. It draws only the bottom panel
+  from shared `CONSOLE_PANEL_RECT`, `CONSOLE_PANEL_FILL`, and
+  `CONSOLE_PANEL_BORDER` constants in `src/text/console.rs`, without text or
+  input.
+- A closed console draws nothing and does not change the game frame or replay
+  path. Console overlay state does not enter save data or session snapshots.
+
+### Tests
+
+- `tests/cases/ui_text_cli/debug_console.rs` covers `DebugConsoleState`
+  transitions, input caps/history/scroll/clear, pause/resume effects, step
+  request accumulation, representative backend commands, submitted-command
+  refresh flags, and deterministic overlay rendering with fonts, missing fonts,
+  and synthetic assets.
+- `src/app/window.rs` unit tests cover `debug_gameplay_tick_active`,
+  `console_blocks_pointer`, `console_step_can_tick`, console dispatch scope,
+  input-grace priority, software cursor hiding, state-change detection,
+  Backquote/Escape suppression, submit-refresh helpers, hover visibility, and
+  the shared fallback panel pixels.
+- The notes for `docs/notes/debug-console.md` list backend and ignored
+  real-data coverage.

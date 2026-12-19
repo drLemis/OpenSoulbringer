@@ -25,7 +25,7 @@ use super::screens::{
     CreditsState, GameOverReason, GameOverState, InventoryState, JournalState, OptionsState,
     PauseState, Screen, ScreenInput, ScreenOpen, ScreenOutcome, ScreenStack, SlotListPurpose,
     SlotListState, character_panel_state_from_session, inventory_entry_count, list_save_slots,
-    load_save_slot, save_menu_slot,
+    load_save_slot, perform_spell_action, save_menu_slot,
 };
 use super::terrain::{CameraPreference, CameraSource, TerrainView};
 use super::window::{render_menu_frame, render_replay_frame};
@@ -639,6 +639,12 @@ impl ReplayUi {
             ScreenOutcome::PlayerRespawn => {
                 session.retry_after_game_over();
             }
+            ScreenOutcome::ShopAction(_) => {}
+            ScreenOutcome::SpellAction(action) => {
+                if let Some(Screen::Spell(state)) = self.screens.top_mut() {
+                    let _ = perform_spell_action(session, state, action);
+                }
+            }
         }
         Ok(())
     }
@@ -719,6 +725,8 @@ impl ReplayUi {
             Some(Screen::Journal(state)) => Some(state.selected),
             Some(Screen::Pause(state)) => Some(state.selected),
             Some(Screen::GameOver(state)) => Some(state.selected),
+            Some(Screen::Shop(state)) => Some(state.selected),
+            Some(Screen::Spell(state)) => Some(state.selected),
             _ => None,
         };
         ScreenSummary {
@@ -752,6 +760,8 @@ fn screen_label(screen: &Screen) -> String {
         Screen::Pause(_) => "pause",
         Screen::GameOver(_) => "gameover",
         Screen::Credits(_) => "credits",
+        Screen::Shop(_) => "shop",
+        Screen::Spell(_) => "spell",
         Screen::Message(_) => "message",
     }
     .to_owned()

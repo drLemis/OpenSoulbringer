@@ -3,6 +3,12 @@
 Status: research + fix plan, 2026-12-18. Scope: in-game scripted cutscenes
 and dialogue sequences. Characters currently stand still and do not animate.
 
+> Update (#134): cutscene skip (`GameSession::skip_cutscene`) now
+> fast-forwards the remaining script, capture callbacks, and finite
+> `MoveC`/`LookAt` transforms instead of cancelling the sequence. See
+> `docs/notes/cutscene-skip-fast-forward.md` for the implemented behavior,
+> original skip-flag evidence, guards, and tests.
+
 ## 1. Executive summary
 
 The game loop does **not** pause `GameSession::tick()` during dialogue,

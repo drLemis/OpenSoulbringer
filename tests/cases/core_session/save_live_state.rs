@@ -10,7 +10,8 @@ use opensoulbringer::save::{
     decode_door_keys_payload, encode_door_keys_payload, live_state_path, write_save_files_to_dir,
 };
 use opensoulbringer::session::{
-    GameSession, PendingWaitSnapshot, PlayerAttackOutcome, SessionConfig, SessionError,
+    GameSession, PendingWaitSnapshot, PlayerAttackOutcome, Seculorum, SessionConfig, SessionError,
+    SpellElement, SpellSchool, SpellbookState,
 };
 
 fn session_config(fixture: &Fixture, seed: u64) -> SessionConfig {
@@ -762,6 +763,187 @@ END
         "restored cursor resumes after the restored wait"
     );
     assert!(reloaded.game_snapshot().scripts.pending_job.is_none());
+}
+
+#[test]
+fn magic_spellbook_seculorum_and_mana_round_trip_with_legacy_sidecar_compat() {
+    let fixture = Fixture::new();
+    let save_dir = fixture.path("magic_live_save");
+    let mut session = new_session(&fixture, 31);
+    session.load_map("demo").expect("load demo");
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("P")
+        .secondary[0] = 77;
+    let mut seculorum = Seculorum::balanced();
+    seculorum.adjust(SpellElement::Fire, 4);
+    assert_eq!(seculorum.total(), 0);
+    assert_eq!(seculorum.fire, 4);
+    assert_eq!(seculorum.earth, -1);
+    let mut book = SpellbookState::default();
+    book.attuned_schools.insert(SpellSchool::Dreams);
+    book.learned_spells.insert(290);
+    book.learned_spells.insert(320);
+    book.seculorum = seculorum;
+    session.set_spellbook("P", book.clone());
+    session.save_to_path(&save_dir).expect("save magic state");
+
+    let bytes = fs::read(live_state_path(&save_dir)).expect("read sidecar");
+    let sidecar = LiveState::from_json(&bytes).expect("parse sidecar");
+    let saved = sidecar.magic.get("P").expect("saved magic state");
+    assert_eq!(saved, &book);
+    assert!(saved.attuned_schools.contains(&SpellSchool::Dreams));
+    assert_eq!(saved.seculorum, seculorum);
+
+    let mut reloaded = new_session(&fixture, 99);
+    reloaded
+        .load_from_path(&save_dir)
+        .expect("load magic state");
+    assert_eq!(reloaded.spellbook("P"), book);
+    assert_eq!(reloaded.seculorum("P"), seculorum);
+    assert_eq!(
+        reloaded
+            .entities()
+            .find_character_by_name("P")
+            .expect("P")
+            .secondary[0],
+        77
+    );
+    assert_eq!(reloaded.sense_seculorum("P"), Some(seculorum));
+
+    // Legacy sidecar without a `magic` field still loads with empty state.
+    let mut legacy_value: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("parse sidecar JSON");
+    legacy_value
+        .as_object_mut()
+        .expect("sidecar object")
+        .remove("magic");
+    let legacy_dir = fixture.path("magic_legacy_sidecar");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    for name in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+        fs::copy(save_dir.join(name), legacy_dir.join(name)).unwrap();
+    }
+    fs::write(
+        live_state_path(&legacy_dir),
+        serde_json::to_vec_pretty(&legacy_value).unwrap(),
+    )
+    .unwrap();
+    let mut legacy = new_session(&fixture, 100);
+    legacy
+        .load_from_path(&legacy_dir)
+        .expect("load legacy sidecar without magic");
+    assert_eq!(legacy.spellbook("P"), SpellbookState::default());
+    assert_eq!(legacy.seculorum("P"), Seculorum::default());
+
+    // Invalid magic state (unbalanced Seculorum) is rejected before mutation.
+    let mut bad_value: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("parse sidecar JSON");
+    bad_value["magic"]["P"]["seculorum"]["fire"] = serde_json::json!(50);
+    let bad_dir = fixture.path("magic_bad_sidecar");
+    fs::create_dir_all(&bad_dir).unwrap();
+    for name in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+        fs::copy(save_dir.join(name), bad_dir.join(name)).unwrap();
+    }
+    fs::write(
+        live_state_path(&bad_dir),
+        serde_json::to_vec_pretty(&bad_value).unwrap(),
+    )
+    .unwrap();
+    let before = legacy.game_snapshot().persistent_snapshot();
+    let error = legacy
+        .load_from_path(&bad_dir)
+        .expect_err("unbalanced Seculorum rejected");
+    assert!(matches!(
+        error,
+        SessionError::Save(SaveError::Corrupt {
+            file: LIVE_STATE_FILE_NAME,
+            ..
+        })
+    ));
+    assert_eq!(legacy.game_snapshot().persistent_snapshot(), before);
+}
+
+#[test]
+fn attuned_flags_only_teach_player_on_save_load_and_npcs_stay_unchanged() {
+    let fixture = Fixture::new();
+    fixture.write_text(
+        "data/actions.dat",
+        "START 290 # act044 ad0000 15 0 0 0 0 0 0 0 0 # 1 MSP_1LB1 364 8 0 Dreams 0 0 0 0 END\r\n",
+    );
+    let save_dir = fixture.path("attune_player_only");
+    let mut session = new_session(&fixture, 41);
+    session.load_map("demo").expect("load demo");
+    session
+        .execute_action("AddCharacter", &["ALLY", "ally"])
+        .expect("AddCharacter ALLY");
+    session
+        .execute_action("PlaceC", &["ALLY", "DM_start"])
+        .expect("PlaceC ALLY");
+    session.set_flag("f_ATTUNED_DREAMS", 0);
+    session.sync_attuned_schools_from_flags("P");
+    session.sync_attuned_schools_from_flags("ALLY");
+    let player_book = session.spellbook("P");
+    assert!(player_book.attuned_schools.contains(&SpellSchool::Dreams));
+    assert!(player_book.learned_spells.contains(&290));
+    assert_eq!(session.spellbook("ALLY"), SpellbookState::default());
+
+    session.save_to_path(&save_dir).expect("save");
+    let sidecar = LiveState::from_json(&fs::read(live_state_path(&save_dir)).unwrap())
+        .expect("parse sidecar");
+    assert!(sidecar.magic.contains_key("P"));
+    assert!(
+        !sidecar.magic.contains_key("ALLY"),
+        "global player attunement must not be persisted for an NPC/ally"
+    );
+    let before = session.game_snapshot().persistent_snapshot();
+
+    let mut reloaded = new_session(&fixture, 99);
+    reloaded
+        .load_from_path(&save_dir)
+        .expect("load save with attunement");
+    assert!(
+        reloaded
+            .spellbook("P")
+            .attuned_schools
+            .contains(&SpellSchool::Dreams)
+    );
+    assert!(reloaded.spellbook("P").learned_spells.contains(&290));
+    assert_eq!(reloaded.spellbook("ALLY"), SpellbookState::default());
+    assert_eq!(reloaded.game_snapshot().persistent_snapshot(), before);
+
+    // Legacy sidecar without `magic` also teaches only the player from the
+    // restored f_ATTUNED_* flag.
+    let bytes = fs::read(live_state_path(&save_dir)).unwrap();
+    let mut legacy_value: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("parse sidecar JSON");
+    legacy_value
+        .as_object_mut()
+        .expect("sidecar object")
+        .remove("magic");
+    let legacy_dir = fixture.path("attune_legacy_sidecar");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    for name in ["s_main.sav", "s_script.sav", "s_ai.sav"] {
+        fs::copy(save_dir.join(name), legacy_dir.join(name)).unwrap();
+    }
+    fs::write(
+        live_state_path(&legacy_dir),
+        serde_json::to_vec_pretty(&legacy_value).unwrap(),
+    )
+    .unwrap();
+    let mut legacy = new_session(&fixture, 100);
+    legacy
+        .load_from_path(&legacy_dir)
+        .expect("load legacy attunement sidecar");
+    assert!(
+        legacy
+            .spellbook("P")
+            .attuned_schools
+            .contains(&SpellSchool::Dreams)
+    );
+    assert!(legacy.spellbook("P").learned_spells.contains(&290));
+    assert_eq!(legacy.spellbook("ALLY"), SpellbookState::default());
+    assert_eq!(legacy.game_snapshot().persistent_snapshot(), before);
 }
 
 #[test]

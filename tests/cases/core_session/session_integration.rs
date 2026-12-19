@@ -428,6 +428,72 @@ fn session_execute_action_dialogue_waits_advance_with_input_and_ticks() {
 }
 
 #[test]
+fn session_dialogue_choice_rows_do_not_leak_across_resolved_menus_or_conversations() {
+    let fixture = Fixture::new();
+    let mut session = configured_session(&fixture, 13);
+    session.load_map("demo").expect("load map");
+
+    // First conversation menu.
+    session
+        .execute_action("ResetChoice", &[])
+        .expect("reset choice");
+    session
+        .execute_action("AddChoice", &["1", "tx0001"])
+        .expect("add topic row");
+    session
+        .execute_action("AddChoice", &["0", "tx0003"])
+        .expect("add leave row");
+    session
+        .execute_action("GetChoice", &["NPC"])
+        .expect("get choice");
+    assert!(session.dialogue().menu_active());
+    assert_eq!(session.dialogue_view().choices.len(), 2);
+    session.choose(0).expect("pick topic row");
+    assert_eq!(session.dialogue().last_choice(), 1);
+    assert_eq!(session.dialogue().choice_count(), 0);
+    assert!(session.dialogue_view().choices.is_empty());
+
+    // The picked branch line and a later conversation line show no rows.
+    session
+        .execute_action("Say", &["as0002"])
+        .expect("branch line");
+    assert!(session.dialogue_view().choices.is_empty());
+    while session.dialogue().is_speaking() {
+        session.tick();
+    }
+    session
+        .execute_action("Say", &["as0001"])
+        .expect("greeting line");
+    assert!(session.dialogue_view().choices.is_empty());
+    while session.dialogue().is_speaking() {
+        session.tick();
+    }
+
+    // A second menu built without explicit ClearChoices only has its own rows.
+    session
+        .execute_action("AddChoice", &["4", "tx0001"])
+        .expect("second topic row");
+    session
+        .execute_action("AddChoice", &["0", "tx0003"])
+        .expect("second leave row");
+    session
+        .execute_action("GetChoice", &["NPC"])
+        .expect("second get choice");
+    let rows: Vec<(usize, u8)> = session
+        .dialogue_view()
+        .choices
+        .iter()
+        .map(|choice| (choice.row, choice.declared_index))
+        .collect();
+    assert_eq!(rows, vec![(0, 4), (1, 0)]);
+    session.choose_declared(0).expect("choose Leave");
+    assert_eq!(session.dialogue().last_choice(), 0);
+    assert!(session.dialogue().menu_exit());
+    assert_eq!(session.dialogue().choice_count(), 0);
+    assert!(session.dialogue_view().choices.is_empty());
+}
+
+#[test]
 fn session_slot_helpers_write_save_paths_and_metadata() {
     let fixture = Fixture::new();
     let mut session = configured_session(&fixture, 9);

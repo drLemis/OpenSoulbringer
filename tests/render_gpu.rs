@@ -15,6 +15,8 @@ mod fade_transitions;
 mod hud_feedback;
 #[path = "cases/render_gpu/playable_follow.rs"]
 mod playable_follow;
+#[path = "cases/render_gpu/presentation_interpolation.rs"]
+mod presentation_interpolation;
 #[path = "cases/render_gpu/render3d.rs"]
 mod render3d;
 #[path = "cases/render_gpu/renderer.rs"]

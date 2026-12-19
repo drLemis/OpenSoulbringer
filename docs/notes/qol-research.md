@@ -28,7 +28,12 @@ Scope: optional Quality-of-Life (QoL) roadmap for OpenSoulbringer. Policy is par
 - High-resolution textures, redrawn font pages, font metric scaling, UI scaling, text size changes, or different font selection.
 - Damage numbers, message/dialogue log overlays, quest markers, minimaps, combat feedback overlays, or any HUD addition rendered into default frames.
 - Uncapped simulation timing, different tick cadence, input smoothing that changes cursor/camera samples, or any script/combat/AI/pathfinding change.
-- Data override folders, debug console, or script/asset hot reload active during a capture.
+- Data override folders, script/asset hot reload active during a capture, or an
+  open debug console. The debug console (#129) is now an always-compiled
+  windowed-only developer tool with no config key or `--parity` gate and no
+  replay events. Its commands mutate live state and its overlay changes
+  windowed frames. Keep it closed and do not run its commands during parity
+  captures.
 
 ## 2. External findings
 
@@ -174,7 +179,7 @@ Notes:
 |---|---|---|---|---|---|---|
 | Data override folder / load order | Modding and testing assets requires editing original data | Off; ignored in parity captures | High if populated | M | Layered asset loader (override root before game root) for scripts, textures, `.fnt`, `.uni`, map files; log all overrides; hash overrides in capture metadata | Later |
 | Asset hot reload and script reload | Slow iteration on textures/text/scripts | Off; dev builds only | High | L | File watch + safe-point reload of textures/text; script reload must rebuild VM state and cannot be assumed script-safe; gate behind dev flag | Stretch |
-| Debug console / commands | Testing and diagnosis need state inspection | Off | Low if gated | M | Separate console over `GameSession` snapshot + script host commands; debug teleport/flag/give/item/inspect; never enabled in release parity runs; no default key | Later |
+| Debug console / commands (#129) | Testing and diagnosis need state inspection | Closed; opens in game with Backquote | Low if closed; open overlay changes windowed frames | M | Implemented windowed-only developer console over `GameSession` commands (`src/session/debug.rs`, `src/app/console.rs`, `src/text/console.rs`, `docs/notes/debug-console.md`). Always compiled, with no config key or `--parity` gate and no replay events. Commands mutate live session/save state, so keep it closed and out of parity captures | Implemented |
 | Deterministic replay / capture CLI | Parity gate requires reproducible scenes and input | Off by default; CLI opt-in | None | M | Extend CLI (`src/lib.rs`/Phase 5 loop): `--replay <file> --capture <png>` with seed, input events, save checkpoint, and full option snapshot; matches architecture replay seam | Early |
 | Headless batch validation | Checking saves/scenes/scripts at scale | CLI opt-in | None | S-M | Extend `inspect` and add batch scene/save validation; reuse `SaveData::read_from` and renderer headless target | Early |
 | TTS / localization helper tooling | Voiced dialogue and 6 languages are hard to validate | Off | None | L | Text export/import helpers from `.uni`; optional TTS for dialogue lines in dev/accessibility mode; never writes original files | Stretch |
@@ -209,7 +214,20 @@ Low risk, high value, ships alongside the Phase 5 game loop:
 
 ## 6. Later and stretch list
 
-- **Later:** FSR1/NIS or shader upscaling; gamma/colorblind present filters; widescreen/FOV projection; UI/font scaling and HD font pages; camera distance/zoom; extended save browser with previews; rotating autosaves; journal readability/search and dialogue-derived notes; shop convenience once pricing formula is verified; combat feedback and damage numbers; message log; map/minimap overlay; captions for non-dialogue sound; runtime language selection; data override folder; debug console; menu preloading.
+- **Later:** FSR1/NIS or shader upscaling; gamma/colorblind present filters; widescreen/FOV projection; UI/font scaling and HD font pages; camera distance/zoom; extended save browser with previews; rotating autosaves; journal readability/search and dialogue-derived notes; shop convenience once pricing formula is verified; combat feedback and damage numbers; message log; map/minimap overlay; captions for non-dialogue sound; runtime language selection; data override folder; menu preloading.
+- **Implemented since this research:** the debug console (#129) as an
+  always-compiled windowed-only developer tool. It has no config key or
+  `--parity` gate and no replay events. Keep it closed during captures and do
+  not run its commands in parity runs (`docs/notes/debug-console.md`).
+- **Implemented since this research:** opt-in global UI text scale and text
+  contrast readability (`qol.ui_text_scale` in `1.0..=2.0`, default `1.0`;
+  `qol.ui_text_contrast`, default `false`) with layout reflow (dialogue,
+  journal, menus, HUD text, inventory, slot list, shop, spell rows, console
+  capacity/paging, prompts/popups), darker journal tint/outline contrast with
+  subtitle-outline deduplication, hit-testing alignment, parity guard entries,
+  and automatic sharp-bilinear windowed presentation when enabled (takes
+  precedence over `display.sharp_bilinear = false`). Defaults remain original
+  pixels; see `docs/notes/text-readability.md` (#133).
 - **Stretch:** gamepad support; camera free rotation/no auto-overhead; quest markers (needs decoded quest state); remappable HUD layout; physical container auto-sort; asset/script hot reload; TTS/localization helpers; hold-to-move alternative.
 
 ## 7. What NOT to do

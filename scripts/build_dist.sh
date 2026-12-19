@@ -154,12 +154,12 @@ case "$platform" in
     linux-x64)
         platform_title="Linux x64"
         graphics_requirement="- Vulkan graphics adapter for windowed play."
-        platform_notes="This archive contains the Linux x64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
+        platform_notes="This archive contains the Linux x64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.2.0, so the engine uses a silent Null audio backend."
         runtime_kind="native-glibc"
         runtime_label="Linux x64 glibc binary"
         if [[ -n "$zigbuild_glibc" ]]; then
             platform_requirement="- Linux x64 with glibc $zigbuild_glibc or newer, a Vulkan loader, and a Vulkan driver."
-            platform_notes="This archive contains the Linux x64 engine and launcher binaries. The binary targets glibc $zigbuild_glibc or newer. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
+            platform_notes="This archive contains the Linux x64 engine and launcher binaries. The binary targets glibc $zigbuild_glibc or newer. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.2.0, so the engine uses a silent Null audio backend."
             runtime_kind="glibc-$zigbuild_glibc"
             runtime_label="GNU/Linux binary targeting glibc $zigbuild_glibc"
             runtime_requirement="- GNU/Linux x86_64 with glibc $zigbuild_glibc or newer."
@@ -186,7 +186,7 @@ case "$platform" in
         platform_title="Linux ARM64"
         platform_requirement="- Linux ARM64 with a Vulkan loader and driver."
         graphics_requirement="- Vulkan graphics adapter for windowed play."
-        platform_notes="This archive contains the Linux ARM64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
+        platform_notes="This archive contains the Linux ARM64 engine and launcher binaries. Windowed play uses X11 or Wayland. Real audio output is not enabled in 0.2.0, so the engine uses a silent Null audio backend."
         runtime_kind="native-glibc"
         runtime_label="Linux ARM64 glibc binary"
         runtime_requirement="- GNU/Linux ARM64 with a compatible glibc, Vulkan loader, and Vulkan driver."
@@ -223,7 +223,7 @@ case "$platform" in
         fi
         platform_requirement="- macOS desktop session with a Metal-capable graphics adapter."
         graphics_requirement="- Metal graphics adapter for windowed play."
-        platform_notes="This archive contains the macOS engine and launcher binaries. Windowed play uses Cocoa and Metal. Real audio output is not enabled in 0.1.0, so the engine uses a silent Null audio backend."
+        platform_notes="This archive contains the macOS engine and launcher binaries. Windowed play uses Cocoa and Metal. Real audio output is not enabled in 0.2.0, so the engine uses a silent Null audio backend."
         launcher_command="     ./opensoulbringer-launcher"
         launcher_checks=$'     ./opensoulbringer-launcher --validate-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --print-command --config config.example.toml --data-root "/path/to/Soulbringer"\n     ./opensoulbringer-launcher --help'
         engine_commands=$'     ./opensoulbringer --version\n     ./opensoulbringer --help\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv\n     ./opensoulbringer play --data-root "/path/to/Soulbringer" --map eriv --seed 0 --headless --auto-quit-after-ticks 2 --save-dir "/tmp/opensb-save"\n     ./opensoulbringer replay --data-root "/path/to/Soulbringer" --map eriv --seed 0 --ticks 2 --checkpoint-ticks 2 --checkpoint-dir "/tmp/opensb-check" --frames-dir "/tmp/opensb-check" --parity --quiet\n     ./opensoulbringer inspect --help'

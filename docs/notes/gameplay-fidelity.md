@@ -6,6 +6,14 @@ Status: implemented in `src/combat/**`, `src/entity/**`, `src/inventory/**`,
 game file was modified, the original game was not launched, and no commit was
 made.
 
+> **Update 2026-12-19.** This wave 0 note records the initial item-use
+> foundation. Later wave 1 and #76 work added timed-effect slots and ticking,
+> status runtime consumers (movement, HUD, combat bonuses), scroll/wand world
+> effects through the shared combat pipeline, and magic/spellbook state.
+> Statements below that item-use world effects or timed damage remain open are
+> superseded by `docs/notes/gameplay-fidelity-wave1.md` and
+> `docs/notes/magic-implementation.md`.
+
 ## 1. Update order (newest-first / reverse insertion)
 
 - **Evidence**: `FUN_10038830` prepends each node to the AI map list
@@ -181,12 +189,12 @@ Implemented in `src/inventory/shop.rs` using confirmed formulas:
     for dead characters), immediate mana add/drain on `secondary[0]` clamped to
     `i16`, logs outcomes in `item_use_log` / `GameSnapshot::item_use_log`, and
     exposes `item_use_log()`.
-- Remaining for the full item-use wave: timed-effect slot storage/tick
-  handlers (`100` slots, 100 s timers), bomb area callbacks
-  (`0x47e7dc`/`0x47e61c`/`0x47e45c`/`0x47e29c`), scroll/wand spell routines
-  and world effects, flute/message queue dispatch, key/door script hooks,
-  terrain-plane side effect of `0x4585a8`, and `0x41ac00` poison/sickness
-  runtime semantics.
+  - Update 2026-12-19: later waves implemented timed-effect slots and ticks,
+    bomb area damage through the combat death pipeline, scroll/wand world
+    effects, status runtime consumers, and magic/spellbook state. Remaining
+    open fidelity items: exact per-tick handler math, the `0x4585a8`
+    terrain-plane side effect, exact retail spell/status formulas, and visual
+    effects (`docs/notes/magic-implementation.md`).
 
 ## 9. Tests and results
 
@@ -236,9 +244,12 @@ Commands/results (this tree):
 
 ## 10. Remaining P6.4 sub-waves
 
-1. **Item-use full effects**: timed effect slots/ticks, bomb helpers, spell
-   routines, message/key/door hooks, timed status runtime, poison/sickness/
-   terrain core semantics, and data-driven `actions.dat` parsing.
+1. **Item-use full effects** (partly updated by wave 1 and #76): timed
+   effect slots and ticks, bomb helpers, spell routines, message/key/door
+   hooks, timed status runtime, poison/sickness/cure, and data-driven
+   `actions.dat` parsing now have deterministic implementations. Exact
+   handler math, `0x4585a8` terrain-plane side effects, and retail formulas
+   remain open (`docs/notes/magic-implementation.md`).
 2. **AI controllers**: exact Engage/Wander/Follow/Attack fields and constants
    (path margin 100, 10-waypoint Wander, Follow 750/1000 thresholds, attack
    1200/2500/1100 wrappers, guard/filter/rectangle wrappers, sight/LOS and

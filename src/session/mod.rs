@@ -13,10 +13,12 @@ mod ai_combat;
 mod animation;
 mod audio_state;
 mod config;
+pub mod debug;
 mod error;
 mod events;
 mod host;
 mod interaction;
+pub mod magic;
 mod persistence;
 mod presentation;
 mod script_state;
@@ -24,7 +26,7 @@ mod snapshot;
 mod state;
 mod traversal;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,9 +45,11 @@ use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
 use crate::inventory::{
-    ActionsFile, CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses,
-    InventoryError, ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime,
-    ItemEffectSnapshot, ItemId, ItemPool, ItemUseOutcome, Shop, UnequipOutcome, load_actions_file,
+    ActionsFile, BuyOutcome, CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses,
+    IdentifyOutcome, InventoryError, ItemCategory, ItemDatabase, ItemEffectEvent,
+    ItemEffectRuntime, ItemEffectSnapshot, ItemId, ItemPool, ItemUseOutcome, RepairOutcome,
+    SellOutcome, Shop, TradeError, UnequipOutcome, buy, identify, identify_item, load_actions_file,
+    repair, repair_item, sell,
 };
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
@@ -56,6 +60,7 @@ use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 use action_combo::ActiveCombo;
 use ai_combat::PendingActionHit;
 
+pub use crate::inventory::{SpellEffect, SpellElement, SpellSchool};
 pub use action_combo::{
     ComboButtonOutcome, ComboRunSnapshot, ComboStartError, ComboStopReason, ComboStopRecord,
     SidebarSlotOutcome,
@@ -66,12 +71,17 @@ pub use ai_combat::{
 };
 use audio_state::SessionAudio;
 pub use config::{ScriptToggles, SessionConfig};
+pub use debug::{DebugCommandOutput, DebugConsoleEffect};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub use interaction::{
     ContainerItemView, ContainerRef, ContainerSlotRef, ContainerView, WORLD_INTERACT_RANGE,
     WorldInteractionOutcome, WorldTarget, WorldTargetKind,
+};
+pub use magic::{
+    MAX_SECULORUM_BIAS, RESISTANCE_PER_SECULORUM, STATUS_ATTACK_BONUS, STATUS_DEFENSE_BONUS,
+    Seculorum, SpellCastError, SpellCastOutcome, SpellPanelEntry, SpellbookState,
 };
 pub use presentation::{
     AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
@@ -151,6 +161,9 @@ pub struct GameSession {
     vm: ScriptVM,
     scripts: Vec<LoadedScript>,
     vigs: Vec<VigBlock>,
+    /// Transient VIG execution counts keyed by lowercase VIG name (not saved
+    /// or included in snapshots).
+    vig_trigger_counts: BTreeMap<String, u64>,
     script_parse_issues: Vec<ScriptParseIssue>,
     script_errors: Vec<ScriptErrorRecord>,
     global_setup_done: bool,
@@ -170,6 +183,26 @@ pub struct GameSession {
     synced_loaded_scripts: BTreeSet<String>,
     pending_job: Option<PendingScriptJob>,
     pending_wait: Option<PendingWait>,
+    /// True while `skip_cutscene` fast-forwards the suspended script and its
+    /// queued capture notifications instead of aborting them (transient).
+    cutscene_fast_forward: bool,
+    /// Character names touched by AI/control script commands in the current
+    /// or most recent script job (transient; skip cleanup set).
+    pending_job_touched: BTreeSet<String>,
+    /// Character names touched while `skip_cutscene` fast-forwards nested
+    /// callbacks/VIGs (transient; skip cleanup set).
+    cutscene_fast_forward_touched: BTreeSet<String>,
+    /// Current VM variable table while the VM is temporarily moved out for a
+    /// resumable script run; lets host actions read live script flags.
+    active_script_variables: Option<HashMap<String, i64>>,
+    /// Virtual script clock during cutscene fast-forward (does not advance the
+    /// real session tick/clock/timer atoms).
+    cutscene_fast_forward_clock_ms: Option<u64>,
+    /// True when the most recent `skip_cutscene` could not complete normally
+    /// (guard hit, loop truncation, or remaining script error).
+    last_skip_cutscene_incomplete: bool,
+    /// Internal fast-forward incomplete flag while a skip is running.
+    cutscene_skip_incomplete: bool,
     pending_events: Vec<SessionEvent>,
     event_log: Vec<SessionEvent>,
     timers: TimerAtoms,
@@ -201,6 +234,12 @@ pub struct GameSession {
     /// Timed effects, statuses, afflictions, bombs, and item hooks (transient;
     /// not saved).
     item_effects: ItemEffectRuntime,
+    /// Per-character learned spells, attuned schools, and Seculorum state
+    /// (keys are lowercase character names; persisted in `s_live.json`).
+    magic_books: BTreeMap<String, SpellbookState>,
+    /// Last `f_ATTUNED_*` presence bitmask synced into the player's spellbook.
+    /// Transient cache that avoids re-walking school spells every tick.
+    synced_attuned_flags: Option<u16>,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
     /// Decoded `actions.dat` table when present in the data root (transient).
@@ -240,6 +279,12 @@ pub struct GameSession {
     last_arrival: Option<MapArrival>,
     /// Numeric cart ID currently ridden by the player (transient).
     pub(crate) riding_cart: Option<i32>,
+    /// Transient presentation discontinuity clock (never saved or snapshotted).
+    presentation_discontinuity_clock: u64,
+    /// Last global map/load presentation discontinuity serial.
+    presentation_global_serial: u64,
+    /// Last per-character position discontinuity serial.
+    presentation_character_serials: BTreeMap<CharacterId, u64>,
     /// Current nearest/selected world interaction target (transient UI state).
     world_target: Option<WorldTarget>,
     /// Currently opened/searched container view (transient UI state).
@@ -265,6 +310,29 @@ impl fmt::Debug for GameSession {
             .field("audio", &self.audio)
             .finish()
     }
+}
+
+fn shop_trade_context<'a>(
+    inventory: &'a mut SessionInventoryState,
+    character: &str,
+    shop_id: &str,
+) -> Result<(&'a mut CharacterInventory, &'a mut Shop), TradeError> {
+    let character_index =
+        inventory
+            .find_index(character)
+            .ok_or_else(|| TradeError::UnknownCharacter {
+                name: character.to_owned(),
+            })?;
+    let shop_index = inventory
+        .shop_index(shop_id)
+        .ok_or_else(|| TradeError::UnknownShop {
+            shop_id: shop_id.to_owned(),
+        })?;
+    let SessionInventoryState { characters, shops } = inventory;
+    Ok((
+        &mut characters[character_index].inventory,
+        &mut shops[shop_index],
+    ))
 }
 
 impl GameSession {
@@ -316,6 +384,7 @@ impl GameSession {
             vm,
             scripts: Vec::new(),
             vigs: Vec::new(),
+            vig_trigger_counts: BTreeMap::new(),
             script_parse_issues: Vec::new(),
             script_errors: Vec::new(),
             global_setup_done: false,
@@ -335,6 +404,13 @@ impl GameSession {
             synced_loaded_scripts: BTreeSet::new(),
             pending_job: None,
             pending_wait: None,
+            cutscene_fast_forward: false,
+            pending_job_touched: BTreeSet::new(),
+            cutscene_fast_forward_touched: BTreeSet::new(),
+            active_script_variables: None,
+            cutscene_fast_forward_clock_ms: None,
+            last_skip_cutscene_incomplete: false,
+            cutscene_skip_incomplete: false,
             pending_events: Vec::new(),
             event_log: Vec::new(),
             timers: TimerAtoms::default(),
@@ -355,6 +431,8 @@ impl GameSession {
             player_death_acknowledged: false,
             item_use_log: Vec::new(),
             item_effects: ItemEffectRuntime::new(),
+            magic_books: BTreeMap::new(),
+            synced_attuned_flags: None,
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
             actions,
@@ -386,6 +464,9 @@ impl GameSession {
             arrival_sequence: 0,
             last_arrival: None,
             riding_cart: None,
+            presentation_discontinuity_clock: 0,
+            presentation_global_serial: 0,
+            presentation_character_serials: BTreeMap::new(),
             world_target: None,
             open_container: None,
             world_removed_objects: Vec::new(),
@@ -564,6 +645,135 @@ impl GameSession {
         self.inventory.ensure_shop(id)
     }
 
+    /// Buy `quantity` units of `object_id` for `character` from `shop_id`.
+    pub fn shop_buy(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+        quantity: u32,
+    ) -> Result<BuyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        buy(
+            character_inventory,
+            shop,
+            items,
+            item_db,
+            object_id,
+            quantity,
+        )
+    }
+
+    /// Sell `quantity` units of `object_id` from `character` to `shop_id`.
+    pub fn shop_sell(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+        quantity: u32,
+    ) -> Result<SellOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        sell(
+            character_inventory,
+            shop,
+            items,
+            item_db,
+            object_id,
+            quantity,
+        )
+    }
+
+    /// Repair `object_id` for `character` at `shop_id`.
+    pub fn shop_repair(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+    ) -> Result<RepairOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        repair(character_inventory, shop, items, item_db, object_id)
+    }
+
+    /// Identify `object_id` for `character` at `shop_id`.
+    pub fn shop_identify(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+    ) -> Result<IdentifyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        identify(character_inventory, shop, items, item_db, object_id)
+    }
+
+    /// Repair one specific backpack item instance for `character` at `shop_id`.
+    pub fn shop_repair_item(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        item: ItemId,
+    ) -> Result<RepairOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        repair_item(character_inventory, shop, items, item_db, item)
+    }
+
+    /// Identify one specific backpack item instance for `character` at `shop_id`.
+    pub fn shop_identify_item(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        item: ItemId,
+    ) -> Result<IdentifyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        identify_item(character_inventory, shop, items, item_db, item)
+    }
+
+    /// Consume the active `ShopPanel` request and mark it inactive.
+    pub fn take_shop_panel_request(&mut self) -> Option<ShopPanelState> {
+        let panel = self.presentation.shop_panel.as_mut()?;
+        if !panel.active {
+            return None;
+        }
+        let request = panel.clone();
+        panel.active = false;
+        Some(request)
+    }
+
     /// Equip an item into a character's matching equipment slot.
     ///
     /// Armor/accessory definitions use the verified T32 slot map. Weapons do
@@ -721,8 +931,9 @@ impl GameSession {
     /// charge). Immediate HP heals clamp to max HP; immediate mana adds/drains
     /// on `secondary[0]` (clamped to the `i16` range). Timed effect counts,
     /// status names, bomb/spell/message/hook labels are returned in the
-    /// outcome and logged; world spell/bomb callbacks and timed-effect ticking
-    /// remain a later sub-wave.
+    /// outcome and logged; timed effects, timed damage/bombs, and scroll/wand
+    /// spell world effects run through the session item-effect and combat
+    /// pipelines.
     pub fn use_item(
         &mut self,
         character: &str,
@@ -794,8 +1005,22 @@ impl GameSession {
                 self.item_effects.record(&event);
                 self.pending_events.push(SessionEvent::ItemEffect(event));
             }
+            let mut world_spells = Vec::new();
             for event in events {
+                if let ItemEffectEvent::SpellCast {
+                    owner,
+                    spell,
+                    source,
+                } = &event
+                    && (source.eq_ignore_ascii_case("scroll")
+                        || source.eq_ignore_ascii_case("wand"))
+                {
+                    world_spells.push((owner.clone(), spell.clone()));
+                }
                 self.pending_events.push(SessionEvent::ItemEffect(event));
+            }
+            for (owner, spell) in world_spells {
+                self.apply_item_spell_world_effect(&owner, &spell);
             }
             if spec.key_door.is_some() {
                 let _ = self.handle_key_door_hook(character, spec.object_id);
@@ -890,6 +1115,24 @@ impl GameSession {
         self.script_errors.clear();
     }
 
+    /// Transient VIG execution counts keyed by lowercase VIG name.
+    pub fn vig_trigger_counts(&self) -> &BTreeMap<String, u64> {
+        &self.vig_trigger_counts
+    }
+
+    /// Clear transient VIG execution counts.
+    pub fn clear_vig_trigger_counts(&mut self) {
+        self.vig_trigger_counts.clear();
+    }
+
+    fn record_vig_trigger(&mut self, name: &str) {
+        let count = self
+            .vig_trigger_counts
+            .entry(name.to_ascii_lowercase())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
     /// Pending session events not yet drained into the event log.
     pub fn pending_events(&self) -> &[SessionEvent] {
         &self.pending_events
@@ -963,6 +1206,44 @@ impl GameSession {
     /// Combined read-only snapshot.
     pub fn game_snapshot(&self) -> GameSnapshot {
         snapshot::build_game_snapshot(self)
+    }
+
+    /// Transient global presentation discontinuity serial (map loads/resets).
+    /// Not part of saves, snapshots, or deterministic replay hashes.
+    pub fn presentation_discontinuity_serial(&self) -> u64 {
+        self.presentation_global_serial
+    }
+
+    /// Transient per-character position discontinuity serial (teleports,
+    /// placements, cart boarding, load). Not saved or snapshotted.
+    pub fn character_discontinuity_serial(&self, character_id: CharacterId) -> u64 {
+        self.presentation_character_serials
+            .get(&character_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn next_presentation_discontinuity(&mut self) -> u64 {
+        self.presentation_discontinuity_clock =
+            self.presentation_discontinuity_clock.wrapping_add(1);
+        if self.presentation_discontinuity_clock == 0 {
+            self.presentation_discontinuity_clock = 1;
+        }
+        self.presentation_discontinuity_clock
+    }
+
+    /// Mark one character's visual position as discontinuous from the prior
+    /// tick so presentation interpolation snaps instead of sliding.
+    pub(crate) fn mark_character_discontinuity(&mut self, character_id: CharacterId) {
+        let serial = self.next_presentation_discontinuity();
+        self.presentation_character_serials
+            .insert(character_id, serial);
+    }
+
+    /// Mark a map load/reset as a global visual discontinuity.
+    pub(crate) fn mark_global_presentation_discontinuity(&mut self) {
+        let serial = self.next_presentation_discontinuity();
+        self.presentation_global_serial = serial;
     }
 
     /// Session-owned presentation and script world state.
@@ -1070,6 +1351,18 @@ impl GameSession {
     /// Current session clock in milliseconds (100 ms per simulation tick).
     pub fn clock_ms(&self) -> u64 {
         self.tick.saturating_mul(TimerAtoms::TICK_MILLIS)
+    }
+
+    /// Script time source. During cutscene fast-forward this is the virtual
+    /// fast-forward clock and does not change the real session tick/clock.
+    pub(crate) fn script_clock_ms(&self) -> u64 {
+        self.cutscene_fast_forward_clock_ms
+            .unwrap_or_else(|| self.clock_ms())
+    }
+
+    /// True when the last skip hit a guard, loop truncation, or script error.
+    pub fn last_skip_cutscene_incomplete(&self) -> bool {
+        self.last_skip_cutscene_incomplete
     }
 
     /// Convert a script `Wait <n>` argument to milliseconds using the decoded
@@ -1205,6 +1498,26 @@ impl GameSession {
 
     pub(crate) fn mark_script_index_dirty(&mut self) {
         self.script_index_dirty = true;
+    }
+
+    /// Snapshot of the live script variable table for host actions.
+    pub(crate) fn active_script_variables_snapshot(&self) -> HashMap<String, i64> {
+        self.active_script_variables
+            .clone()
+            .unwrap_or_else(|| self.vm.variables().clone())
+    }
+
+    /// Record a character whose AI/control state the current script job
+    /// touched so cutscene skip cleanup can release its controllers.
+    pub(crate) fn note_script_touched_character(&mut self, name: &str) {
+        if !self.cutscene_fast_forward && self.active_script_variables.is_none() {
+            return;
+        }
+        let key = name.to_ascii_lowercase();
+        self.pending_job_touched.insert(key.clone());
+        if self.cutscene_fast_forward {
+            self.cutscene_fast_forward_touched.insert(key);
+        }
     }
 
     pub(crate) fn rebuild_script_index_if_dirty(&mut self) {
@@ -1473,6 +1786,7 @@ impl GameSession {
         self.animations.clear_death(player_id);
         self.clear_game_over_state();
         self.player_death_acknowledged = false;
+        self.mark_character_discontinuity(player_id);
         self.sync_ai_from_entities();
         true
     }
@@ -1492,6 +1806,7 @@ impl GameSession {
         if self.cutscene_active() {
             let _ = self.skip_cutscene();
         }
+        self.presentation.light_radii = LightRadiusState::default();
         resolved
     }
 
@@ -1573,6 +1888,7 @@ impl GameSession {
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();
+        self.sync_attuned_schools_from_flags("P");
         self.complete_finished_control_actions();
         // 6. Script VIG polling and message dispatch.
         if self.config.script.enabled
@@ -1633,6 +1949,24 @@ impl GameSession {
             }
             return moved;
         }
+        // Deterministic status movement consumption approximation:
+        // - `haste` (multiplier > 1) attempts one extra step in the same
+        //   direction when the first step succeeds and the next tile is
+        //   walkable;
+        // - `slow` (multiplier < 1) skips movement on odd session ticks;
+        // - no haste/slow status keeps the original single-step behavior.
+        let multiplier = self.status_move_multiplier("P");
+        if self.movement_tick_delayed("P") {
+            return false;
+        }
+        let moved = self.move_player_single_step(dx, dy);
+        if moved && multiplier > 1.0 {
+            let _ = self.move_player_single_step(dx, dy);
+        }
+        moved
+    }
+
+    fn move_player_single_step(&mut self, dx: i32, dy: i32) -> bool {
         let Some(world) = self.world.as_ref() else {
             return false;
         };
@@ -1733,8 +2067,10 @@ impl GameSession {
         let Ok(player) = self.entities.character_by_name_mut("P") else {
             return Ok(false);
         };
+        let player_id = player.id;
         player.position = WorldPosition::new(x, y, z);
         player.facing = point.angle;
+        self.mark_character_discontinuity(player_id);
         self.sync_ai_from_entities();
         self.sync_world_wsfx();
         Ok(true)
@@ -1767,9 +2103,15 @@ impl GameSession {
         let replacing_map = self.world.is_some() || self.active_map.is_some();
         let previous_fade = self.presentation.fade.clone();
         self.reset_entity_store_preserving_definitions()?;
+        self.presentation_character_serials.clear();
+        self.mark_global_presentation_discontinuity();
         self.inventory.clear_characters();
+        self.vig_trigger_counts.clear();
         self.pending_job = None;
         self.pending_wait = None;
+        self.cutscene_fast_forward = false;
+        self.pending_job_touched.clear();
+        self.cutscene_fast_forward_touched.clear();
         self.dialogue.clear_pending_controls();
         self.pending_flag_sets.clear();
         self.timers = TimerAtoms::default();
@@ -2158,20 +2500,30 @@ impl GameSession {
             )
     }
 
-    /// Cancel the active scripted cutscene/sequence (`.` SkipCutscene).
+    /// Skip the active scripted cutscene/dialogue sequence (`.` SkipCutscene)
+    /// by fast-forwarding it to completion.
     ///
-    /// Drops the suspended script job and its wait, clears active captures and
-    /// queued capture notifications, releases pending character controls,
-    /// stops scripted controllers on the affected actors, restores gameplay
-    /// presentation state (widescreen off, normal camera, HUD cursor/mouse),
-    /// and clears dialogue speech/choices. Returns `true` when there was an
-    /// active cutscene/sequence to cancel. Deterministic for replay/tests.
+    /// The suspended script cursor resumes deterministically with the original
+    /// skip flag active. Blocking waits complete, `GetChoice` takes the skip
+    /// result `0` branch, and remaining commands dispatch through the normal
+    /// host. When the script reaches its end without errors or guards, its
+    /// final presentation and controller state is preserved. Only an
+    /// incomplete/aborted fast-forward forces cutscene-lock cleanup.
+    ///
+    /// Returns `true` when there was an active cutscene/dialogue/wait to
+    /// process. Use [`Self::last_skip_cutscene_incomplete`] to detect guard,
+    /// truncation, or script-error completion.
     pub fn skip_cutscene(&mut self) -> bool {
-        let active =
-            self.cutscene_active() || self.pending_job.is_some() || self.pending_wait.is_some();
+        let active = self.cutscene_active()
+            || self.pending_job.is_some()
+            || self.pending_wait.is_some()
+            || self.dialogue.is_speaking()
+            || self.dialogue.menu_active();
         if !active {
             return false;
         }
+
+        let had_pending_job = self.pending_job.is_some();
         let mut cleanup = BTreeSet::new();
         for key in self.presentation.active_captures.keys() {
             cleanup.insert(key.to_ascii_lowercase());
@@ -2179,38 +2531,703 @@ impl GameSession {
         for name in self.dialogue.pending_control_names() {
             cleanup.insert(name.to_ascii_lowercase());
         }
-        self.presentation.active_captures.clear();
-        self.presentation.scheduled_notifications.clear();
+        cleanup.extend(self.pending_job_touched.iter().cloned());
+
+        let prior_skip = self.dialogue.skip_flag();
+        let prior_abort = self.dialogue.abort_flag();
+        self.cutscene_fast_forward = true;
+        self.cutscene_skip_incomplete = false;
+        self.cutscene_fast_forward_clock_ms = Some(self.clock_ms());
+        self.cutscene_fast_forward_touched.clear();
+        self.cutscene_fast_forward_touched
+            .extend(self.pending_job_touched.iter().cloned());
+        self.dialogue.set_skip_flag(true);
+        if self.dialogue.is_speaking() {
+            self.dialogue.skip_speech();
+        }
+        self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
+        let completed_normally = self.fast_forward_cutscene_state();
+        self.cutscene_fast_forward = false;
+        self.cutscene_fast_forward_clock_ms = None;
+        self.dialogue.set_skip_flag(prior_skip);
+        self.dialogue.set_abort_flag(prior_abort);
+        let incomplete = self.cutscene_skip_incomplete || !completed_normally;
+        let force_cleanup = incomplete || !had_pending_job;
+
+        cleanup.extend(self.cutscene_fast_forward_touched.iter().cloned());
+        cleanup.extend(self.pending_job_touched.iter().cloned());
+        for name in self.dialogue.pending_control_names() {
+            cleanup.insert(name.to_ascii_lowercase());
+        }
+
+        // Finish captures/timers/doors everywhere. In the normal path this
+        // keeps the script's final presentation choices and persistent
+        // controllers (fade target, camera, widescreen, HUD toggles, light
+        // radius).
+        let _ = self.finish_fast_forward_timers();
         self.pending_job = None;
         self.pending_wait = None;
         self.dialogue.clear_pending_controls();
         self.dialogue.skip();
         self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
-        self.dialogue.set_widescreen(false);
-        self.dialogue.set_player_control(true);
-        self.presentation.ui_toggles.photo_mode = false;
-        self.presentation.ui_toggles.mouse_visible = true;
-        self.presentation.camera.normal_cam();
-        self.presentation.fade.snap_to(0);
-        self.animations.cancel_captures();
-        for name in cleanup {
-            let character_id = self
-                .entities
-                .find_character_by_name(&name)
-                .map(|character| character.id);
-            if let Ok(character) = self.entities.character_by_name_mut(&name) {
-                character.ai.animation = None;
-            }
-            if let Some(id) = character_id {
-                if let Some(actor_id) = self.ai_actor_for_character.get(&id).copied() {
-                    let _ = self.ai.clear_controllers(actor_id);
+
+        if force_cleanup {
+            self.presentation.active_captures.clear();
+            self.presentation.scheduled_notifications.clear();
+            self.dialogue.set_widescreen(false);
+            self.dialogue.set_player_control(true);
+            self.presentation.ui_toggles.photo_mode = false;
+            self.presentation.ui_toggles.mouse_visible = true;
+            self.presentation.camera.normal_cam();
+            self.presentation.fade.snap_to(0);
+            self.presentation.light_radii = LightRadiusState::default();
+            self.animations.cancel_captures();
+            let _ = self.snap_fast_forward_controllers();
+            self.presentation.pending_control_sequences.clear();
+            self.presentation.filter_controls.clear();
+            self.presentation.inline_filters.clear();
+            self.presentation.delayed_controls.clear();
+            self.presentation.special_controls.clear();
+            for name in cleanup {
+                let character_id = self
+                    .entities
+                    .find_character_by_name(&name)
+                    .map(|character| character.id);
+                if let Ok(character) = self.entities.character_by_name_mut(&name) {
+                    character.ai.animation = None;
+                }
+                if let Some(id) = character_id {
+                    if let Some(actor_id) = self.ai_actor_for_character.get(&id).copied() {
+                        if let Some(actor) = self.ai.actor_mut(actor_id) {
+                            actor.controllers.clear();
+                            actor.velocity = WorldPoint::ZERO;
+                            actor.target = None;
+                        }
+                    }
                 }
             }
+            if let Some(player_id) = self
+                .entities
+                .find_character_by_name("P")
+                .map(|character| character.id)
+            {
+                if let Some(actor_id) = self.ai_actor_for_character.get(&player_id).copied() {
+                    if let Some(actor) = self.ai.actor_mut(actor_id) {
+                        actor.controllers.clear();
+                        actor.velocity = WorldPoint::ZERO;
+                        actor.target = None;
+                    }
+                }
+            }
+        } else {
+            // Normal fast-forward completion: keep intentional presentation
+            // and persistent controllers.
+            self.animations.cancel_captures();
         }
+        self.pending_job_touched.clear();
+        self.cutscene_fast_forward_touched.clear();
+        self.last_skip_cutscene_incomplete = incomplete;
+        self.apply_pending_flag_sets();
         self.mirror_ai_to_entities();
         self.sync_animations_from_world();
         self.audio.drain();
         true
+    }
+
+    fn record_skip_error(&mut self, script: &str, block: &str, message: &str) {
+        self.script_errors.push(ScriptErrorRecord {
+            script: script.to_owned(),
+            block: block.to_owned(),
+            line: 0,
+            command: None,
+            message: message.to_owned(),
+        });
+        self.cutscene_skip_incomplete = true;
+    }
+
+    fn min_scheduled_notification_due(&self) -> Option<u64> {
+        self.presentation
+            .scheduled_notifications
+            .iter()
+            .map(|notification| notification.due_ms)
+            .min()
+    }
+
+    /// Drive the active script job and queued capture notifications to
+    /// completion while `cutscene_fast_forward` is true. Returns `true` when
+    /// all script work completed without a guard, truncation, or error.
+    fn fast_forward_cutscene_state(&mut self) -> bool {
+        const MAX_ITERATIONS: usize = 250_000;
+        const MAX_NOTIFICATIONS: usize = 10_000;
+        const MAX_JOB_STACK: usize = 32;
+        let mut iterations = 0usize;
+        let mut notifications_fired = 0usize;
+        let mut job_stack: Vec<(
+            PendingScriptJob,
+            Option<u64>,
+            (usize, crate::script::VmStats),
+        )> = Vec::new();
+        let mut active_resume_at: Option<u64> = None;
+        let mut clean = true;
+
+        if self.pending_wait.is_some() {
+            active_resume_at = Some(self.resolve_pending_wait_fast_forward());
+        }
+
+        loop {
+            if iterations >= MAX_ITERATIONS {
+                self.record_skip_error(
+                    "cutscene-skip",
+                    "FAST_FORWARD",
+                    "fast-forward iteration guard reached; remaining script work was truncated",
+                );
+                clean = false;
+                break;
+            }
+            iterations += 1;
+
+            if self.pending_wait.is_some() {
+                active_resume_at = Some(self.resolve_pending_wait_fast_forward());
+            }
+
+            // Restore a suspended outer job before deciding whether its due
+            // notifications run before the next resume.
+            if self.pending_job.is_none() {
+                if let Some((job, resume_at, counters)) = job_stack.pop() {
+                    self.vm.restore_runtime_counters(counters);
+                    self.vm.set_call_depth(job.cursor.call_depth());
+                    self.pending_job = Some(job);
+                    active_resume_at = resume_at;
+                    continue;
+                }
+            }
+
+            let current = self.script_clock_ms();
+            let cutoff = active_resume_at.map(|target| target.max(current));
+            let min_due = self.min_scheduled_notification_due();
+
+            if let Some(min_due) = min_due {
+                let has_work = self.pending_job.is_some();
+                let fire_now = if has_work {
+                    cutoff.is_some_and(|target| min_due <= target)
+                } else if !job_stack.is_empty() {
+                    false
+                } else {
+                    // Final drain after script completion: advance virtual time
+                    // to each remaining notification's due time in order.
+                    true
+                };
+                if fire_now {
+                    if notifications_fired >= MAX_NOTIFICATIONS {
+                        self.record_skip_error(
+                            "cutscene-skip",
+                            "FAST_FORWARD",
+                            "fast-forward notification guard reached; queued capture callbacks were cleared",
+                        );
+                        self.presentation.scheduled_notifications.clear();
+                        clean = false;
+                    } else {
+                        let target_now = min_due.max(current);
+                        self.cutscene_fast_forward_clock_ms = Some(target_now);
+                        if let Some(job) = self.pending_job.take() {
+                            if job_stack.len() < MAX_JOB_STACK {
+                                let _ = self.finish_fast_forward_timers();
+                                let counters = self.vm.runtime_counters();
+                                job_stack.push((job, active_resume_at, counters));
+                                active_resume_at = None;
+                                if let Some(vig) = self.pop_next_scheduled_notification_fast() {
+                                    notifications_fired += 1;
+                                    self.fire_notification_vig_fast(&vig);
+                                    continue;
+                                }
+                                if let Some((job, resume_at, counters)) = job_stack.pop() {
+                                    self.vm.restore_runtime_counters(counters);
+                                    self.vm.set_call_depth(job.cursor.call_depth());
+                                    self.pending_job = Some(job);
+                                    active_resume_at = resume_at;
+                                }
+                                continue;
+                            }
+                            self.pending_job = Some(job);
+                        } else {
+                            let _ = self.finish_fast_forward_timers();
+                            if let Some(vig) = self.pop_next_scheduled_notification_fast() {
+                                notifications_fired += 1;
+                                self.fire_notification_vig_fast(&vig);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(target) = active_resume_at {
+                if current < target {
+                    self.cutscene_fast_forward_clock_ms = Some(target);
+                    active_resume_at = None;
+                    continue;
+                }
+                active_resume_at = None;
+            }
+
+            if let Some(mut job) = self.pending_job.take() {
+                if !self.wait_is_ready() {
+                    let script = job.script_file.clone();
+                    let block = job.block.clone();
+                    self.pending_job = Some(job);
+                    self.record_skip_error(
+                        &script,
+                        &block,
+                        "fast-forward stopped with a pending wait that could not resolve",
+                    );
+                    clean = false;
+                    break;
+                }
+                self.pending_wait = None;
+                let _ = self.finish_fast_forward_timers();
+                match self.resume_cursor_job(&mut job.cursor, &job.script_file, &job.block) {
+                    Ok(StepOutcome::Completed) => {
+                        self.pending_job_touched.clear();
+                    }
+                    Ok(StepOutcome::Yielded) => {
+                        self.pending_job = Some(job);
+                    }
+                    Err(_) => {
+                        self.pending_wait = None;
+                        clean = false;
+                    }
+                }
+                continue;
+            }
+
+            if job_stack.is_empty() && self.finish_fast_forward_timers() {
+                continue;
+            }
+            break;
+        }
+
+        if self.pending_job.is_some() || !job_stack.is_empty() {
+            clean = false;
+            if self.pending_job.is_some() && iterations < MAX_ITERATIONS {
+                self.record_skip_error(
+                    "cutscene-skip",
+                    "FAST_FORWARD",
+                    "fast-forward stopped with an unfinished script job",
+                );
+            }
+        }
+        if let Some(job) = self.pending_job.take() {
+            let mut cursor = job.cursor;
+            self.vm.abort_cursor(&mut cursor);
+        }
+        for (job, _, _) in job_stack {
+            let mut cursor = job.cursor;
+            self.vm.abort_cursor(&mut cursor);
+        }
+        if !self.presentation.scheduled_notifications.is_empty() {
+            self.record_skip_error(
+                "cutscene-skip",
+                "FAST_FORWARD",
+                "fast-forward ended with queued capture callbacks still pending",
+            );
+            self.presentation.scheduled_notifications.clear();
+            clean = false;
+        }
+        self.pending_wait = None;
+        self.vm.set_call_depth(0);
+        clean && !self.cutscene_skip_incomplete
+    }
+
+    fn resolve_pending_wait_fast_forward(&mut self) -> u64 {
+        let now = self.script_clock_ms();
+        let Some(wait) = self.pending_wait.take() else {
+            return now;
+        };
+        match wait {
+            PendingWait::Speech => {
+                if self.dialogue.is_speaking() {
+                    self.dialogue.skip_speech();
+                    self.audio_mut().stop_voice(VoiceStopReason::StopCommand);
+                }
+                now
+            }
+            PendingWait::Choice => {
+                self.dialogue.cancel_choice();
+                now
+            }
+            PendingWait::Character { char_id, .. } => {
+                let key = char_id.to_ascii_lowercase();
+                let advance_ticks = self
+                    .presentation
+                    .active_captures
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0);
+                self.finish_fast_forward_character(&char_id);
+                self.dialogue.complete_control_action(&char_id);
+                now.saturating_add(u64::from(advance_ticks) * TimerAtoms::TICK_MILLIS)
+            }
+            PendingWait::Ticks { remaining } => {
+                now.saturating_add(remaining * TimerAtoms::TICK_MILLIS)
+            }
+            PendingWait::Clock { deadline_ms } => deadline_ms.max(now),
+            PendingWait::Fade => {
+                let remaining = self
+                    .presentation
+                    .fade
+                    .duration_ticks
+                    .saturating_sub(self.presentation.fade.elapsed_ticks);
+                self.presentation.fade.complete();
+                now.saturating_add(u64::from(remaining) * TimerAtoms::TICK_MILLIS)
+            }
+            PendingWait::Camera => {
+                let remaining = self.presentation.camera.move_remaining_ticks;
+                self.presentation.camera.complete_move();
+                now.saturating_add(u64::from(remaining) * TimerAtoms::TICK_MILLIS)
+            }
+            PendingWait::DoorStill { door } => {
+                let _ = self.settle_fast_forward_door(&door);
+                now
+            }
+        }
+    }
+
+    fn finish_fast_forward_character(&mut self, name: &str) {
+        let key = name.to_ascii_lowercase();
+        if self.presentation.active_captures.remove(&key).is_some() {
+            self.animations.finish_capture(&key);
+        }
+        if let Ok(character) = self.entities.character_by_name_mut(&key) {
+            character.ai.animation = None;
+        }
+        let _ = self.snap_fast_forward_controllers();
+    }
+
+    /// Complete timer-driven cutscene state that fast-forward treats as
+    /// elapsed: capture timers, fade/camera transitions, door transitions,
+    /// finite scripted controllers, and now-complete `UUComplete` controls.
+    fn finish_fast_forward_timers(&mut self) -> bool {
+        let mut changed = false;
+        if !self.presentation.active_captures.is_empty() {
+            let keys: Vec<String> = self.presentation.active_captures.keys().cloned().collect();
+            self.presentation.active_captures.clear();
+            for key in keys {
+                self.animations.finish_capture(&key);
+                if let Ok(character) = self.entities.character_by_name_mut(&key) {
+                    let _ = character.ai.animation.take();
+                }
+            }
+            changed = true;
+        }
+        if self.presentation.fade.active {
+            self.presentation.fade.complete();
+            changed = true;
+        }
+        if self.presentation.camera.moving {
+            self.presentation.camera.complete_move();
+            changed = true;
+        }
+        if self.settle_fast_forward_doors() {
+            changed = true;
+        }
+        if self.snap_fast_forward_controllers() {
+            changed = true;
+        }
+        let pending_before = self.dialogue.pending_control_names().len();
+        self.complete_finished_control_actions();
+        if self.dialogue.pending_control_names().len() != pending_before {
+            changed = true;
+        }
+        if changed {
+            self.apply_pending_flag_sets();
+        }
+        changed
+    }
+
+    fn fast_forward_control_scope(&self) -> BTreeSet<String> {
+        let mut scope = BTreeSet::new();
+        for key in self.presentation.active_captures.keys() {
+            scope.insert(key.to_ascii_lowercase());
+        }
+        for name in self.dialogue.pending_control_names() {
+            scope.insert(name.to_ascii_lowercase());
+        }
+        scope.extend(self.pending_job_touched.iter().cloned());
+        scope.extend(self.cutscene_fast_forward_touched.iter().cloned());
+        if self.player_script_controlled() {
+            scope.insert("p".to_owned());
+        }
+        scope
+    }
+
+    /// Snap remaining finite `MoveTo` and non-follow `LookAt` controllers for
+    /// actors touched by the cutscene. Unrelated ambient actors and persistent
+    /// follow/attack/engage controllers stay intact.
+    pub(crate) fn snap_fast_forward_controllers(&mut self) -> bool {
+        let scope = self.fast_forward_control_scope();
+        if scope.is_empty() {
+            return false;
+        }
+        let actor_ids: Vec<ActorId> = self
+            .ai
+            .actors()
+            .filter(|actor| scope.contains(&actor.script_name.to_ascii_lowercase()))
+            .map(|actor| actor.id)
+            .collect();
+        let mut changed = false;
+        let mut changed_actors = Vec::new();
+
+        // MoveTo first so LookAt targets use settled positions.
+        for actor_id in &actor_ids {
+            let Some(actor) = self.ai.actor(*actor_id) else {
+                continue;
+            };
+            if !actor
+                .controllers
+                .iter()
+                .any(|controller| matches!(controller.kind, crate::ai::ControllerKind::MoveTo(_)))
+            {
+                continue;
+            }
+            let controllers = actor.controllers.clone();
+            let mut position = actor.position;
+            let mut facing = actor.facing;
+            let mut kept = Vec::with_capacity(controllers.len());
+            let mut removed = false;
+            let mut transform_changed = false;
+            for controller in controllers {
+                match controller.kind {
+                    crate::ai::ControllerKind::MoveTo(move_to) => {
+                        removed = true;
+                        let old_position = position;
+                        let old_facing = facing;
+                        let destination = move_to.destination;
+                        let reachable = if move_to.movement.path_failed {
+                            false
+                        } else if move_to.movement.path.is_some() {
+                            true
+                        } else {
+                            self.world.as_ref().is_some_and(|world| {
+                                let to =
+                                    (destination.x.round() as i32, destination.y.round() as i32);
+                                if !world.walkable_for_actor_at(to.0, to.1) {
+                                    return false;
+                                }
+                                for step in 1..=32 {
+                                    let t = step as f32 / 32.0;
+                                    let x = old_position.x + (destination.x - old_position.x) * t;
+                                    let y = old_position.y + (destination.y - old_position.y) * t;
+                                    if !world
+                                        .walkable_for_actor_at(x.round() as i32, y.round() as i32)
+                                    {
+                                        return false;
+                                    }
+                                }
+                                true
+                            })
+                        };
+                        if reachable {
+                            position = destination;
+                            if let Some(angle) =
+                                move_to.face_angle.filter(|angle| angle.is_finite())
+                            {
+                                facing = crate::ai::normalize_angle(angle);
+                            } else if old_position.distance(destination) > 1.0e-6 {
+                                facing = crate::ai::angle_to(old_position, destination);
+                            }
+                            if old_position.distance(position) > 1.0e-6
+                                || crate::ai::normalize_angle(old_facing - facing).abs() > 1.0e-6
+                            {
+                                transform_changed = true;
+                            }
+                        }
+                    }
+                    _ => kept.push(controller),
+                }
+            }
+            if removed {
+                if let Some(actor) = self.ai.actor_mut(*actor_id) {
+                    actor.position = position;
+                    actor.facing = facing;
+                    actor.velocity = WorldPoint::ZERO;
+                    actor.controllers = kept;
+                }
+                if transform_changed {
+                    changed = true;
+                    changed_actors.push(*actor_id);
+                }
+            }
+        }
+
+        // Then apply finite LookAt controllers using the updated positions.
+        let mut look_updates: Vec<(ActorId, f32, Vec<crate::ai::Controller>, bool)> = Vec::new();
+        for actor_id in &actor_ids {
+            let Some(actor) = self.ai.actor(*actor_id) else {
+                continue;
+            };
+            if !actor.controllers.iter().any(|controller| {
+                matches!(
+                    &controller.kind,
+                    crate::ai::ControllerKind::LookAt(look) if !look.follow
+                )
+            }) {
+                continue;
+            }
+            let mut facing = actor.facing;
+            let mut kept = Vec::with_capacity(actor.controllers.len());
+            let mut removed = false;
+            let mut facing_changed = false;
+            for controller in actor.controllers.clone() {
+                match controller.kind {
+                    crate::ai::ControllerKind::LookAt(look) if !look.follow => {
+                        removed = true;
+                        let point = match look.target {
+                            crate::ai::LookAtTarget::Point(point) => Some(point),
+                            crate::ai::LookAtTarget::Actor(target_id) => self
+                                .ai
+                                .actor(target_id)
+                                .filter(|target| target.alive)
+                                .map(|target| target.position),
+                        };
+                        if let Some(point) = point {
+                            if point.is_finite() && actor.position.distance_sq(point) > 1.0e-8 {
+                                let next = crate::ai::angle_to(actor.position, point);
+                                if crate::ai::normalize_angle(facing - next).abs() > 1.0e-6 {
+                                    facing_changed = true;
+                                }
+                                facing = next;
+                            }
+                        }
+                    }
+                    _ => kept.push(controller),
+                }
+            }
+            if removed {
+                look_updates.push((*actor_id, facing, kept, facing_changed));
+            }
+        }
+        for (actor_id, facing, kept, facing_changed) in look_updates {
+            if let Some(actor) = self.ai.actor_mut(actor_id) {
+                actor.facing = crate::ai::normalize_angle(facing);
+                actor.velocity = WorldPoint::ZERO;
+                actor.controllers = kept;
+            }
+            if facing_changed {
+                changed = true;
+                changed_actors.push(actor_id);
+            }
+        }
+
+        if changed {
+            let character_ids: Vec<CharacterId> = changed_actors
+                .iter()
+                .filter_map(|actor_id| {
+                    self.ai_actor_for_character
+                        .iter()
+                        .find(|(_, linked)| *linked == actor_id)
+                        .map(|(character_id, _)| *character_id)
+                })
+                .collect();
+            for character_id in character_ids {
+                self.mark_character_discontinuity(character_id);
+            }
+            self.mirror_ai_to_entities();
+        }
+        changed
+    }
+
+    fn settle_fast_forward_doors(&mut self) -> bool {
+        let door_ids: Vec<_> = self
+            .entities
+            .doors()
+            .filter(|door| door.state.is_transitional())
+            .map(|door| door.id)
+            .collect();
+        let mut completions = Vec::new();
+        for door_id in door_ids {
+            let transition = self.entities.door_mut(door_id).ok().and_then(|door| {
+                door.settle_transition()
+                    .map(|state| (door.name.clone(), state))
+            });
+            if let Some((name, state)) = transition {
+                completions.push((door_id, name, state));
+            }
+        }
+        let changed = !completions.is_empty();
+        for (door_id, name, state) in completions {
+            self.pending_events.push(SessionEvent::DoorTransition {
+                door_id,
+                name,
+                state,
+            });
+        }
+        changed
+    }
+
+    fn settle_fast_forward_door(&mut self, name: &str) -> bool {
+        let door_id = if let Some(level) = self.active_level() {
+            self.entities
+                .door_by_map_name(&level, name)
+                .ok()
+                .map(|door| door.id)
+        } else {
+            None
+        }
+        .or_else(|| {
+            let doors = self.entities.doors_named(name);
+            if doors.len() == 1 {
+                Some(doors[0].id)
+            } else {
+                None
+            }
+        });
+        let Some(door_id) = door_id else {
+            return false;
+        };
+        let transition = self.entities.door_mut(door_id).ok().and_then(|door| {
+            door.settle_transition()
+                .map(|state| (door.name.clone(), state))
+        });
+        if let Some((door_name, state)) = transition {
+            self.pending_events.push(SessionEvent::DoorTransition {
+                door_id,
+                name: door_name,
+                state,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pop_next_scheduled_notification_fast(&mut self) -> Option<String> {
+        if self.presentation.scheduled_notifications.is_empty() {
+            return None;
+        }
+        let mut best = 0usize;
+        for index in 1..self.presentation.scheduled_notifications.len() {
+            if self.presentation.scheduled_notifications[index].due_ms
+                < self.presentation.scheduled_notifications[best].due_ms
+            {
+                best = index;
+            }
+        }
+        let notification = self.presentation.scheduled_notifications.remove(best);
+        self.presentation
+            .fired_notifications
+            .push(notification.vig.clone());
+        if self.presentation.fired_notifications.len() > 256 {
+            let drain = self.presentation.fired_notifications.len() - 256;
+            self.presentation.fired_notifications.drain(0..drain);
+        }
+        Some(notification.vig)
+    }
+
+    fn fire_notification_vig_fast(&mut self, vig: &str) {
+        self.vm.set_call_depth(0);
+        if self.run_vig_now(vig).is_err() {
+            self.cutscene_skip_incomplete = true;
+        }
     }
 
     /// Complete a pending character control action (`UUComplete`).
@@ -2237,6 +3254,7 @@ impl GameSession {
             .with_timing(timing)
             .with_language(language)
             .with_choice_layout(layout);
+        self.vig_trigger_counts.clear();
     }
 
     // ------------------------------------------------------------------
@@ -2534,11 +3552,17 @@ impl GameSession {
                 "a script job is already pending".to_owned(),
             ));
         }
+        if !self.cutscene_fast_forward {
+            self.pending_job_touched.clear();
+        }
         self.pending_wait = None;
         self.vm.reset_stats();
         let mut cursor = self.vm.start_body(body);
         match self.resume_cursor_job(&mut cursor, script_file, block_name) {
-            Ok(StepOutcome::Completed) => Ok(true),
+            Ok(StepOutcome::Completed) => {
+                self.pending_job_touched.clear();
+                Ok(true)
+            }
             Ok(StepOutcome::Yielded) => {
                 self.pending_job = Some(PendingScriptJob {
                     cursor,
@@ -2558,10 +3582,23 @@ impl GameSession {
         block_name: &str,
     ) -> Result<StepOutcome, SessionError> {
         let mut vm = std::mem::take(&mut self.vm);
+        let loops_before = vm.stats().loops_truncated;
         let result = {
             let mut host = SessionScriptHost::new(self);
             vm.resume(cursor, &mut host)
         };
+        let truncated = vm.stats().loops_truncated > loops_before;
+        self.active_script_variables = None;
+        if truncated && self.cutscene_fast_forward {
+            self.script_errors.push(ScriptErrorRecord {
+                script: script_file.to_owned(),
+                block: block_name.to_owned(),
+                line: 0,
+                command: None,
+                message: "fast-forward loop iteration limit truncated WHILE loop".to_owned(),
+            });
+            self.cutscene_skip_incomplete = true;
+        }
         if let Err(error) = &result {
             vm.abort_cursor(cursor);
             self.script_errors.push(ScriptErrorRecord {
@@ -2571,6 +3608,9 @@ impl GameSession {
                 command: error.command.clone(),
                 message: error.message.clone(),
             });
+            if self.cutscene_fast_forward {
+                self.cutscene_skip_incomplete = true;
+            }
         }
         self.vm = vm;
         self.apply_pending_flag_sets();
@@ -2591,7 +3631,7 @@ impl GameSession {
             }
             Some(PendingWait::Ticks { remaining }) => *remaining == 0,
             Some(PendingWait::Clock { deadline_ms }) => {
-                self.script_abort || self.clock_ms() >= *deadline_ms
+                self.script_abort || self.script_clock_ms() >= *deadline_ms
             }
             Some(PendingWait::Fade) => !self.presentation.fade.active,
             Some(PendingWait::Camera) => !self.presentation.camera.moving,
@@ -2815,7 +3855,10 @@ impl GameSession {
         self.pending_wait = None;
         let result = self.resume_cursor_job(&mut job.cursor, &job.script_file, &job.block);
         match result {
-            Ok(StepOutcome::Completed) => Ok(()),
+            Ok(StepOutcome::Completed) => {
+                self.pending_job_touched.clear();
+                Ok(())
+            }
             Ok(StepOutcome::Yielded) => {
                 self.pending_job = Some(job);
                 Ok(())
@@ -2832,6 +3875,7 @@ impl GameSession {
             }
             match self.evaluate_condition(&vig.condition) {
                 Ok(true) => {
+                    self.record_vig_trigger(&vig.name);
                     let _ = self.execute_block_job(&vig.body, &vig.script_file, &vig.name);
                 }
                 Ok(false) => {}
@@ -2855,6 +3899,7 @@ impl GameSession {
             let mut host = SessionScriptHost::new(self);
             vm.evaluate(condition, &mut host)
         };
+        self.active_script_variables = None;
         self.vm = vm;
         result
     }
@@ -2871,6 +3916,7 @@ impl GameSession {
         else {
             return Ok(false);
         };
+        self.record_vig_trigger(&vig.name);
         self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
         Ok(true)
     }
@@ -2889,6 +3935,7 @@ impl GameSession {
         if !self.evaluate_condition(&vig.condition)? {
             return Ok(false);
         }
+        self.record_vig_trigger(&vig.name);
         self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
         Ok(true)
     }

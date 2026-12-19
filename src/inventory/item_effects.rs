@@ -442,8 +442,9 @@ impl ItemEffectRuntime {
             } else {
                 0.5
             };
-            let event = self.apply_status(owner, name, strength, duration_ms);
-            events.push(event);
+            if let Some(event) = self.try_apply_status(owner, name, strength, duration_ms) {
+                events.push(event);
+            }
         }
 
         // Drunk/booze state helper (`0x47e084`).
@@ -588,13 +589,14 @@ impl ItemEffectRuntime {
             self.record(&event);
             events.push(event);
             if let Some(status_name) = spell_status_name(spell) {
-                let event = self.apply_status(
+                if let Some(event) = self.try_apply_status(
                     owner,
                     status_name,
                     strength,
                     seconds_to_ms(DEFAULT_TIMED_DURATION_SECONDS),
-                );
-                events.push(event);
+                ) {
+                    events.push(event);
+                }
             }
         }
 
@@ -636,13 +638,16 @@ impl ItemEffectRuntime {
     }
 
     /// Apply a status entry, refreshing an existing same-owner/name slot.
-    pub fn apply_status(
+    ///
+    /// Returns `None` without recording a `StatusApplied` event when the
+    /// 32-slot status array is full and no matching slot exists to refresh.
+    pub fn try_apply_status(
         &mut self,
         owner: &str,
         name: &str,
         strength: f32,
         duration_ms: u64,
-    ) -> ItemEffectEvent {
+    ) -> Option<ItemEffectEvent> {
         if let Some(existing) = self.statuses.iter_mut().find(|status| {
             status.owner.eq_ignore_ascii_case(owner) && status.name.eq_ignore_ascii_case(name)
         }) {
@@ -657,6 +662,8 @@ impl ItemEffectRuntime {
                 duration_ms,
                 remaining_ms: duration_ms,
             });
+        } else {
+            return None;
         }
         let event = ItemEffectEvent::StatusApplied {
             owner: owner.to_owned(),
@@ -664,7 +671,29 @@ impl ItemEffectRuntime {
             duration_ms,
         };
         self.record(&event);
-        event
+        Some(event)
+    }
+
+    /// Compatibility wrapper for callers that ignore status capacity.
+    ///
+    /// Source callers that record or forward events must use
+    /// [`ItemEffectRuntime::try_apply_status`] and handle `None`. This wrapper
+    /// keeps the historical `ItemEffectEvent` signature for external tests,
+    /// but when the 32-slot status array is full it returns an unrecorded
+    /// `StatusApplied` value. Do not push that return value into event streams.
+    pub fn apply_status(
+        &mut self,
+        owner: &str,
+        name: &str,
+        strength: f32,
+        duration_ms: u64,
+    ) -> ItemEffectEvent {
+        self.try_apply_status(owner, name, strength, duration_ms)
+            .unwrap_or_else(|| ItemEffectEvent::StatusApplied {
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+                duration_ms,
+            })
     }
 
     /// Add an affliction. Returns `None` when the safe capacity is reached.
@@ -839,6 +868,50 @@ impl ItemEffectRuntime {
         })
     }
 
+    /// Remove every active status matching `owner` and `name`
+    /// (case-insensitive). Returns true when at least one entry was removed.
+    pub fn remove_status(&mut self, owner: &str, name: &str) -> bool {
+        let mut removed = Vec::new();
+        self.statuses.retain(|status| {
+            let matches =
+                status.owner.eq_ignore_ascii_case(owner) && status.name.eq_ignore_ascii_case(name);
+            if matches {
+                removed.push((status.owner.clone(), status.name.clone()));
+            }
+            !matches
+        });
+        for (owner, name) in &removed {
+            let event = ItemEffectEvent::StatusExpired {
+                owner: owner.clone(),
+                name: name.clone(),
+            };
+            self.record(&event);
+        }
+        !removed.is_empty()
+    }
+
+    /// Remove all active statuses owned by `owner` and return how many were
+    /// removed.
+    pub fn clear_statuses(&mut self, owner: &str) -> usize {
+        let mut removed = Vec::new();
+        self.statuses.retain(|status| {
+            if status.owner.eq_ignore_ascii_case(owner) {
+                removed.push((status.owner.clone(), status.name.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        for (owner, name) in &removed {
+            let event = ItemEffectEvent::StatusExpired {
+                owner: owner.clone(),
+                name: name.clone(),
+            };
+            self.record(&event);
+        }
+        removed.len()
+    }
+
     /// Active afflictions.
     pub fn afflictions(&self) -> &[AfflictionEffect] {
         &self.afflictions
@@ -849,6 +922,49 @@ impl ItemEffectRuntime {
         self.afflictions.iter().any(|affliction| {
             affliction.owner.eq_ignore_ascii_case(owner) && affliction.kind == kind
         })
+    }
+
+    /// Remove every active affliction of `kind` owned by `owner`. Returns true
+    /// when at least one entry was removed.
+    pub fn remove_affliction(&mut self, owner: &str, kind: AfflictionKind) -> bool {
+        let mut removed = Vec::new();
+        self.afflictions.retain(|affliction| {
+            let matches = affliction.owner.eq_ignore_ascii_case(owner) && affliction.kind == kind;
+            if matches {
+                removed.push((affliction.owner.clone(), affliction.kind));
+            }
+            !matches
+        });
+        for (owner, kind) in &removed {
+            let event = ItemEffectEvent::AfflictionRemoved {
+                owner: owner.clone(),
+                kind: *kind,
+            };
+            self.record(&event);
+        }
+        !removed.is_empty()
+    }
+
+    /// Remove all active afflictions owned by `owner` and return how many were
+    /// removed.
+    pub fn clear_afflictions(&mut self, owner: &str) -> usize {
+        let mut removed = Vec::new();
+        self.afflictions.retain(|affliction| {
+            if affliction.owner.eq_ignore_ascii_case(owner) {
+                removed.push((affliction.owner.clone(), affliction.kind));
+                false
+            } else {
+                true
+            }
+        });
+        for (owner, kind) in &removed {
+            let event = ItemEffectEvent::AfflictionRemoved {
+                owner: owner.clone(),
+                kind: *kind,
+            };
+            self.record(&event);
+        }
+        removed.len()
     }
 
     /// Armed bombs in arm order.
