@@ -5,11 +5,11 @@
 
 ## Subagents
 
-Use subagents for independent research, exploration, and verification tasks.
-Give each subagent a clear scope and the context it needs.
+Do all implementation, research, and verification work with concurrent subagents.
 Run independent subagents in parallel when their work does not overlap.
+Give each subagent a clear scope, file set, and the context it needs.
 Keep edits to shared files in the main agent, or give each subagent a separate file set.
-The main agent checks all subagent output before it integrates, commits, or reports results.
+The main agent coordinates, checks all subagent output, and integrates changes before it commits or reports results.
 
 ## Original game runs
 
