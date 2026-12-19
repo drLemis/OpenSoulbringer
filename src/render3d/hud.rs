@@ -126,6 +126,45 @@ pub const CURSOR_SOURCE_PIXELS: [f32; 4] = [2.0, 130.0, 19.0, 147.0];
 /// Reference cursor destination top-left in 640x480 pixels.
 pub const CURSOR_DEST: [f32; 2] = [310.0, 93.0];
 
+/// Movement-click sparkle uses the original cursor page (`tpage82.bin`,
+/// material slot `0x52`) 32x32 cell grid.
+pub const CLICK_SPARKLE_PAGE: u32 = 0x52;
+/// Number of frames in the ring sequence (two rows of eight 32x32 cells).
+pub const CLICK_SPARKLE_FRAME_COUNT: usize = 16;
+/// Source cell edge in `tpage82.bin` pixels.
+pub const CLICK_SPARKLE_CELL_SIZE: f32 = 32.0;
+/// First source row of the ring sequence in `tpage82.bin` (`192..=255`).
+pub const CLICK_SPARKLE_FIRST_ROW: f32 = 192.0;
+/// Rendered sparkle quad size in 640x480 canvas units.
+pub const CLICK_SPARKLE_DEST_SIZE: f32 = 32.0;
+
+/// Inclusive source pixel rectangle for one frame of the `tpage82.bin` ring
+/// sequence (rows 6-7, frames ordered left-to-right then top-to-bottom).
+pub fn click_sparkle_source_pixels(frame: usize) -> Option<[f32; 4]> {
+    if frame >= CLICK_SPARKLE_FRAME_COUNT {
+        return None;
+    }
+    let col = (frame % 8) as f32;
+    let row = (frame / 8) as f32;
+    let x = col * CLICK_SPARKLE_CELL_SIZE;
+    let y = CLICK_SPARKLE_FIRST_ROW + row * CLICK_SPARKLE_CELL_SIZE;
+    Some([
+        x,
+        y,
+        x + CLICK_SPARKLE_CELL_SIZE - 1.0,
+        y + CLICK_SPARKLE_CELL_SIZE - 1.0,
+    ])
+}
+
+/// One active movement-click sparkle drawn by the HUD/cursor pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudClickSparkle {
+    /// Center in 640x480 canvas units (projected clicked ground point).
+    pub center: [f32; 2],
+    /// Frame index in `0..CLICK_SPARKLE_FRAME_COUNT`.
+    pub frame: usize,
+}
+
 /// Compass source rectangle in `data/tpage89.b16` (inclusive pixels).
 pub const COMPASS_SOURCE_PIXELS: [f32; 4] = [12.0, 12.0, 51.0, 51.0];
 /// Compass overlay destination rectangle in 640x480 pixels.
@@ -286,6 +325,8 @@ pub struct HudState {
     pub messages: Vec<HudMessageState>,
     /// Cursor top-left position in 640x480 canvas units; `None` hides the cursor.
     pub cursor: Option<[f32; 2]>,
+    /// Movement-click ring sparkle at the clicked ground point, when active.
+    pub sparkle: Option<HudClickSparkle>,
     /// Draw the `0x59` compass overlay sprite.
     pub compass: bool,
     /// Compass needle heading in radians clockwise from screen up.
@@ -310,6 +351,7 @@ impl HudState {
             weapon: Some(HudWeapon::reference_sword()),
             messages: Vec::new(),
             cursor: Some(CURSOR_DEST),
+            sparkle: None,
             compass: true,
             compass_needle: 0.0,
             sidebar: None,
@@ -329,6 +371,7 @@ impl HudState {
             weapon: None,
             messages: Vec::new(),
             cursor: None,
+            sparkle: None,
             compass: true,
             compass_needle: 0.0,
             sidebar: None,
@@ -854,10 +897,7 @@ fn draw_hud_combo_editor(
     assets: &HudAssets,
     editor: &HudComboEditor,
 ) -> Result<(), Render3dError> {
-    renderer.draw_ui_rect(
-        Rect::new(0.0, 0.0, 640.0, 480.0),
-        Color::rgba(0, 0, 0, 170),
-    )?;
+    renderer.draw_ui_rect(Rect::new(0.0, 0.0, 640.0, 480.0), Color::rgba(0, 0, 0, 170))?;
     let panel = Rect::new(64.0, 40.0, 512.0, 400.0);
     draw_ui_box(
         renderer,
@@ -948,7 +988,12 @@ fn draw_hud_combo_editor(
     }
     if let Some(loop_start) = editor.loop_start {
         renderer.draw_ui_rect(
-            Rect::new(panel.x + 4.0, panel.y + 74.0 + loop_start as f32 * 19.0, 3.0, 11.0),
+            Rect::new(
+                panel.x + 4.0,
+                panel.y + 74.0 + loop_start as f32 * 19.0,
+                3.0,
+                11.0,
+            ),
             Color::rgb(236, 190, 64),
         )?;
     }
@@ -957,7 +1002,12 @@ fn draw_hud_combo_editor(
         assets,
         FontRole::Tooltip,
         &editor.footer,
-        Rect::new(panel.x + 12.0, panel.y + panel.height - 32.0, panel.width - 24.0, 26.0),
+        Rect::new(
+            panel.x + 12.0,
+            panel.y + panel.height - 32.0,
+            panel.width - 24.0,
+            26.0,
+        ),
         Color::rgb(220, 214, 190),
     )?;
     Ok(())
@@ -1069,6 +1119,27 @@ pub fn draw_hud(
 
     if let Some(editor) = state.combo_editor.as_ref() {
         draw_hud_combo_editor(renderer, assets, editor)?;
+    }
+
+    // Movement-click ring sparkle from the cursor page (drawn under the
+    // cursor arrow so the pointer stays readable over the effect).
+    if let (Some(sparkle), Some(texture)) = (state.sparkle, assets.cursor_texture) {
+        if let Some(source) = click_sparkle_source_pixels(sparkle.frame) {
+            let half = CLICK_SPARKLE_DEST_SIZE * 0.5;
+            let dest = Rect::new(
+                sparkle.center[0] - half,
+                sparkle.center[1] - half,
+                CLICK_SPARKLE_DEST_SIZE,
+                CLICK_SPARKLE_DEST_SIZE,
+            );
+            let state = DrawState::new(
+                BlendState::STRAIGHT_ALPHA,
+                CompareFunction::Always,
+                false,
+                AlphaTest::GREATER_ZERO,
+            );
+            draw_textured_pixel_quad(renderer, texture, dest, inclusive_uv(source), state)?;
+        }
     }
 
     // Cursor arrow.

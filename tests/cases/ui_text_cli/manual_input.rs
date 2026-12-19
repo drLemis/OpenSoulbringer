@@ -1,15 +1,18 @@
 //! Manual LMB click/hold movement and pointer hit-testing tests.
 
 use crate::common::Fixture;
+use opensoulbringer::app::common::cursor_to_canvas;
+use opensoulbringer::app::input::{CursorDragState, CursorVisibilityState, PointerCaptureState};
 use opensoulbringer::app::terrain::project_world_position;
 use opensoulbringer::app::window::{
-    LmbWorldHover, canvas_to_output_point, click_move_step, execute_world_context_click,
-    is_double_click, player_click_step, player_keyboard_step, screen_to_ground_point,
-    world_hover_at_cursor,
+    LmbWorldHover, MoveClickSparkle, WorldClickOutcome, canvas_to_output_point, click_move_step,
+    click_sparkle_canvas_position, execute_world_context_click, is_double_click,
+    movement_click_sparkle_point, over_hud_canvas, player_click_step, player_keyboard_step,
+    screen_to_ground_point, world_hover_at_cursor,
 };
 use opensoulbringer::entity::{Alignment, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::default_camera;
-use opensoulbringer::renderer::output_to_ui_point;
+use opensoulbringer::renderer::{PresentOptions, output_to_ui_point};
 use opensoulbringer::session::{GameSession, SessionConfig};
 use std::time::{Duration, Instant};
 
@@ -207,6 +210,182 @@ fn double_click_window_classifies_ground_clicks() {
         (140.0, 100.0)
     ));
     assert!(!is_double_click(None, now, (100.0, 100.0)));
+}
+
+#[test]
+fn rmb_drag_keeps_cursor_stationary_across_render_sizes_and_capture_transitions() {
+    let present_options = [
+        PresentOptions::default(),
+        PresentOptions {
+            keep_aspect: true,
+            ..PresentOptions::default()
+        },
+        PresentOptions {
+            integer_scale: true,
+            ..PresentOptions::default()
+        },
+    ];
+    for (width, height) in [(640u32, 480u32), (1280, 720), (1024, 600), (1920, 1080)] {
+        for options in present_options {
+            let start_physical = (width as f64 * 0.4, height as f64 * 0.35);
+            let start_canvas =
+                cursor_to_canvas(start_physical, (640, 480), (width, height), options);
+            let mut drag = CursorDragState::new();
+            let mut cursor_canvas = (0.0, 0.0);
+            let first = drag.on_cursor_moved(start_physical, start_canvas);
+            if first.applied {
+                cursor_canvas = start_canvas;
+            }
+            assert!(first.applied);
+            assert_eq!(first.warp_to, None);
+
+            // Pressing RMB freezes the software cursor at its current spot.
+            assert!(drag.set_rmb_down(true));
+            for step in 1..=4 {
+                let physical = (
+                    start_physical.0 + step as f64 * 37.0,
+                    start_physical.1 - step as f64 * 19.0,
+                );
+                let mapped = cursor_to_canvas(physical, (640, 480), (width, height), options);
+                let outcome = drag.on_cursor_moved(physical, mapped);
+                assert!(
+                    !outcome.applied,
+                    "RMB drag must ignore cursor moves at {width}x{height}"
+                );
+                assert_eq!(
+                    outcome.warp_to,
+                    Some(start_physical),
+                    "the OS pointer must be restored to the RMB anchor"
+                );
+                assert_eq!(cursor_canvas, start_canvas);
+            }
+
+            // Capture and visibility follow focus/drag transitions cleanly.
+            let mut capture = PointerCaptureState::new(true);
+            assert!(capture.update(true, true, true, false));
+            let mut visibility = CursorVisibilityState::new();
+            assert_eq!(visibility.update(true, true, capture.active()), Some(false));
+            assert!(!capture.update(false, true, true, false));
+            assert_eq!(visibility.update(false, true, capture.active()), Some(true));
+            assert!(capture.update(true, true, true, false));
+            assert_eq!(visibility.update(true, false, false), None);
+            assert!(capture.release());
+            assert!(!capture.active());
+
+            // Releasing RMB keeps the cursor frozen; the synthetic warp back
+            // to the anchor also maps to the same canvas position.
+            assert!(!drag.set_rmb_down(false));
+            let anchor_map = cursor_to_canvas(start_physical, (640, 480), (width, height), options);
+            let at_anchor = drag.on_cursor_moved(start_physical, anchor_map);
+            assert!(at_anchor.applied);
+            if at_anchor.applied {
+                cursor_canvas = anchor_map;
+            }
+            assert_eq!(cursor_canvas, start_canvas);
+
+            // Normal cursor movement resumes after release.
+            let next_physical = (start_physical.0 + 48.0, start_physical.1 + 12.0);
+            let next_canvas = cursor_to_canvas(next_physical, (640, 480), (width, height), options);
+            let after_release = drag.on_cursor_moved(next_physical, next_canvas);
+            assert!(after_release.applied);
+            assert_eq!(after_release.warp_to, None);
+        }
+    }
+
+    // Disabled pointer capture never activates and never issues grabs.
+    let mut disabled = PointerCaptureState::new(false);
+    assert!(!disabled.update(true, true, true, false));
+    let mut visibility = CursorVisibilityState::new();
+    assert_eq!(visibility.update(true, true, false), Some(false));
+    assert_eq!(visibility.update(true, false, false), Some(true));
+    assert_eq!(visibility.update(true, true, true), Some(false));
+    assert_eq!(visibility.update(true, true, false), None);
+}
+
+#[test]
+fn movement_click_sparkle_is_deterministic_and_skips_hud_and_non_move_clicks() {
+    let mut sparkle = MoveClickSparkle::new([220.0, 310.0], [123.0, 234.0]);
+    assert_eq!(sparkle.ground(), [220.0, 310.0]);
+    assert_eq!(sparkle.canvas(), [123.0, 234.0]);
+    assert_eq!(sparkle.frame(), Some(0));
+    for expected in 1..16usize {
+        assert!(sparkle.advance_tick());
+        assert_eq!(sparkle.frame(), Some(expected));
+    }
+    assert!(!sparkle.advance_tick());
+    assert_eq!(sparkle.frame(), None);
+    assert_eq!(sparkle.elapsed_ticks(), 16);
+
+    let ground = [210.0, 130.0];
+    assert_eq!(
+        movement_click_sparkle_point(
+            (100.0, 100.0),
+            &WorldClickOutcome::MoveToLocation,
+            Some(ground)
+        ),
+        Some(ground)
+    );
+    // Coarse HUD region, defensive cursor region, non-move outcomes, invalid
+    // ground points, and missing ground points never spawn a sparkle.
+    assert!(over_hud_canvas((600.0, 100.0)));
+    assert!(over_hud_canvas((100.0, 450.0)));
+    assert!(!over_hud_canvas((100.0, 100.0)));
+    assert_eq!(
+        movement_click_sparkle_point(
+            (600.0, 100.0),
+            &WorldClickOutcome::MoveToLocation,
+            Some(ground)
+        ),
+        None
+    );
+    assert_eq!(
+        movement_click_sparkle_point(
+            (100.0, 450.0),
+            &WorldClickOutcome::MoveToLocation,
+            Some(ground)
+        ),
+        None
+    );
+    for outcome in [
+        WorldClickOutcome::Disabled,
+        WorldClickOutcome::BlockedInvalidTarget,
+        WorldClickOutcome::NoTarget,
+    ] {
+        assert_eq!(
+            movement_click_sparkle_point((100.0, 100.0), &outcome, Some(ground)),
+            None
+        );
+    }
+    assert_eq!(
+        movement_click_sparkle_point((100.0, 100.0), &WorldClickOutcome::MoveToLocation, None),
+        None
+    );
+    assert_eq!(
+        movement_click_sparkle_point(
+            (100.0, 100.0),
+            &WorldClickOutcome::MoveToLocation,
+            Some([f32::NAN, 1.0])
+        ),
+        None
+    );
+
+    // Projected sparkle center tracks the clicked ground point at any render
+    // size and round-trips to the same canvas position as direct projection.
+    let fixture = Fixture::new();
+    let session = session(&fixture, 106);
+    let world = session.map().expect("world");
+    let camera = default_camera(world);
+    let ground = [200.0, 100.0];
+    let z = world.height_at(ground[0] as i32, ground[1] as i32).unwrap() as f32;
+    for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
+        let projected = project_world_position(camera, (width, height), [ground[0], ground[1], z])
+            .expect("project ground");
+        let expected = output_to_ui_point(projected[0], projected[1], width, height);
+        let actual = click_sparkle_canvas_position(camera, (width, height), ground, z)
+            .expect("sparkle canvas point");
+        assert!((actual[0] - expected.0).abs() < 1e-3);
+        assert!((actual[1] - expected.1).abs() < 1e-3);
+    }
 }
 
 #[test]

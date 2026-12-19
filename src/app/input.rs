@@ -1123,6 +1123,170 @@ impl PointerCaptureState {
     }
 }
 
+/// Outcome of one winit cursor-position update.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CursorMoveOutcome {
+    /// Whether the mapped canvas position should replace the software cursor.
+    pub applied: bool,
+    /// Physical cursor position to restore while the RMB drag is active.
+    pub warp_to: Option<(f64, f64)>,
+}
+
+/// Software cursor position tracker with original RMB-drag freezing.
+///
+/// The original game keeps the cursor block fixed while the right mouse
+/// button drags the camera (`SetCursorPos` restores the pre-update X/Y on
+/// every frame where button byte 1 is held). The relative `DeviceEvent`
+/// mouse motion still drives camera yaw/pitch. This tracker mirrors that
+/// behavior: cursor moves are ignored while RMB is held, and the OS pointer
+/// is warped back to the anchor captured on RMB press so releasing the drag
+/// does not make the software cursor jump to a moved OS pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CursorDragState {
+    rmb_dragging: bool,
+    last_physical: Option<(f64, f64)>,
+    anchor_physical: Option<(f64, f64)>,
+}
+
+impl CursorDragState {
+    /// Initial state: no drag, no known physical position.
+    pub const fn new() -> Self {
+        Self {
+            rmb_dragging: false,
+            last_physical: None,
+            anchor_physical: None,
+        }
+    }
+
+    /// True while RMB camera dragging freezes the software cursor.
+    pub const fn rmb_dragging(&self) -> bool {
+        self.rmb_dragging
+    }
+
+    /// Physical position recorded on RMB press, used to warp the OS pointer.
+    pub const fn rmb_anchor_physical(&self) -> Option<(f64, f64)> {
+        self.anchor_physical
+    }
+
+    /// Last physical position reported by a cursor event.
+    pub const fn last_physical(&self) -> Option<(f64, f64)> {
+        self.last_physical
+    }
+
+    /// Set RMB drag state. Pressing captures the last known physical cursor
+    /// position as the warp anchor; releasing clears the anchor but keeps the
+    /// frozen software cursor position untouched.
+    pub fn set_rmb_down(&mut self, down: bool) -> bool {
+        if down {
+            if !self.rmb_dragging {
+                self.rmb_dragging = true;
+                self.anchor_physical = self.last_physical;
+            }
+        } else if self.rmb_dragging {
+            self.rmb_dragging = false;
+            self.anchor_physical = None;
+        }
+        self.rmb_dragging
+    }
+
+    /// Release drag state on focus loss, screen open, or scene transition.
+    pub fn cancel_drag(&mut self) {
+        self.rmb_dragging = false;
+        self.anchor_physical = None;
+    }
+
+    /// Process one cursor move. `physical` is the window position and
+    /// `mapped_canvas` is the result of mapping it through `cursor_to_canvas`.
+    ///
+    /// While RMB drag is active the canvas position is left unchanged and the
+    /// returned `warp_to` asks the window to restore the physical anchor.
+    pub fn on_cursor_moved(
+        &mut self,
+        physical: (f64, f64),
+        mapped_canvas: (f32, f32),
+    ) -> CursorMoveOutcome {
+        self.last_physical = Some(physical);
+        if self.rmb_dragging {
+            let warp_to = self.anchor_physical.and_then(|anchor| {
+                let moved =
+                    (anchor.0 - physical.0).abs() > 0.5 || (anchor.1 - physical.1).abs() > 0.5;
+                moved.then_some(anchor)
+            });
+            return CursorMoveOutcome {
+                applied: false,
+                warp_to,
+            };
+        }
+        let applied = mapped_canvas.0.is_finite() && mapped_canvas.1.is_finite();
+        CursorMoveOutcome {
+            applied,
+            warp_to: None,
+        }
+    }
+}
+
+/// Desired OS/system cursor visibility for the windowed game.
+///
+/// The software cursor is the only cursor drawn during focused gameplay.
+/// Menus, dialogue/cutscene HUD-hidden states, blocking screens, fallback
+/// rendering, and `HideMouse` restore the OS cursor so the player still has a
+/// pointer. Focus loss always restores the OS cursor; active pointer capture
+/// always hides it per the QoL option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorVisibilityState {
+    visible: bool,
+}
+
+impl Default for CursorVisibilityState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CursorVisibilityState {
+    /// Initial window state: the OS cursor is visible.
+    pub const fn new() -> Self {
+        Self { visible: true }
+    }
+
+    /// Current applied visibility.
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Pure visibility rule for one frame/event.
+    pub const fn desired(
+        focused: bool,
+        software_cursor_drawn: bool,
+        pointer_capture_active: bool,
+    ) -> bool {
+        if !focused {
+            true
+        } else if pointer_capture_active {
+            false
+        } else {
+            !software_cursor_drawn
+        }
+    }
+
+    /// Recompute visibility. Returns `Some(new_visibility)` only when a
+    /// window `set_cursor_visible` call is needed.
+    pub fn update(
+        &mut self,
+        focused: bool,
+        software_cursor_drawn: bool,
+        pointer_capture_active: bool,
+    ) -> Option<bool> {
+        let next = Self::desired(focused, software_cursor_drawn, pointer_capture_active);
+        if next == self.visible {
+            None
+        } else {
+            self.visible = next;
+            Some(next)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,6 +1505,53 @@ mod tests {
         assert!(enabled.release());
         assert!(!enabled.active());
         assert!(!enabled.release());
+    }
+
+    #[test]
+    fn cursor_drag_freezes_canvas_and_reports_warp_anchor() {
+        let mut drag = CursorDragState::new();
+        let first = drag.on_cursor_moved((100.0, 120.0), (200.0, 210.0));
+        assert!(first.applied);
+        assert_eq!(first.warp_to, None);
+        assert_eq!(drag.last_physical(), Some((100.0, 120.0)));
+
+        assert!(drag.set_rmb_down(true));
+        let moved = drag.on_cursor_moved((180.0, 240.0), (360.0, 420.0));
+        assert!(!moved.applied, "RMB drag must freeze the software cursor");
+        assert_eq!(moved.warp_to, Some((100.0, 120.0)));
+        assert_eq!(drag.rmb_anchor_physical(), Some((100.0, 120.0)));
+
+        // The synthetic warp event back to the anchor must not request
+        // another warp and must still leave the canvas position frozen.
+        let at_anchor = drag.on_cursor_moved((100.0, 120.0), (200.0, 210.0));
+        assert!(!at_anchor.applied);
+        assert_eq!(at_anchor.warp_to, None);
+
+        assert!(!drag.set_rmb_down(false));
+        assert_eq!(drag.rmb_anchor_physical(), None);
+        let after = drag.on_cursor_moved((104.0, 124.0), (208.0, 218.0));
+        assert!(after.applied);
+        assert_eq!(after.warp_to, None);
+    }
+
+    #[test]
+    fn cursor_visibility_prefers_software_cursor_and_restores_os_cursor() {
+        let mut visibility = CursorVisibilityState::new();
+        assert!(visibility.visible());
+
+        // Focused gameplay with the software cursor drawn hides the OS cursor.
+        assert_eq!(visibility.update(true, true, false), Some(false));
+        assert_eq!(visibility.update(true, true, false), None);
+        assert!(!visibility.visible());
+
+        // Focus loss always restores it, as do menus/dialogue where the
+        // software cursor is hidden.
+        assert_eq!(visibility.update(false, true, false), Some(true));
+        assert_eq!(visibility.update(true, false, false), None);
+        assert_eq!(visibility.update(true, true, true), Some(false));
+        assert_eq!(visibility.update(true, false, false), Some(true));
+        assert_eq!(CursorVisibilityState::desired(false, true, true), true);
+        assert_eq!(CursorVisibilityState::desired(true, true, true), false);
     }
 
     #[test]

@@ -17,7 +17,10 @@ use crate::config::{CliOverrides, DisplayMode};
 use crate::dialogue::TimingModel;
 use crate::entity::{Alignment, CharacterId};
 use crate::inventory::ItemCategory;
-use crate::render3d::{CURSOR_DEST, Camera, Projection, quantize_rgb565_buffer};
+use crate::render3d::{
+    CLICK_SPARKLE_FRAME_COUNT, CURSOR_DEST, Camera, HudClickSparkle, Projection,
+    quantize_rgb565_buffer,
+};
 use crate::renderer::gpu::{
     backend_kind_from_wgpu, backend_order, block_on, create_device, instance_for_backend,
 };
@@ -56,8 +59,8 @@ use super::common::{
     present_rgba_frame, render_session_frame, resolve_intro_path,
 };
 use super::input::{
-    BindingMap, InputAction, MouseSettings, PointerCaptureState, TargetArrowPolicy,
-    action_slot_takes_priority,
+    BindingMap, CursorDragState, CursorVisibilityState, InputAction, MouseSettings,
+    PointerCaptureState, TargetArrowPolicy, action_slot_takes_priority,
 };
 use super::inventory_view::InventoryViewOptions;
 use super::parity::{
@@ -104,6 +107,13 @@ const CLICK_ARRIVAL_RADIUS: f32 = 4.0;
 /// double-click run request.
 const DOUBLE_CLICK_WINDOW_MS: u64 = 300;
 const DOUBLE_CLICK_DISTANCE: f32 = 8.0;
+/// Original coarse over-HUD test (`0x5171E8`): x > 5/6 * width or
+/// y > 7/8 * height (with widescreen off).
+pub const HUD_COARSE_X_FRACTION: f32 = 5.0 / 6.0;
+pub const HUD_COARSE_Y_FRACTION: f32 = 7.0 / 8.0;
+/// The `tpage82.bin` click ring has 16 frames; one game tick (100 ms) advances
+/// one frame, matching the original cursor-page frame sequence cadence.
+pub const MOVE_CLICK_SPARKLE_DURATION_TICKS: u32 = CLICK_SPARKLE_FRAME_COUNT as u32;
 /// Screen radius in 640x480 canvas units for world-object context hover.
 const WORLD_TARGET_SCREEN_RADIUS: f32 = TARGET_SCREEN_RADIUS;
 /// Ignore game input briefly after the intro ends and after entering play so
@@ -286,6 +296,107 @@ pub fn is_double_click(
     let dx = cursor.0 - previous_cursor.0;
     let dy = cursor.1 - previous_cursor.1;
     dx * dx + dy * dy <= DOUBLE_CLICK_DISTANCE * DOUBLE_CLICK_DISTANCE
+}
+
+/// Original coarse HUD hit region: the right action column and bottom bar.
+/// Clicks there must not spawn a movement-click sparkle.
+pub fn over_hud_canvas(cursor: (f32, f32)) -> bool {
+    if !cursor.0.is_finite() || !cursor.1.is_finite() {
+        return true;
+    }
+    cursor.0 > UI_CANVAS_WIDTH as f32 * HUD_COARSE_X_FRACTION
+        || cursor.1 > UI_CANVAS_HEIGHT as f32 * HUD_COARSE_Y_FRACTION
+}
+
+/// Deterministic movement-click sparkle state.
+///
+/// The sprite sequence is the 16-frame `tpage82.bin` ring (rows 6-7). One
+/// game tick (100 ms) advances one frame; after 16 ticks the effect expires.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveClickSparkle {
+    ground: [f32; 2],
+    canvas: [f32; 2],
+    elapsed_ticks: u32,
+}
+
+impl MoveClickSparkle {
+    /// Start a new sparkle at the clicked ground point (world XY) and the
+    /// canvas point where the click occurred.
+    pub const fn new(ground: [f32; 2], canvas: [f32; 2]) -> Self {
+        Self {
+            ground,
+            canvas,
+            elapsed_ticks: 0,
+        }
+    }
+
+    /// Clicked ground point in world units (X, Y).
+    pub const fn ground(&self) -> [f32; 2] {
+        self.ground
+    }
+
+    /// Canvas point of the original click.
+    pub const fn canvas(&self) -> [f32; 2] {
+        self.canvas
+    }
+
+    /// Ticks elapsed since the click.
+    pub const fn elapsed_ticks(&self) -> u32 {
+        self.elapsed_ticks
+    }
+
+    /// Current sprite frame, or `None` once the 16-frame sequence finished.
+    pub fn frame(&self) -> Option<usize> {
+        if self.elapsed_ticks >= MOVE_CLICK_SPARKLE_DURATION_TICKS {
+            return None;
+        }
+        Some((self.elapsed_ticks as usize).min(CLICK_SPARKLE_FRAME_COUNT - 1))
+    }
+
+    /// Advance one game tick. Returns `true` while the effect is still active.
+    pub fn advance_tick(&mut self) -> bool {
+        if self.elapsed_ticks < MOVE_CLICK_SPARKLE_DURATION_TICKS {
+            self.elapsed_ticks += 1;
+        }
+        self.frame().is_some()
+    }
+}
+
+/// Return the clicked ground point only for an eligible ground-move click.
+/// HUD clicks and non-movement outcomes (`Disabled`, interactions, attacks)
+/// never produce a sparkle.
+pub fn movement_click_sparkle_point(
+    cursor_canvas: (f32, f32),
+    outcome: &WorldClickOutcome,
+    ground_point: Option<[f32; 2]>,
+) -> Option<[f32; 2]> {
+    if !matches!(outcome, WorldClickOutcome::MoveToLocation) {
+        return None;
+    }
+    if over_hud_canvas(cursor_canvas) {
+        return None;
+    }
+    let point = ground_point?;
+    if !point[0].is_finite() || !point[1].is_finite() {
+        return None;
+    }
+    Some(point)
+}
+
+/// Project a clicked ground point to 640x480 canvas coordinates so the
+/// sparkle stays attached to that ground point as the camera moves.
+pub fn click_sparkle_canvas_position(
+    camera: Camera,
+    output_size: (u32, u32),
+    ground: [f32; 2],
+    ground_z: f32,
+) -> Option<[f32; 2]> {
+    if !ground[0].is_finite() || !ground[1].is_finite() || !ground_z.is_finite() {
+        return None;
+    }
+    let projected = project_world_position(camera, output_size, [ground[0], ground[1], ground_z])?;
+    let canvas = output_to_ui_point(projected[0], projected[1], output_size.0, output_size.1);
+    (canvas.0.is_finite() && canvas.1.is_finite()).then_some([canvas.0, canvas.1])
 }
 
 /// Context hover item under the pointer in the game view.
@@ -670,6 +781,8 @@ struct GameWindowApp {
     suppressed_skip_keys: HashSet<KeyCode>,
     input_grace_until: Instant,
     cursor_canvas: (f32, f32),
+    cursor_drag: CursorDragState,
+    cursor_visibility: CursorVisibilityState,
     bindings: BindingMap,
     mouse: MouseSettings,
     pointer_capture: PointerCaptureState,
@@ -678,6 +791,7 @@ struct GameWindowApp {
     left_button_down: bool,
     click_destination: Option<[f32; 2]>,
     click_run: bool,
+    click_sparkle: Option<MoveClickSparkle>,
     last_ground_click: Option<(Instant, (f32, f32))>,
     last_combo_stop_seen: u64,
     run_state: RunState,
@@ -774,6 +888,8 @@ impl GameWindowApp {
             suppressed_skip_keys: HashSet::new(),
             input_grace_until: Instant::now(),
             cursor_canvas: (0.0, 0.0),
+            cursor_drag: CursorDragState::new(),
+            cursor_visibility: CursorVisibilityState::new(),
             bindings,
             mouse,
             pointer_capture,
@@ -782,6 +898,7 @@ impl GameWindowApp {
             left_button_down: false,
             click_destination: None,
             click_run: false,
+            click_sparkle: None,
             last_ground_click: None,
             last_combo_stop_seen: 0,
             run_state: RunState {
@@ -1183,6 +1300,7 @@ impl GameWindowApp {
         self.left_button_down = false;
         self.click_destination = None;
         self.click_run = false;
+        self.click_sparkle = None;
         self.refresh_pointer_capture();
     }
 
@@ -1324,6 +1442,7 @@ impl GameWindowApp {
         self.left_button_down = false;
         self.click_destination = None;
         self.click_run = false;
+        self.click_sparkle = None;
         self.last_ground_click = None;
         self.refresh_pointer_capture();
         if let Some(arbiter) = self.camera_arbiter.as_mut() {
@@ -1831,22 +1950,42 @@ impl GameWindowApp {
         event_loop.exit();
     }
 
+    /// True when the render3d HUD/cursor pass actually draws the software
+    /// cursor in the game view. Menus, blocking screens, dialogue/cutscene
+    /// HUD-hidden states, `HideMouse`/PhotoOn, and fallback rendering leave
+    /// the OS cursor as the only pointer.
+    fn software_cursor_drawn(&self) -> bool {
+        self.in_game
+            && self.focused
+            && !self.intro_active
+            && self.screens.is_empty()
+            && self.session.presentation().ui_toggles.mouse_visible
+            && hud_visible_from_session(&self.session)
+            && self
+                .terrain
+                .as_ref()
+                .is_some_and(TerrainView::render3d_hud_enabled)
+    }
+
     fn sync_cursor_visibility(&mut self) {
-        let visible =
-            !self.pointer_capture.active() && self.session.presentation().ui_toggles.mouse_visible;
-        if let Some(window) = self.window.as_ref() {
-            window.set_cursor_visible(visible);
+        let software_cursor = self.software_cursor_drawn();
+        let capture_active = self.pointer_capture.active();
+        if let Some(visible) =
+            self.cursor_visibility
+                .update(self.focused, software_cursor, capture_active)
+        {
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor_visible(visible);
+            }
         }
     }
 
     fn refresh_pointer_capture(&mut self) {
+        let dragging = self.right_button_down && self.in_game && self.screens.is_empty();
+        self.cursor_drag.set_rmb_down(dragging);
         let was_active = self.pointer_capture.active();
-        self.pointer_capture.update(
-            self.focused,
-            self.right_button_down,
-            self.in_game,
-            self.modal_paused(),
-        );
+        self.pointer_capture
+            .update(self.focused, dragging, self.in_game, self.modal_paused());
         let active = self.pointer_capture.active();
         if was_active != active {
             if let Some(window) = self.window.as_ref() {
@@ -1858,6 +1997,20 @@ impl GameWindowApp {
             }
         }
         self.sync_cursor_visibility();
+    }
+
+    fn current_hud_sparkle(&self) -> Option<HudClickSparkle> {
+        let sparkle = self.click_sparkle?;
+        let frame = sparkle.frame()?;
+        let camera = self.projection_camera()?;
+        let world = self.session.map()?;
+        let ground = sparkle.ground();
+        let z = world
+            .height_at(ground[0].round() as i32, ground[1].round() as i32)
+            .map(|height| height as f32)
+            .unwrap_or(0.0);
+        let center = click_sparkle_canvas_position(camera, self.render_output_size(), ground, z)?;
+        Some(HudClickSparkle { center, frame })
     }
 
     /// True while player-initiated movement and world clicks must be
@@ -3049,10 +3202,17 @@ impl GameWindowApp {
                 let double = is_double_click(self.last_ground_click, now, self.cursor_canvas);
                 self.last_ground_click = Some((now, self.cursor_canvas));
                 self.click_run = double;
-                if let Some(point) = self.ground_point_at_cursor() {
-                    self.click_destination = Some(point);
-                } else {
-                    self.click_destination = None;
+                let ground = self.ground_point_at_cursor();
+                self.click_destination = ground;
+                if let Some(point) = movement_click_sparkle_point(
+                    self.cursor_canvas,
+                    &WorldClickOutcome::MoveToLocation,
+                    ground,
+                ) {
+                    self.click_sparkle = Some(MoveClickSparkle::new(
+                        point,
+                        [self.cursor_canvas.0, self.cursor_canvas.1],
+                    ));
                 }
             }
             other => {
@@ -3179,6 +3339,11 @@ impl GameWindowApp {
         }
         self.audio.advance_tick(&mut self.session);
         self.session.tick();
+        if let Some(sparkle) = self.click_sparkle.as_mut() {
+            if !sparkle.advance_tick() {
+                self.click_sparkle = None;
+            }
+        }
         if let Some(request) = self.session.take_game_over_request() {
             self.open_game_over_screen(request);
         }
@@ -3212,6 +3377,8 @@ impl GameWindowApp {
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_cursor_visibility();
+        let hud_sparkle = self.current_hud_sparkle();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -3267,6 +3434,7 @@ impl GameWindowApp {
             } else {
                 None
             };
+            let sparkle = hud_sparkle;
             let options = GameFrameOptions {
                 hovered_dialogue_row: self.hovered_dialogue_row,
                 number_choices: self.number_choices,
@@ -3278,6 +3446,7 @@ impl GameWindowApp {
                 inventory_tooltips: self.inventory_tooltips,
                 camera_pan: self.camera_pan,
                 cursor: self.cursor_canvas,
+                sparkle,
                 screens: &self.screens,
                 selected_target,
                 hovered_target,
@@ -3433,13 +3602,24 @@ impl ApplicationHandler for GameWindowApp {
                     .map(Renderer::output_size)
                     .unwrap_or((640, 480));
                 let position: PhysicalPosition<f64> = position;
-                self.cursor_canvas = cursor_to_canvas(
+                let mapped = cursor_to_canvas(
                     (position.x, position.y),
                     source_size,
                     window_size,
                     self.present_options,
                 );
-                self.update_cursor_hover();
+                let outcome = self
+                    .cursor_drag
+                    .on_cursor_moved((position.x, position.y), mapped);
+                if let Some((x, y)) = outcome.warp_to {
+                    if let Some(window) = self.window.as_ref() {
+                        let _ = window.set_cursor_position(PhysicalPosition::new(x, y));
+                    }
+                }
+                if outcome.applied {
+                    self.cursor_canvas = mapped;
+                    self.update_cursor_hover();
+                }
             }
             WindowEvent::MouseInput {
                 state,
@@ -3460,10 +3640,9 @@ impl ApplicationHandler for GameWindowApp {
                 button: MouseButton::Right,
                 ..
             } => {
-                if self.in_game && self.screens.is_empty() {
-                    self.right_button_down = state == ElementState::Pressed;
-                    self.refresh_pointer_capture();
-                }
+                let pressed = state == ElementState::Pressed;
+                self.right_button_down = pressed && self.in_game && self.screens.is_empty();
+                self.refresh_pointer_capture();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_key(&event, event_loop);
@@ -3880,6 +4059,7 @@ struct GameFrameOptions<'a> {
     inventory_tooltips: bool,
     camera_pan: (f32, f32),
     cursor: (f32, f32),
+    sparkle: Option<HudClickSparkle>,
     screens: &'a ScreenStack,
     selected_target: Option<CharacterId>,
     hovered_target: Option<CharacterId>,
@@ -3992,11 +4172,15 @@ fn draw_game_frame(
 ) -> Result<(), String> {
     let mut render3d_hud = false;
     if let Some(terrain) = terrain {
-        terrain.draw_scene(
-            renderer,
-            session,
-            Some([options.cursor.0, options.cursor.1]),
-        )?;
+        let (cursor, sparkle) = if options.screens.is_empty() {
+            (
+                Some([options.cursor.0, options.cursor.1]),
+                options.sparkle,
+            )
+        } else {
+            (None, None)
+        };
+        terrain.draw_scene_with_sparkle(renderer, session, cursor, sparkle)?;
         terrain.draw_target_indicators(
             renderer,
             session,

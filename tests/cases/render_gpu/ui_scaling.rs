@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use crate::common::Fixture;
 use opensoulbringer::render3d::camera::{Camera, Projection};
 use opensoulbringer::render3d::sprites::{CharacterPages, SpriteCache, SpriteQuad};
-use opensoulbringer::render3d::{HudAssets, HudMessageState, HudState, draw_hud};
+use opensoulbringer::render3d::{
+    HudAssets, HudClickSparkle, HudMessageState, HudState, click_sparkle_source_pixels, draw_hud,
+};
 use opensoulbringer::renderer::{
     Color, Rect, RenderConfig, Renderer, RgbaFrame, UI_CANVAS_HEIGHT, UI_CANVAS_WIDTH,
 };
@@ -195,6 +197,93 @@ fn hud_and_cursor_scale_proportionally_at_4x3_and_non_4x3_sizes() {
             );
         }
     }
+    assets.release(&mut renderer);
+}
+
+#[test]
+fn movement_click_sparkle_uses_cursor_page_frames_and_scales_with_output() {
+    assert_eq!(
+        click_sparkle_source_pixels(0),
+        Some([0.0, 192.0, 31.0, 223.0])
+    );
+    assert_eq!(
+        click_sparkle_source_pixels(7),
+        Some([224.0, 192.0, 255.0, 223.0])
+    );
+    assert_eq!(
+        click_sparkle_source_pixels(8),
+        Some([0.0, 224.0, 31.0, 255.0])
+    );
+    assert_eq!(
+        click_sparkle_source_pixels(15),
+        Some([224.0, 224.0, 255.0, 255.0])
+    );
+    assert_eq!(click_sparkle_source_pixels(16), None);
+
+    let fixture = hud_fixture();
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let assets = HudAssets::load(&mut renderer, &fixture.root).expect("synthetic HUD assets");
+    let mut state = HudState::reference_arrival();
+    state.cursor = None;
+    state.sparkle = Some(HudClickSparkle {
+        center: [100.0, 80.0],
+        frame: 0,
+    });
+    for (width, height) in [(640u32, 480u32), (1024, 768), (1024, 600)] {
+        renderer.resize(width, height).expect("resize renderer");
+        let frame = render_hud_frame(&mut renderer, &assets, &state);
+        let red = |pixel: [u8; 4]| pixel[0] > 200 && pixel[1] < 40 && pixel[2] < 40;
+        let bounds = Bounds::from_frame(&frame, red)
+            .expect("sparkle pixels")
+            .to_rect();
+        let expected = renderer.ui_to_output_rect(Rect::new(84.0, 64.0, 32.0, 32.0));
+        assert_rect_close(
+            bounds,
+            expected,
+            2.5,
+            &format!("sparkle bounds at {width}x{height}"),
+        );
+    }
+    assets.release(&mut renderer);
+
+    // Only the first ring cell is opaque: frame 0 renders it and frame 1
+    // samples the next cell (transparent in this synthetic page).
+    let fixture = hud_fixture();
+    let mut page = vec![0u8; BIN_PAGE_BYTES];
+    for y in 192..224 {
+        for x in 0..32 {
+            page[y * 256 + x] = 2;
+        }
+    }
+    fixture.write("data/tpage82.bin", &page);
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let assets = HudAssets::load(&mut renderer, &fixture.root).expect("synthetic HUD assets");
+    let mut state = HudState::reference_arrival();
+    state.cursor = None;
+    state.sparkle = Some(HudClickSparkle {
+        center: [100.0, 80.0],
+        frame: 0,
+    });
+    let frame_zero = render_hud_frame(&mut renderer, &assets, &state);
+    assert!(
+        Bounds::from_frame(&frame_zero, |pixel| pixel[0] > 200
+            && pixel[1] < 40
+            && pixel[2] < 40)
+        .is_some(),
+        "frame 0 must sample the first ring cell"
+    );
+    state.sparkle = Some(HudClickSparkle {
+        center: [100.0, 80.0],
+        frame: 1,
+    });
+    let frame_one = render_hud_frame(&mut renderer, &assets, &state);
+    assert!(
+        Bounds::from_frame(&frame_one, |pixel| pixel[0] > 200
+            && pixel[1] < 40
+            && pixel[2] < 40)
+        .is_none(),
+        "frame 1 must sample the next ring cell"
+    );
     assets.release(&mut renderer);
 }
 

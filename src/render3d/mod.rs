@@ -30,11 +30,13 @@ pub use compose::{
     SnowParticle, draw_snow_overlay, render_full_frame, snow_particles,
 };
 pub use hud::{
-    COMPASS_DEST, COMPASS_SOURCE_PIXELS, CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES,
-    HudAssets, HudComboButton, HudComboEditor, HudComboEditorAction, HudMessageState, HudSidebar,
-    HudSidebarAction, HudState, HudTileSpec, HudWeapon, HudWeaponKind, MAX_VISIBLE_HUD_MESSAGES,
-    MESSAGE_BOX_BOTTOM, MESSAGE_BOX_MAX_WIDTH, SLOT_DOT_COLOR, SLOT_DOT_POSITIONS, draw_hud,
-    standard_hud_tiles,
+    CLICK_SPARKLE_CELL_SIZE, CLICK_SPARKLE_DEST_SIZE, CLICK_SPARKLE_FIRST_ROW,
+    CLICK_SPARKLE_FRAME_COUNT, CLICK_SPARKLE_PAGE, COMPASS_DEST, COMPASS_SOURCE_PIXELS,
+    CURSOR_DEST, CURSOR_SOURCE_PIXELS, HUD_B16_PAGES, HudAssets, HudClickSparkle, HudComboButton,
+    HudComboEditor, HudComboEditorAction, HudMessageState, HudSidebar, HudSidebarAction, HudState,
+    HudTileSpec, HudWeapon, HudWeaponKind, MAX_VISIBLE_HUD_MESSAGES, MESSAGE_BOX_BOTTOM,
+    MESSAGE_BOX_MAX_WIDTH, SLOT_DOT_COLOR, SLOT_DOT_POSITIONS, click_sparkle_source_pixels,
+    draw_hud, standard_hud_tiles,
 };
 pub use objects::{
     ObFace, ObHeaderCounts, ObModel, ObObjectDef, ObVertex, ObjectBatch, ObjectMesh,
@@ -66,8 +68,8 @@ pub use terrain::{
 };
 pub use water::{
     WATER_DRAW_STATE, WATER_FALLBACK_COLOR, WATER_FILTER, WATER_FRAME_COUNT,
-    WATER_LAVA_FALLBACK_COLOR, WATER_PAGE, WATER_PHASE_WRAP, WATER_TEXTURED_COLOR,
-    WaterBatch, WaterGrid, WaterMesh, WaterRenderStats, build_water_grid, build_water_mesh,
+    WATER_LAVA_FALLBACK_COLOR, WATER_PAGE, WATER_PHASE_WRAP, WATER_TEXTURED_COLOR, WaterBatch,
+    WaterGrid, WaterMesh, WaterRenderStats, build_water_grid, build_water_mesh,
     liquid_record_phase, resolve_liquid_rectangles, synthetic_all_rect, water_anim_rate,
     water_corner_height, water_frame_at, water_frame_uvs, water_spatial_phase, water_time_at,
     water_vertex_color,
