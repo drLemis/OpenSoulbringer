@@ -48,11 +48,14 @@ tick. Script and session state now changes the rendered scene.
   `FX_Torch` draws a smaller flame at its coordinates. Other `FX_*` and
   `DoAction` records draw a projected spark marker at their coordinates or at
   the player when no coordinates exist.
-- **Doves, ambient props, and lights:** `PlaceDove`/`MoveDove`/`CircleDove`
-  draw a marker at the resolved named point or `spos`/`tele` position. Dove
-  flight interpolates over its five ticks. Ambient frog, fly, kraken, and
-  beehive records draw colored markers. Light-radius overrides draw a faint
-  outline around the player.
+- **Doves and ambient props:** `PlaceDove`/`MoveDove`/`CircleDove` draw a
+  marker at the resolved named point or `spos`/`tele` position. Dove flight
+  interpolates over its five ticks. Ambient frog, fly, kraken, and beehive
+  records draw colored markers. Light-radius commands
+  (`SetInsideLightRadius`, `SetOutsideLightRadius`,
+  `RestoreInsideLightRadius`, `RestoreOutsideLightRadius`) update
+  session/predicate state in `PresentationState::light_radii` only and draw no
+  overlay.
 
 ## Determinism and compatibility
 
@@ -86,8 +89,9 @@ tick. Script and session state now changes the rendered scene.
 - `MoveCart` changes the rendered cart position and moving back restores the
   frame.
 - A fixture with no presentation state keeps legacy snow and placements.
-- Rain, liquid, fire, FX markers, doves, ambient props, light radius, and
-  `SwapObj` each change scene pixels.
+- Rain, liquid, fire, FX markers, doves, ambient props, and `SwapObj` each
+  change scene pixels. Light-radius state updates and restores without
+  changing rendered pixels.
 
 ## Limitations
 

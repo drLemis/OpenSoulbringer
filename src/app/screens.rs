@@ -15,13 +15,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::EffectiveSettings;
 use crate::entity::{MAX_CHARACTER_LEVEL, ep_level_threshold};
-use crate::inventory::{EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId};
+use crate::inventory::{
+    CharacterInventory, EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId, Shop, TradeError,
+    list_identifiable, list_repairable, list_sellable, list_stock,
+};
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
     SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
     read_save_files_from_paths,
 };
-use crate::session::{GameOverRequest, GameSession};
+use crate::session::{GameOverRequest, GameSession, ShopPanelState};
 use crate::text::{
     BACK_BUTTON_RECT, CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView,
     CreditsScreenView, GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView,
@@ -29,11 +32,13 @@ use crate::text::{
     InventoryActionButtonView, InventoryRowView, InventoryScreenView, JOURNAL_VISIBLE_ENTRIES,
     JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT, MessagePopupView, OVERLAY_CLOSE_RECT,
     OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
-    PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SLOT_ROW_MAX,
+    PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SHOP_GRID_COLUMNS,
+    SHOP_VISIBLE_ROWS, SLOT_ROW_MAX, ShopActionButtonView, ShopRowView, ShopScreenView,
     SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
     character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
     game_over_item_rect, inventory_action_button_rect, inventory_row_rect, journal_entry_rect,
-    options_line_rect, pause_menu_item_rect, slot_row_rect,
+    options_line_rect, pause_menu_item_rect, shop_action_button_rect, shop_grid_cell_rect,
+    slot_row_rect,
 };
 
 use super::common::AppContext;
@@ -2153,6 +2158,715 @@ pub fn journal_view_from_session(session: &GameSession, state: &JournalState) ->
 }
 
 // -------------------------------------------------------------------------
+// Shop screen state, view, and actions
+// -------------------------------------------------------------------------
+
+/// Shop panel mode configured by the script `ShopPanel` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopMode {
+    BuySell,
+    Repair,
+    Identify,
+    GiveTake,
+}
+
+impl ShopMode {
+    /// Parse the panel mode argument case-insensitively; unknown modes fall
+    /// back to [`ShopMode::BuySell`].
+    pub fn from_panel_mode(mode: &str) -> Self {
+        let mode = mode.trim();
+        if mode.eq_ignore_ascii_case("REPAIR") {
+            Self::Repair
+        } else if mode.eq_ignore_ascii_case("IDENTIFY") {
+            Self::Identify
+        } else if mode.eq_ignore_ascii_case("GIVETAKE") {
+            Self::GiveTake
+        } else {
+            Self::BuySell
+        }
+    }
+
+    /// Pages available in this mode, in toggle order.
+    pub fn pages(self) -> &'static [ShopPage] {
+        match self {
+            Self::BuySell => &[ShopPage::Buy, ShopPage::Sell],
+            Self::Repair => &[ShopPage::Repair],
+            Self::Identify => &[ShopPage::Identify],
+            Self::GiveTake => &[ShopPage::Take, ShopPage::Give],
+        }
+    }
+
+    /// Initial page when the shop opens.
+    pub fn initial_page(self) -> ShopPage {
+        self.pages()[0]
+    }
+
+    /// True when the page belongs to this mode.
+    pub fn allows_page(self, page: ShopPage) -> bool {
+        self.pages().contains(&page)
+    }
+}
+
+/// One page of the shop screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopPage {
+    Buy,
+    Sell,
+    Repair,
+    Identify,
+    Give,
+    Take,
+}
+
+impl ShopPage {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Buy => "Buy",
+            Self::Sell => "Sell",
+            Self::Repair => "Repair",
+            Self::Identify => "Identify",
+            Self::Give => "Give",
+            Self::Take => "Take",
+        }
+    }
+}
+
+/// Semantic action requested by input on the shop screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopScreenAction {
+    /// Activate the currently selected row.
+    ActivateSelectedRow,
+    /// Activate an absolute row index.
+    ActivateRow(usize),
+    /// Activate an action button index.
+    ActivateButton(usize),
+}
+
+/// Meaning of one clickable shop action button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopButtonAction {
+    /// Switch to another page in the current mode.
+    Page(ShopPage),
+    /// Run the selected-row action (Repair/Identify mode main button).
+    SelectedRow,
+    /// Close the shop screen.
+    Exit,
+}
+
+/// Shared metadata for one shop action button. The view uses `label_key` and
+/// `action` for highlighting; input and action execution use the same table so
+/// buttons never drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopActionButtonSpec {
+    pub label_key: &'static str,
+    pub action: ShopButtonAction,
+}
+
+const BUYSELL_SHOP_BUTTONS: [ShopActionButtonSpec; 3] = [
+    ShopActionButtonSpec {
+        label_key: "e_pan161",
+        action: ShopButtonAction::Page(ShopPage::Buy),
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan162",
+        action: ShopButtonAction::Page(ShopPage::Sell),
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan164",
+        action: ShopButtonAction::Exit,
+    },
+];
+
+const REPAIR_SHOP_BUTTONS: [ShopActionButtonSpec; 2] = [
+    ShopActionButtonSpec {
+        label_key: "e_pan165",
+        action: ShopButtonAction::SelectedRow,
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan164",
+        action: ShopButtonAction::Exit,
+    },
+];
+
+const IDENTIFY_SHOP_BUTTONS: [ShopActionButtonSpec; 2] = [
+    ShopActionButtonSpec {
+        label_key: "e_pan163",
+        action: ShopButtonAction::SelectedRow,
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan164",
+        action: ShopButtonAction::Exit,
+    },
+];
+
+const GIVETAKE_SHOP_BUTTONS: [ShopActionButtonSpec; 3] = [
+    ShopActionButtonSpec {
+        label_key: "e_pan170",
+        action: ShopButtonAction::Page(ShopPage::Take),
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan169",
+        action: ShopButtonAction::Page(ShopPage::Give),
+    },
+    ShopActionButtonSpec {
+        label_key: "e_pan164",
+        action: ShopButtonAction::Exit,
+    },
+];
+
+/// Action-button metadata for a shop mode, in button order.
+pub fn shop_action_button_specs(mode: ShopMode) -> &'static [ShopActionButtonSpec] {
+    match mode {
+        ShopMode::BuySell => &BUYSELL_SHOP_BUTTONS,
+        ShopMode::Repair => &REPAIR_SHOP_BUTTONS,
+        ShopMode::Identify => &IDENTIFY_SHOP_BUTTONS,
+        ShopMode::GiveTake => &GIVETAKE_SHOP_BUTTONS,
+    }
+}
+
+/// Shop screen state: panel metadata, active mode/page, grid selection,
+/// scroll window, hover state, row count, and last action status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShopState {
+    pub shop_id: String,
+    pub keeper: String,
+    pub portrait: Option<String>,
+    pub mode: ShopMode,
+    pub page: ShopPage,
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub hovered_button: Option<usize>,
+    pub scroll_top: usize,
+    pub row_count: usize,
+    pub status: Option<String>,
+    pub request_count: u64,
+}
+
+impl ShopState {
+    /// Build shop state from a script panel request and resolved portrait.
+    pub fn new(panel: &ShopPanelState, portrait: Option<String>) -> Self {
+        let mode = ShopMode::from_panel_mode(&panel.mode);
+        Self {
+            shop_id: panel.shop.clone(),
+            keeper: panel.keeper.clone(),
+            portrait,
+            mode,
+            page: mode.initial_page(),
+            selected: 0,
+            hovered: None,
+            hovered_button: None,
+            scroll_top: 0,
+            row_count: 0,
+            status: None,
+            request_count: panel.request_count,
+        }
+    }
+
+    /// Build shop state from a script panel request, resolving the keeper
+    /// portrait from the dialogue profile registry.
+    pub fn from_session(session: &GameSession, panel: &ShopPanelState) -> Self {
+        let portrait = session
+            .dialogue()
+            .profiles()
+            .portrait_for_character(&panel.keeper)
+            .map(str::to_owned);
+        Self::new(panel, portrait)
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status = status;
+    }
+
+    /// Number of rows visible at once in the grid.
+    pub fn visible_rows() -> usize {
+        SHOP_VISIBLE_ROWS
+    }
+
+    fn reset_for_page_change(&mut self) {
+        self.selected = 0;
+        self.hovered = None;
+        self.hovered_button = None;
+        self.scroll_top = 0;
+        self.row_count = 0;
+        self.status = None;
+    }
+
+    /// Switch to a page allowed by the current mode. Returns false when the
+    /// mode does not allow that page.
+    pub fn set_page(&mut self, page: ShopPage) -> bool {
+        if !self.mode.allows_page(page) {
+            return false;
+        }
+        if self.page != page {
+            self.page = page;
+            self.reset_for_page_change();
+        }
+        true
+    }
+
+    /// Advance to the next page in the current mode. Modes with one page stay
+    /// put. Returns the page after cycling.
+    pub fn cycle_page(&mut self) -> Option<ShopPage> {
+        let pages = self.mode.pages();
+        if pages.len() <= 1 {
+            return None;
+        }
+        let index = pages
+            .iter()
+            .position(|&page| page == self.page)
+            .unwrap_or(0);
+        let next = pages[(index + 1) % pages.len()];
+        if next != self.page {
+            self.page = next;
+            self.reset_for_page_change();
+        }
+        Some(self.page)
+    }
+
+    pub fn set_row_count(&mut self, row_count: usize) {
+        self.row_count = row_count;
+        if row_count == 0 {
+            self.selected = 0;
+            self.hovered = None;
+            self.scroll_top = 0;
+            return;
+        }
+        self.selected = self.selected.min(row_count - 1);
+        self.hovered = self.hovered.filter(|&index| index < row_count);
+        self.adjust_scroll();
+    }
+
+    pub fn adjust_scroll(&mut self) {
+        if self.row_count == 0 {
+            self.scroll_top = 0;
+            return;
+        }
+        if self.selected < self.scroll_top {
+            self.scroll_top = self.selected;
+        }
+        if self.selected >= self.scroll_top + SHOP_VISIBLE_ROWS {
+            self.scroll_top = self.selected + 1 - SHOP_VISIBLE_ROWS;
+        }
+        let max_scroll = self.row_count.saturating_sub(SHOP_VISIBLE_ROWS);
+        self.scroll_top = self.scroll_top.min(max_scroll);
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.row_count {
+            self.selected = index;
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn move_left(&mut self) {
+        if self.row_count == 0 {
+            return;
+        }
+        let columns = SHOP_GRID_COLUMNS.max(1);
+        if self.selected % columns > 0 {
+            self.selected -= 1;
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn move_right(&mut self) {
+        if self.row_count == 0 {
+            return;
+        }
+        let columns = SHOP_GRID_COLUMNS.max(1);
+        let column = self.selected % columns;
+        if column + 1 < columns && self.selected + 1 < self.row_count {
+            self.selected += 1;
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn move_up(&mut self) {
+        if self.row_count == 0 {
+            return;
+        }
+        let columns = SHOP_GRID_COLUMNS.max(1);
+        if self.selected >= columns {
+            self.selected -= columns;
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn move_down(&mut self) {
+        if self.row_count == 0 {
+            return;
+        }
+        let columns = SHOP_GRID_COLUMNS.max(1);
+        let next = self.selected.saturating_add(columns);
+        if next < self.row_count {
+            self.selected = next;
+        } else {
+            let current_row = self.selected / columns;
+            let total_rows = self.row_count.div_ceil(columns);
+            if current_row + 1 < total_rows {
+                self.selected = self.row_count - 1;
+            }
+        }
+        self.adjust_scroll();
+    }
+
+    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        for visible in 0..SHOP_VISIBLE_ROWS {
+            if shop_grid_cell_rect(visible).contains(x, y) {
+                let index = self.scroll_top + visible;
+                return (index < self.row_count).then_some(index);
+            }
+        }
+        None
+    }
+
+    fn button_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..shop_action_button_specs(self.mode).len())
+            .find(|&index| shop_action_button_rect(index).contains(x, y))
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered = self.row_at_point(x, y);
+        self.hovered_button = self.button_at_point(x, y);
+    }
+
+    /// Select a visible cell or hovered button and return the resulting shop
+    /// action. Returns `None` when the point hits nothing.
+    pub fn pointer_click(&mut self, x: f32, y: f32) -> Option<ShopScreenAction> {
+        if let Some(index) = self.row_at_point(x, y) {
+            self.selected = index;
+            self.hovered = Some(index);
+            self.hovered_button = None;
+            self.adjust_scroll();
+            return Some(ShopScreenAction::ActivateRow(index));
+        }
+        if let Some(index) = self.button_at_point(x, y) {
+            self.hovered = None;
+            self.hovered_button = Some(index);
+            return Some(ShopScreenAction::ActivateButton(index));
+        }
+        None
+    }
+}
+
+/// Build shop state from a script panel request and session portrait registry.
+pub fn shop_state_from_session(session: &GameSession, panel: &ShopPanelState) -> ShopState {
+    ShopState::from_session(session, panel)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShopRowData {
+    pool_index: u32,
+    object_id: String,
+    display_name: String,
+    suffix: String,
+    disabled: bool,
+}
+
+fn find_shop<'a>(session: &'a GameSession, shop_id: &str) -> Option<&'a Shop> {
+    session
+        .shops()
+        .iter()
+        .find(|shop| shop.id == shop_id)
+        .or_else(|| {
+            session
+                .shops()
+                .iter()
+                .find(|shop| shop.id.eq_ignore_ascii_case(shop_id))
+        })
+}
+
+fn shop_player_gold(session: &GameSession) -> u32 {
+    inventory_player_name(session)
+        .and_then(|name| {
+            session
+                .character_inventory(&name)
+                .map(|character| character.gold)
+        })
+        .unwrap_or(0)
+}
+
+fn build_shop_rows(session: &GameSession, state: &ShopState) -> Option<Vec<ShopRowData>> {
+    let shop = find_shop(session, &state.shop_id)?;
+    let character_name = inventory_player_name(session)?;
+    let character: &CharacterInventory = session.character_inventory(&character_name)?;
+    let pool = session.items();
+    let db = session.item_db();
+    let rows = match state.page {
+        ShopPage::Buy | ShopPage::Take => list_stock(shop, pool, db, character.gold)
+            .into_iter()
+            .map(|entry| ShopRowData {
+                pool_index: entry.pool_index,
+                object_id: entry.object_id,
+                display_name: entry.display_name,
+                suffix: format!("x{}  {}g", entry.count, entry.unit_price),
+                disabled: !entry.affordable,
+            })
+            .collect(),
+        ShopPage::Sell | ShopPage::Give => list_sellable(character, shop, pool, db)
+            .into_iter()
+            .map(|entry| ShopRowData {
+                pool_index: entry.pool_index,
+                object_id: entry.object_id,
+                display_name: entry.display_name,
+                suffix: format!("x{}  {}g", entry.count, entry.unit_price),
+                disabled: false,
+            })
+            .collect(),
+        ShopPage::Repair => list_repairable(character, shop, pool, db, character.gold)
+            .into_iter()
+            .map(|entry| {
+                let suffix = if entry.max_durability > 0 {
+                    format!(
+                        "{}/{}  {}g",
+                        entry.durability, entry.max_durability, entry.unit_price
+                    )
+                } else {
+                    format!("{}g", entry.unit_price)
+                };
+                ShopRowData {
+                    pool_index: entry.pool_index,
+                    object_id: entry.object_id,
+                    display_name: entry.display_name,
+                    suffix,
+                    disabled: !entry.affordable,
+                }
+            })
+            .collect(),
+        ShopPage::Identify => list_identifiable(character, shop, pool, db, character.gold)
+            .into_iter()
+            .map(|entry| ShopRowData {
+                pool_index: entry.pool_index,
+                object_id: entry.object_id,
+                display_name: entry.display_name,
+                suffix: format!("x{}  {}g", entry.count, entry.unit_price),
+                disabled: !entry.affordable,
+            })
+            .collect(),
+    };
+    Some(rows)
+}
+
+fn shop_action_buttons_view(state: &ShopState) -> Vec<ShopActionButtonView> {
+    shop_action_button_specs(state.mode)
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            let selected = match spec.action {
+                ShopButtonAction::Page(page) => page == state.page,
+                ShopButtonAction::SelectedRow => {
+                    matches!(state.page, ShopPage::Repair | ShopPage::Identify)
+                }
+                ShopButtonAction::Exit => false,
+            };
+            ShopActionButtonView {
+                label: spec.label_key.to_owned(),
+                selected,
+                hovered: state.hovered_button == Some(index),
+            }
+        })
+        .collect()
+}
+
+/// Build the render-ready shop view from the live session without mutating it.
+/// Missing shops or characters produce an empty view with zero rows.
+pub fn shop_screen_view_from_session(session: &GameSession, state: &ShopState) -> ShopScreenView {
+    let title = if state.keeper.trim().is_empty() {
+        "Shop".to_owned()
+    } else {
+        format!("Shop - {}", state.keeper)
+    };
+    let page_title = state.page.title().to_owned();
+    let action_buttons = shop_action_buttons_view(state);
+    let Some(row_data) = build_shop_rows(session, state) else {
+        return ShopScreenView {
+            title,
+            page_title,
+            gold: 0,
+            portrait: state.portrait.clone(),
+            rows: Vec::new(),
+            action_buttons,
+            status_line: state.status.clone(),
+        };
+    };
+    let max_scroll = row_data.len().saturating_sub(SHOP_VISIBLE_ROWS);
+    let scroll_top = state.scroll_top.min(max_scroll);
+    let rows = row_data
+        .iter()
+        .enumerate()
+        .skip(scroll_top)
+        .take(SHOP_VISIBLE_ROWS)
+        .map(|(index, row)| ShopRowView {
+            display_name: row.display_name.clone(),
+            suffix: row.suffix.clone(),
+            selected: index == state.selected && !row_data.is_empty(),
+            hovered: state.hovered == Some(index),
+            disabled: row.disabled,
+        })
+        .collect();
+    ShopScreenView {
+        title,
+        page_title,
+        gold: shop_player_gold(session),
+        portrait: state.portrait.clone(),
+        rows,
+        action_buttons,
+        status_line: state.status.clone(),
+    }
+}
+
+/// Recompute the current page row count and clamp selection, hover, and scroll.
+/// The caller owns the status line; this helper never clears it.
+pub fn sync_shop_state(session: &GameSession, state: &mut ShopState) {
+    let row_count = build_shop_rows(session, state)
+        .map(|rows| rows.len())
+        .unwrap_or(0);
+    state.set_row_count(row_count);
+}
+
+fn shop_trade_error_status(error: &TradeError) -> String {
+    match error {
+        TradeError::InsufficientGold { .. } => "e_trad01".to_owned(),
+        TradeError::BackpackFull { .. } => "e_trad05".to_owned(),
+        TradeError::StockFull { .. } => "e_trad06".to_owned(),
+        TradeError::NotInStock { .. }
+        | TradeError::NotInBackpack { .. }
+        | TradeError::InsufficientItems { .. } => "e_trad02".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn perform_shop_row_action(session: &mut GameSession, state: &mut ShopState, index: usize) {
+    let Some(rows) = build_shop_rows(session, state) else {
+        state.status = Some("Shop unavailable".to_owned());
+        sync_shop_state(session, state);
+        return;
+    };
+    let Some(row) = rows.get(index).cloned() else {
+        sync_shop_state(session, state);
+        return;
+    };
+    let Some(character) = inventory_player_name(session) else {
+        state.status = Some("No character inventory".to_owned());
+        sync_shop_state(session, state);
+        return;
+    };
+    let pool_index = row.pool_index;
+    let object_id = row.object_id;
+    let display_name = row.display_name;
+    let shop_id = state.shop_id.clone();
+    let page = state.page;
+    let gold_before = shop_player_gold(session);
+    let status = match page {
+        ShopPage::Buy => match session.shop_buy(&character, &shop_id, &object_id, 1) {
+            Ok(outcome) => format!(
+                "Bought {} for {} gold (gold: {})",
+                display_name, outcome.total_price, outcome.gold_after
+            ),
+            Err(error) => shop_trade_error_status(&error),
+        },
+        ShopPage::Take => match session.shop_buy(&character, &shop_id, &object_id, 1) {
+            Ok(outcome) => format!(
+                "Took {} for {} gold (gold: {})",
+                display_name, outcome.total_price, outcome.gold_after
+            ),
+            Err(error) => shop_trade_error_status(&error),
+        },
+        ShopPage::Sell => match session.shop_sell(&character, &shop_id, &object_id, 1) {
+            Ok(outcome) => format!(
+                "Sold {} for {} gold (gold: {})",
+                display_name, outcome.total_price, outcome.gold_after
+            ),
+            Err(error) => shop_trade_error_status(&error),
+        },
+        ShopPage::Give => match session.shop_sell(&character, &shop_id, &object_id, 1) {
+            Ok(outcome) => format!(
+                "Gave {} for {} gold (gold: {})",
+                display_name, outcome.total_price, outcome.gold_after
+            ),
+            Err(error) => shop_trade_error_status(&error),
+        },
+        ShopPage::Repair => {
+            match session.shop_repair_item(&character, &shop_id, ItemId(pool_index)) {
+                Ok(_) => {
+                    let gold_after = shop_player_gold(session);
+                    let cost = gold_before.saturating_sub(gold_after);
+                    format!(
+                        "Repaired {} for {} gold (gold: {})",
+                        display_name, cost, gold_after
+                    )
+                }
+                Err(error) => shop_trade_error_status(&error),
+            }
+        }
+        ShopPage::Identify => {
+            match session.shop_identify_item(&character, &shop_id, ItemId(pool_index)) {
+                Ok(_) => {
+                    let gold_after = shop_player_gold(session);
+                    let cost = gold_before.saturating_sub(gold_after);
+                    format!(
+                        "Identified {} for {} gold (gold: {})",
+                        display_name, cost, gold_after
+                    )
+                }
+                Err(error) => shop_trade_error_status(&error),
+            }
+        }
+    };
+    state.status = Some(status);
+    sync_shop_state(session, state);
+}
+
+/// Perform a shop screen action against the session. Returns true when the
+/// shop screen should close (the Exit button).
+pub fn perform_shop_action(
+    session: &mut GameSession,
+    state: &mut ShopState,
+    action: ShopScreenAction,
+) -> bool {
+    match action {
+        ShopScreenAction::ActivateSelectedRow => {
+            sync_shop_state(session, state);
+            if state.row_count > 0 {
+                let index = state.selected.min(state.row_count - 1);
+                state.selected = index;
+                perform_shop_row_action(session, state, index);
+            }
+            false
+        }
+        ShopScreenAction::ActivateRow(index) => {
+            perform_shop_row_action(session, state, index);
+            false
+        }
+        ShopScreenAction::ActivateButton(index) => {
+            let Some(spec) = shop_action_button_specs(state.mode).get(index).copied() else {
+                return false;
+            };
+            match spec.action {
+                ShopButtonAction::Page(page) => {
+                    if state.set_page(page) {
+                        sync_shop_state(session, state);
+                    }
+                    false
+                }
+                ShopButtonAction::SelectedRow => {
+                    sync_shop_state(session, state);
+                    if state.row_count == 0 {
+                        state.status = Some("Select an item".to_owned());
+                    } else {
+                        let index = state.selected.min(state.row_count - 1);
+                        state.selected = index;
+                        perform_shop_row_action(session, state, index);
+                    }
+                    false
+                }
+                ShopButtonAction::Exit => true,
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------------------
 // Pause, message, and screen stack
 // -------------------------------------------------------------------------
 
@@ -2278,6 +2992,7 @@ pub enum Screen {
     Pause(PauseState),
     GameOver(GameOverState),
     Credits(CreditsState),
+    Shop(ShopState),
     Message(MessageState),
 }
 
@@ -2390,6 +3105,8 @@ pub enum ScreenOutcome {
     CharacterPanelClosed(CharacterPanelCommit),
     /// Game-over Retry confirmed; the caller restores safe alive state.
     PlayerRespawn,
+    /// Shop input action; the caller executes it with `&mut GameSession`.
+    ShopAction(ShopScreenAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2403,6 +3120,7 @@ enum TopTag {
     Pause,
     GameOver,
     Credits,
+    Shop,
     Message,
 }
 
@@ -2467,6 +3185,7 @@ impl ScreenStack {
             Screen::Pause(_) => TopTag::Pause,
             Screen::GameOver(_) => TopTag::GameOver,
             Screen::Credits(_) => TopTag::Credits,
+            Screen::Shop(_) => TopTag::Shop,
             Screen::Message(_) => TopTag::Message,
         })
     }
@@ -2496,6 +3215,7 @@ impl ScreenStack {
             TopTag::Character => self.handle_character_input(input),
             TopTag::Journal => self.handle_journal_input(input),
             TopTag::GameOver => self.handle_game_over_input(input),
+            TopTag::Shop => self.handle_shop_input(input),
             TopTag::Credits => match input {
                 ScreenInput::Confirm | ScreenInput::Back => {
                     self.stack.pop();
@@ -2934,6 +3654,54 @@ impl ScreenStack {
         }
     }
 
+    fn handle_shop_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        if matches!(input, ScreenInput::Back) {
+            self.stack.pop();
+            return ScreenOutcome::Closed;
+        }
+        let Some(Screen::Shop(state)) = self.stack.last_mut() else {
+            return ScreenOutcome::None;
+        };
+        match input {
+            ScreenInput::Up => {
+                state.move_up();
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                state.move_down();
+                ScreenOutcome::None
+            }
+            ScreenInput::Left => {
+                state.move_left();
+                ScreenOutcome::None
+            }
+            ScreenInput::Right => {
+                state.move_right();
+                ScreenOutcome::None
+            }
+            ScreenInput::Toggle => {
+                state.cycle_page();
+                ScreenOutcome::None
+            }
+            ScreenInput::Confirm | ScreenInput::Yes => {
+                if state.row_count > 0 {
+                    ScreenOutcome::ShopAction(ShopScreenAction::ActivateSelectedRow)
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+            ScreenInput::Digit(digit) if (1..=4).contains(&digit) => {
+                let index = usize::from(digit - 1);
+                if index < shop_action_button_specs(state.mode).len() {
+                    ScreenOutcome::ShopAction(ShopScreenAction::ActivateButton(index))
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
     fn handle_journal_input(&mut self, input: ScreenInput) -> ScreenOutcome {
         match input {
             ScreenInput::Back => {
@@ -3006,6 +3774,11 @@ impl ScreenStack {
             }
             TopTag::GameOver => {
                 if let Some(Screen::GameOver(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Shop => {
+                if let Some(Screen::Shop(state)) = self.stack.last_mut() {
                     state.pointer_move(x, y);
                 }
             }
@@ -3126,6 +3899,15 @@ impl ScreenStack {
                 } else {
                     ScreenOutcome::None
                 }
+            }
+            TopTag::Shop => {
+                let action = match self.stack.last_mut() {
+                    Some(Screen::Shop(state)) => state.pointer_click(x, y),
+                    _ => None,
+                };
+                action
+                    .map(ScreenOutcome::ShopAction)
+                    .unwrap_or(ScreenOutcome::None)
             }
         }
     }

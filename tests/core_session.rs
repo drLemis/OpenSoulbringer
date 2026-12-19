@@ -35,5 +35,7 @@ mod session_hardening;
 mod session_integration;
 #[path = "cases/core_session/session_item_effects.rs"]
 mod session_item_effects;
+#[path = "cases/core_session/shop_panel.rs"]
+mod shop_panel;
 #[path = "cases/core_session/traversal_wiring.rs"]
 mod traversal_wiring;

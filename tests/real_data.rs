@@ -61,6 +61,8 @@ mod session_closure_real_data;
 mod session_fidelity_real_data;
 #[path = "cases/real_data/session_real_data.rs"]
 mod session_real_data;
+#[path = "cases/real_data/shop_ui_real_data.rs"]
+mod shop_ui_real_data;
 #[path = "cases/real_data/text_real_data.rs"]
 mod text_real_data;
 #[path = "cases/real_data/water_real_data.rs"]

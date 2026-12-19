@@ -45,6 +45,16 @@ pub const MENU_TILE_PAGES: [(u32, &str); 6] = [
     (0x6B, "febru.b16"),
 ];
 
+/// Tile pages for the original full-screen trade/shop background.
+pub const TRADE_TILE_PAGES: [(u32, &str); 6] = [
+    (0x66, "trdtlu.b16"),
+    (0x67, "trdtmu.b16"),
+    (0x68, "trdtru.b16"),
+    (0x69, "trdblu.b16"),
+    (0x6A, "trdbmu.b16"),
+    (0x6B, "trdbru.b16"),
+];
+
 /// Destination cells for the six main-menu background tiles, in material
 /// order `0x66..=0x6B`.
 pub const MENU_TILE_CELLS: [Rect; 6] = [
@@ -92,6 +102,9 @@ pub struct TextUiAssets {
     /// are present. It emulates the original 16-bit RGB565 output and
     /// vertex-anchored texel mapping of the full-screen tile quads.
     pub main_menu_background: Option<TextureId>,
+    /// Pre-composed 640 x 480 trade/shop background when the six `trd` tiles
+    /// are present. `None` leaves the shop screen on its clean fallback.
+    pub trade_background: Option<TextureId>,
     /// Localized strings from optional `e_panel.uni` and `Stage1.uni`.
     pub localizer: Localizer,
     /// Game `data` directory containing `ports/` for dialogue portraits.
@@ -110,7 +123,8 @@ impl TextUiAssets {
         let fonts = FontSet::load_dir(data_dir)?;
         let pages = GlyphPages::load(data_dir)?;
         let localizer = load_optional_localizer(data_dir)?;
-        let background = compose_main_menu_background(data_dir)?;
+        let menu_background = compose_tiled_background(data_dir, &MENU_TILE_PAGES)?;
+        let trade_background_rgba = compose_tiled_background(data_dir, &TRADE_TILE_PAGES)?;
         let atlas = FontAtlas::upload(renderer, &pages)?;
         let mut textures = BTreeMap::new();
         let entries = MENU_TILE_PAGES.iter().chain(HUD_PAGES.iter());
@@ -129,7 +143,7 @@ impl TextUiAssets {
                 }
             }
         }
-        let main_menu_background = match background {
+        let main_menu_background = match menu_background {
             Some(rgba) => match renderer.create_texture_rgba(
                 MAIN_MENU_BACKGROUND_WIDTH,
                 MAIN_MENU_BACKGROUND_HEIGHT,
@@ -146,12 +160,33 @@ impl TextUiAssets {
             },
             None => None,
         };
+        let trade_background = match trade_background_rgba {
+            Some(rgba) => match renderer.create_texture_rgba(
+                MAIN_MENU_BACKGROUND_WIDTH,
+                MAIN_MENU_BACKGROUND_HEIGHT,
+                &rgba,
+            ) {
+                Ok(texture) => Some(texture),
+                Err(err) => {
+                    if let Some(texture) = main_menu_background {
+                        let _ = renderer.release_texture(texture);
+                    }
+                    for texture in textures.values().copied() {
+                        let _ = renderer.release_texture(texture);
+                    }
+                    atlas.release(renderer);
+                    return Err(renderer_error(err));
+                }
+            },
+            None => None,
+        };
         Ok(Self {
             fonts,
             atlas,
             pages,
             textures,
             main_menu_background,
+            trade_background,
             localizer,
             data_dir: data_dir.to_path_buf(),
             portrait_cache: RefCell::new(BTreeMap::new()),
@@ -174,11 +209,15 @@ impl TextUiAssets {
             atlas,
             textures,
             main_menu_background,
+            trade_background,
             portrait_cache,
             ..
         } = self;
         atlas.release(renderer);
         if let Some(texture) = main_menu_background {
+            let _ = renderer.release_texture(texture);
+        }
+        if let Some(texture) = trade_background {
             let _ = renderer.release_texture(texture);
         }
         for texture in textures.values().copied() {
@@ -281,13 +320,18 @@ fn load_optional_b16(
         .map_err(|err| TextError::Renderer(err.to_string()))
 }
 
-/// Compose the 640 x 480 main-menu tile background with the measured
-/// vertex-anchored nearest sampling of the original screen-space tile quads
-/// and RGB565 green-channel quantization. Returns `None` when any of the six
-/// tile pages is absent so synthetic fixtures keep their placeholder path.
-fn compose_main_menu_background(data_dir: &Path) -> Result<Option<Vec<u8>>, TextError> {
-    let mut pages = Vec::with_capacity(MENU_TILE_PAGES.len());
-    for &(_material, file_name) in &MENU_TILE_PAGES {
+/// Compose a 640 x 480 full-screen background from six 256 x 256 tile pages
+/// with the measured vertex-anchored nearest sampling of the original
+/// screen-space tile quads and RGB565 green-channel quantization. Returns
+/// `None` when any of the six tile pages is absent so synthetic fixtures keep
+/// their placeholder path.
+fn compose_tiled_background(
+    data_dir: &Path,
+    tile_pages: &[(u32, &str)],
+) -> Result<Option<Vec<u8>>, TextError> {
+    debug_assert_eq!(tile_pages.len(), 6);
+    let mut pages = Vec::with_capacity(tile_pages.len());
+    for &(_material, file_name) in tile_pages {
         let path = match find_file_case_insensitive(data_dir, file_name) {
             Ok(path) => path,
             Err(_) => return Ok(None),

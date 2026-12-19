@@ -26,7 +26,8 @@ References:
 | `src/inventory/inventory.rs` | `Inventory` containers, stacking, deletion, splitting, `CharacterInventory`, snapshots |
 | `src/inventory/equipment.rs` | Hand pointers, 19 equipment slots, mapping, ring bonuses, combat lookup |
 | `src/inventory/gold.rs` | `gold_add`, `gold_sub`, `can_afford` |
-| `src/inventory/shop.rs` | `Shop`, stock/restock/delete stock, `ISINSHOP`, value/factor accessors |
+| `src/inventory/shop.rs` | `Shop`, stock/restock/delete stock, `ISINSHOP`, value/factor accessors, price formulas |
+| `src/inventory/trade.rs` | Deterministic shop stock/sell/repair/identify listing and buy/sell/repair/identify transactions for the shop UI |
 | `src/inventory/commands.rs` | `CommandProcessor`, `CommandHost`, `MemoryHost`, `CommandOutcome`, tokenizer |
 
 ## Public API
@@ -205,9 +206,14 @@ References:
   "instance name" while the layout calls `+0x38` the source tag.
 - `MakeHeld` writes `+0x174` only; `sync_equipped_mirror` is a separate call
   for `0x583644`.
-- Shop buy/sell prices are **not** computed here. The verified base item value
-  `+0x4C` and shop factor fields `+0x24`/`+0x28` are exposed; the UI formula is
-  open, so no price equation was invented.
+- Shop buy/sell/repair/identify prices are implemented in `src/inventory/shop.rs`
+  using the verified formulas: sell-to-shop factor `+0x24`, buy-from-shop and
+  repair factor `+0x28`, identify `0.05` with minimum 1, and free `CRUC_SHOP`
+  repairs. `src/inventory/trade.rs` implements deterministic stock/sell/repair/
+  identify listing and transactions with conserved gold and items. The windowed
+  Shop screen uses these transactions (`docs/notes/shop-ui.md`); `WillBuy`,
+  haggle/reputation, quantity/confirm dialogs, and exact UI callback order remain
+  open.
 - `AwardObjToContainerInWorld` is not present in the retail script corpus.
   Its argument order here is
   `<objectId> <name> <count> <containerId> <containerName> [conditionPercent]`
@@ -258,6 +264,7 @@ References:
 | `Stock <shop> <id> <n>` | Creates `"err"` stack count `n` with identified bit |
 | `Restock <shop> <id> <n>` | Adds one entry with `n - existing_entry_count` when positive |
 | `DelStock <shop> <id>` | Removes first matching stock entry |
+| `ShopPanel <shop> <a> <b> <keeper> <mode>` | Records typed `ShopPanelState` request (`request_count + 1`) and updates an existing shop (`+0x24 = a / 100`, `+0x28 = b / 100`); a missing shop is tolerated |
 | `AFFORD-<n>` | Player gold >= n |
 | `ISEQUIPED-<char>-<id>` | Definition matches equipment slot or `+0x178` |
 | `ISINSHOP-<shop>-<id>` | Shop stock has matching definition |
@@ -311,5 +318,5 @@ References:
    `ItemSnapshot`; the original material/model display path is separate.
 6. Resolve open combat/UI formulas: armor `+0x5C..+0x68` use, weapon T17
    subtype and charges in combat, armor/ring UI stat adjustments (`+0x2E`,
-   `+0x32`), container weight enforcement, shop pricing, and consumable
-   effects.
+   `+0x32`), container weight enforcement, shop UI transaction flow
+   (`WillBuy`/haggle), and consumable effects.

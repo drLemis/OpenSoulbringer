@@ -43,9 +43,11 @@ use crate::entity::{
     CharacterId, CharacterSpawn, DoorComponent, DoorSpawn, DoorState, EntityStore, WorldPosition,
 };
 use crate::inventory::{
-    ActionsFile, CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses,
-    InventoryError, ItemCategory, ItemDatabase, ItemEffectEvent, ItemEffectRuntime,
-    ItemEffectSnapshot, ItemId, ItemPool, ItemUseOutcome, Shop, UnequipOutcome, load_actions_file,
+    ActionsFile, BuyOutcome, CharacterInventory, EQUIP_SLOT_HELD, EquipOutcome, EquipmentBonuses,
+    IdentifyOutcome, InventoryError, ItemCategory, ItemDatabase, ItemEffectEvent,
+    ItemEffectRuntime, ItemEffectSnapshot, ItemId, ItemPool, ItemUseOutcome, RepairOutcome,
+    SellOutcome, Shop, TradeError, UnequipOutcome, buy, identify, identify_item, load_actions_file,
+    repair, repair_item, sell,
 };
 use crate::save::{LastTeleport, ReleaseBlock, SaveDat, SaveData};
 use crate::script::parser::{
@@ -265,6 +267,29 @@ impl fmt::Debug for GameSession {
             .field("audio", &self.audio)
             .finish()
     }
+}
+
+fn shop_trade_context<'a>(
+    inventory: &'a mut SessionInventoryState,
+    character: &str,
+    shop_id: &str,
+) -> Result<(&'a mut CharacterInventory, &'a mut Shop), TradeError> {
+    let character_index =
+        inventory
+            .find_index(character)
+            .ok_or_else(|| TradeError::UnknownCharacter {
+                name: character.to_owned(),
+            })?;
+    let shop_index = inventory
+        .shop_index(shop_id)
+        .ok_or_else(|| TradeError::UnknownShop {
+            shop_id: shop_id.to_owned(),
+        })?;
+    let SessionInventoryState { characters, shops } = inventory;
+    Ok((
+        &mut characters[character_index].inventory,
+        &mut shops[shop_index],
+    ))
 }
 
 impl GameSession {
@@ -562,6 +587,135 @@ impl GameSession {
     /// Add an empty shop when it is not already present.
     pub fn add_shop(&mut self, id: &str) -> usize {
         self.inventory.ensure_shop(id)
+    }
+
+    /// Buy `quantity` units of `object_id` for `character` from `shop_id`.
+    pub fn shop_buy(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+        quantity: u32,
+    ) -> Result<BuyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        buy(
+            character_inventory,
+            shop,
+            items,
+            item_db,
+            object_id,
+            quantity,
+        )
+    }
+
+    /// Sell `quantity` units of `object_id` from `character` to `shop_id`.
+    pub fn shop_sell(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+        quantity: u32,
+    ) -> Result<SellOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        sell(
+            character_inventory,
+            shop,
+            items,
+            item_db,
+            object_id,
+            quantity,
+        )
+    }
+
+    /// Repair `object_id` for `character` at `shop_id`.
+    pub fn shop_repair(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+    ) -> Result<RepairOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        repair(character_inventory, shop, items, item_db, object_id)
+    }
+
+    /// Identify `object_id` for `character` at `shop_id`.
+    pub fn shop_identify(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        object_id: &str,
+    ) -> Result<IdentifyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        identify(character_inventory, shop, items, item_db, object_id)
+    }
+
+    /// Repair one specific backpack item instance for `character` at `shop_id`.
+    pub fn shop_repair_item(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        item: ItemId,
+    ) -> Result<RepairOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        repair_item(character_inventory, shop, items, item_db, item)
+    }
+
+    /// Identify one specific backpack item instance for `character` at `shop_id`.
+    pub fn shop_identify_item(
+        &mut self,
+        character: &str,
+        shop_id: &str,
+        item: ItemId,
+    ) -> Result<IdentifyOutcome, TradeError> {
+        let GameSession {
+            inventory,
+            items,
+            item_db,
+            ..
+        } = self;
+        let (character_inventory, shop) = shop_trade_context(inventory, character, shop_id)?;
+        identify_item(character_inventory, shop, items, item_db, item)
+    }
+
+    /// Consume the active `ShopPanel` request and mark it inactive.
+    pub fn take_shop_panel_request(&mut self) -> Option<ShopPanelState> {
+        let panel = self.presentation.shop_panel.as_mut()?;
+        if !panel.active {
+            return None;
+        }
+        let request = panel.clone();
+        panel.active = false;
+        Some(request)
     }
 
     /// Equip an item into a character's matching equipment slot.
@@ -1492,6 +1646,7 @@ impl GameSession {
         if self.cutscene_active() {
             let _ = self.skip_cutscene();
         }
+        self.presentation.light_radii = LightRadiusState::default();
         resolved
     }
 
@@ -2192,6 +2347,7 @@ impl GameSession {
         self.presentation.ui_toggles.mouse_visible = true;
         self.presentation.camera.normal_cam();
         self.presentation.fade.snap_to(0);
+        self.presentation.light_radii = LightRadiusState::default();
         self.animations.cancel_captures();
         for name in cleanup {
             let character_id = self

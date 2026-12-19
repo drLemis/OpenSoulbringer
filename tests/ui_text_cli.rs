@@ -25,6 +25,8 @@ mod release_diagnostics;
 mod replay_cli;
 #[path = "cases/ui_text_cli/replay_events.rs"]
 mod replay_events;
+#[path = "cases/ui_text_cli/shop_ui.rs"]
+mod shop_ui;
 #[path = "cases/ui_text_cli/text.rs"]
 mod text;
 #[path = "cases/ui_text_cli/ui_screens.rs"]

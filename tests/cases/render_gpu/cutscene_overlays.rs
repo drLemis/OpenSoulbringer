@@ -1,8 +1,8 @@
 //! Phase 8 P8.9.2 cutscene/dialogue overlay suppression tests.
 //!
-//! Target markers, hover/selection brackets, fallback character markers, and
-//! the light-radius helper must draw in normal gameplay and stay hidden while
-//! a cutscene, dialogue, or `PlayerControl off` state owns presentation.
+//! Target markers, hover/selection brackets, and fallback character markers
+//! must draw in normal gameplay and stay hidden while a cutscene, dialogue, or
+//! `PlayerControl off` state owns presentation.
 
 use std::fs;
 
@@ -14,7 +14,7 @@ use opensoulbringer::app::terrain::TerrainView;
 use opensoulbringer::entity::{CharacterId, CharacterSpawn, WorldPosition};
 use opensoulbringer::render3d::quantize_rgb565_buffer;
 use opensoulbringer::renderer::{Color, RenderConfig, Renderer, RgbaFrame};
-use opensoulbringer::session::GameSession;
+use opensoulbringer::session::{GameSession, LightRadiusState};
 
 fn spawn_character(session: &mut GameSession, name: &str, x: u16, y: u16) -> CharacterId {
     let mut spawn = CharacterSpawn::new(name, name.to_ascii_lowercase());
@@ -241,27 +241,30 @@ fn cutscene_and_dialogue_suppress_hover_and_selected_target_brackets() {
 }
 
 #[test]
-fn cutscene_suppresses_light_radius_square_and_fallback_player_marker() {
+fn light_radius_state_draws_no_overlay_and_cutscene_suppresses_fallback_player_marker() {
     let fixture = terrain_fixture();
     let mut session = session_with_demo(&fixture.root);
     session.clear_world_interaction_state();
     let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
     let mut view = follow_view(&fixture, &mut renderer, &session);
 
-    // Normal gameplay draws the light-radius helper square when a script sets
-    // the radius state (faith.s / wsoul.s cutscenes use this state).
+    // Light-radius commands update session/predicate state only and draw no
+    // helper overlay, in gameplay or cutscenes.
     let gameplay_baseline = render_scene(&mut renderer, &mut view, &session);
     session
         .execute_action("SetInsideLightRadius", &["1536", "0"])
         .expect("SetInsideLightRadius");
+    let radii = &session.presentation().light_radii;
+    assert_eq!(radii.inside_value, Some(1536));
+    assert_eq!(radii.inside_mode, Some(0));
     let gameplay_with_light = render_scene(&mut renderer, &mut view, &session);
-    assert_ne!(
+    assert_eq!(
         gameplay_baseline, gameplay_with_light,
-        "normal gameplay keeps the light-radius helper visible"
+        "light-radius state must not draw a gameplay overlay"
     );
 
-    // During a cutscene the golden square outline and the missing-profile
-    // player fallback marker are both suppressed.
+    // During a cutscene the missing-profile player fallback marker is
+    // suppressed as well.
     session
         .execute_action("Widescreen", &["TRUE"])
         .expect("Widescreen TRUE");
@@ -269,10 +272,14 @@ fn cutscene_suppresses_light_radius_square_and_fallback_player_marker() {
     session
         .execute_action("RestoreInsideLightRadius", &["0"])
         .expect("RestoreInsideLightRadius");
+    let radii = &session.presentation().light_radii;
+    assert_eq!(radii.inside_value, None);
+    assert_eq!(radii.inside_restore_count, 1);
+    assert_eq!(radii.last_inside_restore_mode, Some(0));
     let cutscene_without_light = render_scene(&mut renderer, &mut view, &session);
     assert_eq!(
         cutscene_with_light, cutscene_without_light,
-        "cutscene frames must not draw the golden light-radius square"
+        "cutscene frames must not draw a golden light-radius square"
     );
 
     view.release(&mut renderer);
@@ -319,6 +326,47 @@ fn cutscene_suppresses_light_radius_square_and_fallback_player_marker() {
         alive_cutscene, dead_cutscene,
         "cutscene must not draw the fallback player marker"
     );
+}
+
+#[test]
+fn skip_cutscene_clears_light_radius_state_without_drawing_marker() {
+    let fixture = terrain_fixture();
+    let mut session = session_with_demo(&fixture.root);
+    session.clear_world_interaction_state();
+    let mut renderer = Renderer::new(&RenderConfig::headless(640, 480)).expect("renderer");
+    let mut view = follow_view(&fixture, &mut renderer, &session);
+
+    let baseline = render_scene(&mut renderer, &mut view, &session);
+    session
+        .execute_action("SetInsideLightRadius", &["1536", "0"])
+        .expect("SetInsideLightRadius");
+    session
+        .execute_action("SetOutsideLightRadius", &["1024", "0"])
+        .expect("SetOutsideLightRadius");
+    assert_eq!(session.presentation().light_radii.inside_value, Some(1536));
+    assert_eq!(session.presentation().light_radii.outside_value, Some(1024));
+    let with_light = render_scene(&mut renderer, &mut view, &session);
+    assert_eq!(
+        baseline, with_light,
+        "light-radius state must not draw a golden square"
+    );
+
+    session
+        .execute_action("Widescreen", &["TRUE"])
+        .expect("Widescreen TRUE");
+    assert!(session.skip_cutscene());
+    assert_eq!(
+        session.presentation().light_radii,
+        LightRadiusState::default(),
+        "skip_cutscene must clear light-radius state"
+    );
+    let after_skip = render_scene(&mut renderer, &mut view, &session);
+    assert_eq!(
+        baseline, after_skip,
+        "skipped cutscene leaves no light-radius marker and restores gameplay frames"
+    );
+
+    view.release(&mut renderer);
 }
 
 #[test]

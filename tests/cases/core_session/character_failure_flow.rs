@@ -15,7 +15,9 @@ use opensoulbringer::combat::CombatEvent;
 use opensoulbringer::entity::{
     CHARACTER_PANEL_STAT_SLOTS, CharacterSpawn, WorldPosition, ep_level_threshold,
 };
-use opensoulbringer::session::{GameOverRequest, GameSession, PlayerAttackOutcome, SessionConfig};
+use opensoulbringer::session::{
+    GameOverRequest, GameSession, LightRadiusState, PlayerAttackOutcome, SessionConfig,
+};
 use opensoulbringer::text::{
     OVERLAY_CLOSE_RECT, character_stat_minus_rect, character_stat_plus_rect,
     character_stat_row_rect, game_over_item_rect,
@@ -389,6 +391,26 @@ fn dead_player_cannot_move_or_attack_and_retry_restores_safe_state() {
     assert!(
         session.move_player(0, -96),
         "respawned player can move again"
+    );
+}
+
+#[test]
+fn retry_after_game_over_clears_light_radius_state() {
+    let fixture = Fixture::new();
+    let mut session = demo_session(&fixture, 77);
+    session
+        .execute_action("SetInsideLightRadius", &["512", "0"])
+        .expect("SetInsideLightRadius");
+    session
+        .execute_action("SetOutsideLightRadius", &["1024", "3"])
+        .expect("SetOutsideLightRadius");
+    assert_eq!(session.presentation().light_radii.inside_value, Some(512));
+    assert_eq!(session.presentation().light_radii.outside_value, Some(1024));
+    assert!(session.retry_after_game_over());
+    assert_eq!(
+        session.presentation().light_radii,
+        LightRadiusState::default(),
+        "retry_after_game_over must clear light-radius state"
     );
 }
 

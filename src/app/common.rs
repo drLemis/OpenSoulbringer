@@ -850,9 +850,9 @@ pub fn hud_visible_from_session(session: &GameSession) -> bool {
 }
 
 /// True when interactive world overlays (target marker, hover/selection
-/// brackets, fallback markers, and light-radius helper) may draw. Cutscenes,
-/// dialogue, `PlayerControl off`, and scripted player control hide them along
-/// with the HUD; normal gameplay restores them.
+/// brackets, and fallback markers) may draw. Cutscenes, dialogue,
+/// `PlayerControl off`, and scripted player control hide them along with the
+/// HUD; normal gameplay restores them.
 pub fn world_markers_visible_from_session(session: &GameSession) -> bool {
     hud_visible_from_session(session) && !session.player_input_locked()
 }

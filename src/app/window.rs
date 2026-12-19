@@ -36,7 +36,7 @@ use crate::text::{
     DialogueRenderOptions, FontRole, MainMenuAction, MainMenuState, TextStyle, TextUiAssets,
     UI_LAYOUT, draw_character_screen, draw_credits_screen, draw_dialogue_log_screen,
     draw_game_over_screen, draw_inventory_screen, draw_journal_screen, draw_main_menu_screen,
-    draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text,
+    draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text, draw_shop_screen,
     draw_slot_list_screen,
 };
 use crate::world::{
@@ -78,8 +78,9 @@ use super::screens::{
     credits_screen_view, drop_selected_inventory_item, equip_selected_inventory_item,
     examine_selected_inventory_item, game_over_view, inventory_entry_count,
     inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
-    message_popup_view, options_screen_view, pause_screen_view, refresh_inventory_state,
-    save_menu_slot, screen_input_for_actions, slot_list_screen_view,
+    message_popup_view, options_screen_view, pause_screen_view, perform_shop_action,
+    refresh_inventory_state, save_menu_slot, screen_input_for_actions,
+    shop_screen_view_from_session, shop_state_from_session, slot_list_screen_view, sync_shop_state,
     unequip_selected_inventory_item, use_selected_inventory_item,
 };
 use super::terrain::{
@@ -1448,6 +1449,7 @@ impl GameWindowApp {
         self.session.set_combo_editor_open(false);
         self.session.refresh_action_sidebar();
         self.last_combo_stop_seen = self.session.combo_stop_sequence();
+        let _ = self.session.take_shop_panel_request();
         self.session.refresh_world_target();
         self.map_model.sync(&self.session);
     }
@@ -1623,6 +1625,7 @@ impl GameWindowApp {
         let outcome = self.screens.handle_input(input);
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
+        self.sync_shop_screen();
     }
 
     fn dispatch_screen_click(&mut self, x: f32, y: f32, event_loop: &ActiveEventLoop) {
@@ -1630,6 +1633,7 @@ impl GameWindowApp {
         let outcome = self.screens.pointer_click(x, y);
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
+        self.sync_shop_screen();
     }
 
     fn open_credits_screen(&mut self) {
@@ -1694,6 +1698,30 @@ impl GameWindowApp {
         if let Some(Screen::Inventory(state)) = self.screens.top_mut() {
             state.set_row_count(row_count);
         }
+    }
+
+    fn sync_shop_screen(&mut self) {
+        let Some(Screen::Shop(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_shop_state(&self.session, &mut snapshot);
+        if let Some(Screen::Shop(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
+    fn poll_shop_panel_request(&mut self) {
+        let Some(panel) = self.session.take_shop_panel_request() else {
+            return;
+        };
+        if !self.in_game || !self.screens.is_empty() {
+            return;
+        }
+        let mut state = shop_state_from_session(&self.session, &panel);
+        sync_shop_state(&self.session, &mut state);
+        self.screens.push(Screen::Shop(state));
+        self.reset_input_state_after_screen_open();
     }
 
     fn perform_inventory_action(&mut self, action: InventoryScreenAction) {
@@ -1814,6 +1842,24 @@ impl GameWindowApp {
                 }
                 self.held_keys.clear();
                 self.reset_click_move();
+            }
+            ScreenOutcome::ShopAction(action) => {
+                let close = match self.screens.top_mut() {
+                    Some(Screen::Shop(state)) => {
+                        let close = perform_shop_action(&mut self.session, state, action);
+                        if !close {
+                            sync_shop_state(&self.session, state);
+                        }
+                        close
+                    }
+                    _ => false,
+                };
+                if close {
+                    self.screens.pop();
+                    self.held_keys.clear();
+                    self.reset_click_move();
+                    self.refresh_pointer_capture();
+                }
             }
         }
         self.refresh_pointer_capture();
@@ -3300,6 +3346,7 @@ impl GameWindowApp {
         if let Some(request) = self.session.take_game_over_request() {
             self.open_game_over_screen(request);
         }
+        self.poll_shop_panel_request();
         self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
         let observation = self.map_model.observe(&self.session);
@@ -4077,6 +4124,10 @@ fn draw_screen_stack(
                 let view = credits_screen_view(state);
                 draw_credits_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
             }
+            Screen::Shop(state) => {
+                let view = shop_screen_view_from_session(session, state);
+                draw_shop_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
             Screen::Message(state) => {
                 let view = message_popup_view(state);
                 draw_message_popup(renderer, assets, &view).map_err(|error| error.to_string())?;
@@ -4096,6 +4147,7 @@ fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), 
             (true, Rect::new(24.0, 24.0, 592.0, 432.0))
         }
         Screen::GameOver(_) => (true, Rect::new(170.0, 104.0, 300.0, 272.0)),
+        Screen::Shop(_) => (false, Rect::new(8.0, 8.0, 624.0, 464.0)),
         Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
     };
     let clear = if dim {

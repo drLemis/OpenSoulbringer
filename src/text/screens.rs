@@ -7,13 +7,17 @@
 //! mutate session state: callers pass plain view structs built by
 //! `crate::app::screens`.
 //!
-//! Styling is a documented approximation: dark translucent panels with the
-//! existing placeholder gold border, selected-row highlight, and loaded fonts
-//! (`magc` titles/lists, `5px*`/`16x*` interface, `hbut` tooltips, `phil`
-//! journal, `cred` credits). Exact original panel art and screen layouts are
-//! not modeled yet.
+//! Most modal/overlay screens use documented fallback styling: dark translucent
+//! panels with the existing placeholder gold border, selected-row highlight, and
+//! loaded fonts (`magc` titles/lists, `5px*`/`16x*` interface, `hbut` tooltips,
+//! `phil` journal, `cred` credits). The trade/shop screen uses the original `trd`
+//! six-tile background, local fonts/localizer, and keeper portrait layout.
+//! Exact original panel art for other modal screens, pixel parity, and original
+//! highlight styling remain open.
 
-use crate::renderer::{Color, Rect, Renderer};
+use std::borrow::Cow;
+
+use crate::renderer::{Color, Quad, Rect, Renderer, UvRect};
 
 use super::TextError;
 use super::fnt::FontRole;
@@ -84,6 +88,23 @@ pub const INVENTORY_ACTION_BUTTON_COUNT: usize = 6;
 pub const INVENTORY_ACTION_LABELS: [&str; INVENTORY_ACTION_BUTTON_COUNT] =
     ["Use", "Equip", "Unequip", "Drop", "Examine", "Filter"];
 
+/// Keeper portrait interior on the original 640 x 480 trade background.
+pub const SHOP_PORTRAIT_RECT: Rect = Rect::new(98.0, 96.0, 104.0, 104.0);
+/// Shop stock grid column count.
+pub const SHOP_GRID_COLUMNS: usize = 5;
+/// Shop stock grid row count.
+pub const SHOP_GRID_ROWS: usize = 5;
+/// Visible shop stock rows (the full 5 x 5 grid).
+pub const SHOP_VISIBLE_ROWS: usize = 25;
+/// Number of action bars below the keeper portrait.
+pub const SHOP_ACTION_BUTTON_COUNT: usize = 4;
+/// Shop bottom status/title/gold bar.
+pub const SHOP_STATUS_RECT: Rect = Rect::new(374.0, 381.0, 242.0, 17.0);
+/// Selected shop cell/action-bar highlight fill.
+pub const SHOP_SELECTED_FILL: Color = Color::rgba(86, 70, 28, 190);
+/// Hovered shop cell/action-bar highlight fill.
+pub const SHOP_HOVER_FILL: Color = Color::rgba(52, 44, 30, 160);
+
 /// Character panel overlay rectangle.
 pub const CHARACTER_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
 /// Number of character stat rows.
@@ -152,6 +173,23 @@ pub fn inventory_row_rect(index: usize) -> Rect {
 /// Rectangle for one clickable inventory action button.
 pub fn inventory_action_button_rect(index: usize) -> Rect {
     Rect::new(46.0 + index as f32 * 92.0, 400.0, 88.0, 22.0)
+}
+
+/// Rectangle for one cell of the shop 5 x 5 stock grid (row-major index).
+pub fn shop_grid_cell_rect(index: usize) -> Rect {
+    let col = index % SHOP_GRID_COLUMNS;
+    let row = index / SHOP_GRID_COLUMNS;
+    Rect::new(
+        370.0 + col as f32 * 50.0,
+        64.0 + row as f32 * 51.0,
+        46.0,
+        47.0,
+    )
+}
+
+/// Rectangle for one action bar below the shop keeper portrait.
+pub fn shop_action_button_rect(index: usize) -> Rect {
+    Rect::new(94.0, 313.0 + index as f32 * 20.7, 112.0, 18.0)
 }
 
 /// Row rectangle for a visible journal entry.
@@ -288,6 +326,39 @@ pub struct InventoryScreenView {
     pub action_buttons: Vec<InventoryActionButtonView>,
     pub footer: String,
     /// Display-ready status of the last inventory action.
+    pub status_line: Option<String>,
+}
+
+/// One row of the shop stock/sell grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShopRowView {
+    /// Display name localization key or literal, resolved at draw time.
+    pub display_name: String,
+    /// Count, stock, or price suffix drawn on the second line.
+    pub suffix: String,
+    pub selected: bool,
+    pub hovered: bool,
+    pub disabled: bool,
+}
+
+/// One action bar below the shop keeper portrait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShopActionButtonView {
+    /// Localization key or literal label, resolved at draw time.
+    pub label: String,
+    pub selected: bool,
+    pub hovered: bool,
+}
+
+/// View for the original-layout shop/trade screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShopScreenView {
+    pub title: String,
+    pub page_title: String,
+    pub gold: u32,
+    pub portrait: Option<String>,
+    pub rows: Vec<ShopRowView>,
+    pub action_buttons: Vec<ShopActionButtonView>,
     pub status_line: Option<String>,
 }
 
@@ -1035,6 +1106,235 @@ pub fn draw_inventory_screen(
         INVENTORY_FOOTER_RECT,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )
+}
+
+fn draw_shop_fallback_background(renderer: &mut Renderer) -> Result<(), TextError> {
+    renderer
+        .draw_ui_rect(SCREEN_RECT, SCREEN_BG)
+        .map_err(renderer_error)?;
+    draw_box(
+        renderer,
+        SHOP_PORTRAIT_RECT,
+        Color::rgb(26, 24, 34),
+        Some(UI_PLACEHOLDER_BORDER),
+    )?;
+    for index in 0..SHOP_VISIBLE_ROWS {
+        draw_box(
+            renderer,
+            shop_grid_cell_rect(index),
+            ROW_NORMAL_FILL,
+            Some(UI_PLACEHOLDER_BORDER),
+        )?;
+    }
+    for index in 0..SHOP_ACTION_BUTTON_COUNT {
+        draw_box(
+            renderer,
+            shop_action_button_rect(index),
+            ROW_NORMAL_FILL,
+            Some(UI_PLACEHOLDER_BORDER),
+        )?;
+    }
+    draw_box(
+        renderer,
+        SHOP_STATUS_RECT,
+        Color::rgb(12, 10, 16),
+        Some(UI_PLACEHOLDER_BORDER),
+    )
+}
+
+/// Resolve a shop/trade text key through the localizer, falling back to the
+/// English literal for known original shop keys when the localizer has no entry.
+fn resolve_shop_text<'a>(assets: &'a TextUiAssets, key_or_literal: &'a str) -> Cow<'a, str> {
+    if let Some(value) = assets.localizer.lookup(key_or_literal) {
+        return Cow::Borrowed(value);
+    }
+    let fallback = match key_or_literal.to_ascii_lowercase().as_str() {
+        "e_pan161" => Some("Buy Item"),
+        "e_pan162" => Some("Sell Item"),
+        "e_pan163" => Some("Identify Item"),
+        "e_pan164" => Some("Exit"),
+        "e_pan165" => Some("Repair"),
+        "e_pan169" => Some("Give"),
+        "e_pan170" => Some("Take"),
+        "e_pan168" => Some("Recharge"),
+        "e_trad00" => Some("Too heavy"),
+        "e_trad01" => Some("You have insufficient funds"),
+        "e_trad02" => Some("I do not buy that item"),
+        "e_trad03" => Some("I do not buy that item"),
+        "e_trad04" => Some("Container is not empty"),
+        "e_trad05" => Some("You do not have enough space"),
+        "e_trad06" => Some("The shop is full"),
+        "e_trad07" => Some("The shop is full"),
+        _ => None,
+    };
+    fallback
+        .map(Cow::Borrowed)
+        .unwrap_or(Cow::Borrowed(key_or_literal))
+}
+
+/// Draw the shop/trade screen using the original full-screen `trd` tile
+/// background and local fonts/portrait, with a clean dark/gold fallback when
+/// the synthetic fixture has no trade tiles.
+pub fn draw_shop_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &ShopScreenView,
+) -> Result<(), TextError> {
+    let has_background = if let Some(texture) = assets.trade_background {
+        let quad = Quad::textured(texture, SCREEN_RECT).with_uv(UvRect::FULL);
+        renderer.draw_ui_quad(&quad).map_err(renderer_error)?;
+        true
+    } else {
+        draw_shop_fallback_background(renderer)?;
+        false
+    };
+
+    match assets.portrait_texture(renderer, view.portrait.as_deref()) {
+        Some(texture) => {
+            let quad = Quad::textured(texture, SHOP_PORTRAIT_RECT).with_uv(UvRect::FULL);
+            renderer.draw_ui_quad(&quad).map_err(renderer_error)?;
+        }
+        None if has_background => {
+            renderer
+                .draw_ui_rect(SHOP_PORTRAIT_RECT, Color::rgb(14, 12, 18))
+                .map_err(renderer_error)?;
+        }
+        None => {}
+    }
+
+    for (index, row) in view.rows.iter().take(SHOP_VISIBLE_ROWS).enumerate() {
+        let rect = shop_grid_cell_rect(index);
+        let active = row.selected || row.hovered;
+        if active {
+            draw_box(
+                renderer,
+                rect,
+                if row.selected {
+                    SHOP_SELECTED_FILL
+                } else {
+                    SHOP_HOVER_FILL
+                },
+                Some(if row.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        let resolved_name = assets.localizer.resolve(&row.display_name);
+        let text = if row.suffix.trim().is_empty() {
+            resolved_name.into_owned()
+        } else {
+            format!("{}\n{}", resolved_name, row.suffix)
+        };
+        let color = if row.disabled {
+            SCREEN_TEXT_MUTED
+        } else if active {
+            UI_TEXT_SELECTED
+        } else {
+            UI_TEXT_NORMAL
+        };
+        let text_rect = Rect::new(
+            rect.x + 2.0,
+            rect.y + 2.0,
+            (rect.width - 4.0).max(0.0),
+            (rect.height - 4.0).max(0.0),
+        );
+        draw_text(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &text,
+            text_rect,
+            &TextStyle::left().with_color(color),
+        )?;
+    }
+
+    for (index, button) in view
+        .action_buttons
+        .iter()
+        .take(SHOP_ACTION_BUTTON_COUNT)
+        .enumerate()
+    {
+        let rect = shop_action_button_rect(index);
+        let active = button.selected || button.hovered;
+        if active {
+            draw_box(
+                renderer,
+                rect,
+                if button.selected {
+                    SHOP_SELECTED_FILL
+                } else {
+                    SHOP_HOVER_FILL
+                },
+                Some(if button.selected {
+                    UI_TEXT_SELECTED
+                } else {
+                    UI_PLACEHOLDER_BORDER
+                }),
+            )?;
+        }
+        let label = resolve_shop_text(assets, &button.label);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            &label,
+            rect,
+            &TextStyle::centered().with_color(if active {
+                UI_TEXT_SELECTED
+            } else {
+                UI_TEXT_NORMAL
+            }),
+        )?;
+    }
+
+    let gold_width = 58.0;
+    let gold_rect = Rect::new(
+        SHOP_STATUS_RECT.right() - gold_width - 3.0,
+        SHOP_STATUS_RECT.y,
+        gold_width,
+        SHOP_STATUS_RECT.height,
+    );
+    let info_rect = Rect::new(
+        SHOP_STATUS_RECT.x + 3.0,
+        SHOP_STATUS_RECT.y,
+        (gold_rect.x - SHOP_STATUS_RECT.x - 6.0).max(0.0),
+        SHOP_STATUS_RECT.height,
+    );
+    let gold_text = format!("$ {}", view.gold);
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &gold_text,
+        gold_rect,
+        &TextStyle::right().with_color(UI_TEXT_SELECTED),
+    )?;
+    if let Some(status) = &view.status_line {
+        let resolved = resolve_shop_text(assets, status);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &resolved,
+            info_rect,
+            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+        )?;
+    } else {
+        let title = assets.localizer.resolve(&view.title);
+        let page_title = assets.localizer.resolve(&view.page_title);
+        let line = format!("{} - {} ({})", title, page_title, view.gold);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &line,
+            info_rect,
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    Ok(())
 }
 
 /// Draw the character panel overlay with stat rows, spend/refund controls,

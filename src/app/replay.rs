@@ -639,6 +639,7 @@ impl ReplayUi {
             ScreenOutcome::PlayerRespawn => {
                 session.retry_after_game_over();
             }
+            ScreenOutcome::ShopAction(_) => {}
         }
         Ok(())
     }
@@ -719,6 +720,7 @@ impl ReplayUi {
             Some(Screen::Journal(state)) => Some(state.selected),
             Some(Screen::Pause(state)) => Some(state.selected),
             Some(Screen::GameOver(state)) => Some(state.selected),
+            Some(Screen::Shop(state)) => Some(state.selected),
             _ => None,
         };
         ScreenSummary {
@@ -752,6 +754,7 @@ fn screen_label(screen: &Screen) -> String {
         Screen::Pause(_) => "pause",
         Screen::GameOver(_) => "gameover",
         Screen::Credits(_) => "credits",
+        Screen::Shop(_) => "shop",
         Screen::Message(_) => "message",
     }
     .to_owned()

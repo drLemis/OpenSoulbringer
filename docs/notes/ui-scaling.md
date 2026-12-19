@@ -28,8 +28,10 @@ projected output anchor back into canvas units.
   culled by projected quad bounds. Missing-profile or missing-page fallback
   markers remain canvas-authored UI rects around the projected feet anchor.
 - **Target indicators** (`src/app/terrain.rs`) and **presentation markers**
-  (`src/app/presentation.rs`): door, cart, fire, FX, ambient fly/prop, dove, and
-  light-radius rectangles are authored in canvas units around the converted anchor.
+  (`src/app/presentation.rs`): door, cart, fire, FX, ambient fly/prop, and dove
+  rectangles are authored in canvas units around the converted anchor.
+  `SetInsideLightRadius` and `SetOutsideLightRadius` update simulation state
+  only and draw no overlay; cutscene skip and game-over retry clear that state.
 - **Snow** (`render3d::draw_snow_overlay`, used by `TerrainView::draw_scene` and
   `render_full_frame`): deterministic particles are authored on the full
   640x480 virtual canvas and drawn with `draw_ui_rect`, so positions and sizes

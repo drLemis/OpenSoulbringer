@@ -337,6 +337,36 @@ combo, combo list, action markers, and loop start.
   `GameOver`. Use `Up`/`Down` and `Enter`, number keys `1`-`3`, or the mouse
   to choose Retry, Load Game, or Quit. Back does not dismiss this prompt.
 
+### Shop and trade panel
+
+Open the shop from conversation trade choices or the script that those choices
+run. `ShopPanel` scripts choose the keeper and mode: `BUYSELL` (buy and sell),
+`REPAIR`, `IDENTIFY`, or `GIVETAKE` (take and give).
+
+- `Up`/`Down`/`Left`/`Right` (or `W`/`A`/`S`/`D`) move the selection on the
+  5 x 5 item grid.
+- `Tab` switches between `Buy` and `Sell` in `BUYSELL` mode and between
+  `Take` and `Give` in `GIVETAKE` mode. `REPAIR` and `IDENTIFY` have one page.
+- `Enter` or `NumpadEnter` transacts the selected row. Left-click a grid cell
+  to select and transact it in one click.
+- Digits `1` to `4` activate the action bars under the portrait: page buttons,
+  the Repair or Identify action, and `Exit`.
+- Click an action bar to switch page, run the selected-row Repair or Identify
+  action, or exit. `Esc`, `Space`, `Backspace`, or the `Exit` button returns to
+  gameplay.
+
+The gold amount and last result appear in the bottom bar. Unaffordable rows
+are dimmed. `Buy` and `Sell` trade one unit per activation at the verified
+shop price. `Repair` lists damaged backpack items; remove worn, held, or
+equipped items first. `Identify` identifies one unidentified non-container
+item instance per activation and does not list containers or identified items.
+`Repair` and `Identify` act on the selected item row.
+
+`Give` and `Take` approximate the original pages with zero-price buy and sell
+behavior through the same shop factors and stock rules. The screen does not
+yet implement quantity or confirmation dialogs, `WillBuy`, haggling, or
+reputation checks.
+
 ## 5. Save, load, and quit
 
 - Use `F5` for the Save Game screen and `F6` for the Load Game screen.
@@ -444,8 +474,12 @@ polling without script errors.
   approximations.
 - The windowed inventory supports use, equip, unequip, drop, examine, filter,
   and mouse action buttons. It does not show item icon sprites (it shows the
-  icon key), drag-and-drop, Hex/sack boxes, nested container browsing, or shop
-  UI yet.
+  icon key), drag-and-drop, Hex/sack boxes, or nested container browsing.
+- The shop screen supports script/conversation Buy/Sell, Repair, Identify, and
+  Give/Take pages with the original trade background when present. It transacts
+  one unit per activation, approximates Give/Take with zero-price Buy/Sell
+  behavior, and does not model quantity/confirmation dialogs, `WillBuy`,
+  haggling, or reputation checks.
 - Armor region defense uses the manual regions (head, body, arms, legs; cloak
   covers all) as a region-weighted rating. The exact retail combat linkage of
   item armor fields and the T126..T128 weapon floats is not verified; this
@@ -508,8 +542,10 @@ polling without script errors.
   the legacy snow default unless the level script clears weather on entry or
   the player is in an original indoor `areas.dat` zone. Snow particles scale to
   the full output at any resolution.
-- Door, cart, fire, FX, dove, ambient, and light-radius visuals are basic
-  markers unless the level supplies a matching object model. Door opening
+- Door, cart, fire, FX, dove, and ambient visuals are basic markers unless the
+  level supplies a matching object model. `SetInsideLightRadius` and
+  `SetOutsideLightRadius` update simulation-only light-radius state and draw
+  no overlay; cutscene skip and game-over retry clear that state. Door opening
   interpolates `closed_ratio`, and closed doors block player movement within
   a small radius.
 - `SwapObj` swaps matching model names. `SwapModel` changes character marker

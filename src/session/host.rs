@@ -2498,6 +2498,10 @@ impl GameSession {
                     active: true,
                     request_count: previous.saturating_add(1),
                 });
+                if let Some(shop) = self.inventory.shop_mut(&args[0]) {
+                    shop.buy_factor = factor_a as f32 * 0.01;
+                    shop.sell_factor = factor_b as f32 * 0.01;
+                }
                 self.presentation.ui_panel = Some(UiPanelState {
                     kind: "shoppanel".to_owned(),
                     fields: args.to_vec(),
