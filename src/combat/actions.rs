@@ -53,6 +53,12 @@ use super::state::{
 /// Animation frame duration used by the deterministic animation runtime and by
 /// the interim action frame schedule.
 pub const ACTION_ANIMATION_FRAME_MS: u32 = 100;
+/// Action ID sentinel for the session-only unarmed fallback profile. It is not
+/// a value from `actions.dat`; [`AttackActionProfile::resolve`] continues to
+/// reject missing action IDs.
+pub const UNARMED_ACTION_ID: i32 = -1;
+/// Action clip name used by the unarmed fallback profile.
+pub const UNARMED_ANIMATION_CLIP: &str = "unarmed_attack";
 /// Documented fallback maximum range for ranged/spell actions when no cinfo
 /// ability range is available. The verified wrapper field is `1200.0`
 /// (`FUN_1002b550`), but it is an approach/exit threshold, not a projectile
@@ -349,6 +355,63 @@ impl AttackActionProfile {
             .get(action_id)
             .ok_or(AttackActionError::MissingActionData { action_id })?;
         Self::from_record(record, ability, cooldown_roll)
+    }
+
+    /// Deterministic unarmed melee profile used by the session only when an
+    /// `actions.dat` table exists but the character has neither a decoded
+    /// offensive cinfo ability nor an equipped weapon action (for example the
+    /// unarmed player at the Eriv start). Low-level [`Self::resolve`] calls
+    /// still return [`AttackActionError`] for missing action data.
+    ///
+    /// The schedule is the documented interim fallback (`100 ms` frames):
+    /// two windup frames, one active frame, and one recovery frame. It uses
+    /// the shared `70`-unit melee `hit_shape` and the verified wrapper
+    /// cooldown (`2500 ms`, no jitter).
+    pub fn unarmed_fallback() -> Self {
+        let windup_frames = 2;
+        let active_frames = 1;
+        let recovery_frames = 1;
+        let total_frames = windup_frames + active_frames + recovery_frames;
+        let animation = ActionAnimationSelection {
+            clip: UNARMED_ANIMATION_CLIP.to_owned(),
+            capture_pose: None,
+            frame_index: 0,
+            capture_resource_id: 0,
+            frame_duration_ms: ACTION_ANIMATION_FRAME_MS,
+            windup_frames,
+            active_frames,
+            recovery_frames,
+            total_frames,
+            active_start_frame: windup_frames,
+            active_end_frame: windup_frames + active_frames,
+        };
+        Self {
+            action_id: UNARMED_ACTION_ID,
+            label: "unarmed".to_owned(),
+            object_id: None,
+            kind: AttackActionKind::WeaponMelee,
+            weapon_class: WeaponClass::OneHand,
+            frame_index: 0,
+            capture: None,
+            capture_resource_id: 0,
+            execution_mode: 0,
+            skill_requirement: None,
+            resource_cost: 0,
+            animation,
+            windup_ms: f64::from(windup_frames) * f64::from(ACTION_ANIMATION_FRAME_MS),
+            active_ms: f64::from(active_frames) * f64::from(ACTION_ANIMATION_FRAME_MS),
+            recovery_ms: f64::from(recovery_frames) * f64::from(ACTION_ANIMATION_FRAME_MS),
+            cooldown_ms: ATTACK_WRAPPER_COOLDOWN_MS,
+            cooldown_base_ms: ATTACK_WRAPPER_COOLDOWN_MS,
+            cooldown_jitter_ms: 0.0,
+            min_range: 0.0,
+            max_range: MELEE_ATTACK_REACH,
+            hit_shape: AttackHitShape::MeleeArc {
+                reach: MELEE_ATTACK_REACH,
+                half_arc: MELEE_ATTACK_HALF_ARC,
+            },
+            ability: None,
+        }
     }
 
     /// Resolve the first weapon action for an object definition ID (for

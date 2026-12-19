@@ -11,6 +11,8 @@ mod audio_real_data;
 mod camera_arbiter_real_data;
 #[path = "cases/real_data/collision_doors_real_data.rs"]
 mod collision_doors_real_data;
+#[path = "cases/real_data/combat_loop_real_data.rs"]
+mod combat_loop_real_data;
 #[path = "cases/real_data/config_root_real_data.rs"]
 mod config_root_real_data;
 #[path = "cases/real_data/content_playthrough_real_data.rs"]

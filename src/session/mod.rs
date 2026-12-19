@@ -1149,7 +1149,9 @@ impl GameSession {
                     self.pop_control_stack(&character);
                     applied = true;
                 }
-                _ => {}
+                other => {
+                    applied = self.trigger_ai_attack_on_sight(&character, other);
+                }
             }
             if let Some(trigger) = self.presentation.sight_triggers.get_mut(index) {
                 trigger.applied = applied;

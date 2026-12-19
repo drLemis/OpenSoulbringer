@@ -497,7 +497,9 @@ fn target_selection_changes_attack_target_and_ai_uses_shared_los() {
     let fixture = Fixture::new();
     let mut session = demo_session(&fixture, 51);
     let near = spawn_character(&mut session, "NEAR", 220, 282, 100, 100);
-    let far = spawn_character(&mut session, "FAR", 182, 382, 100, 100);
+    // 200 units away: outside the 110-unit melee contact allowance
+    // (70 swing reach + body radii and fixed-step residue).
+    let far = spawn_character(&mut session, "FAR", 182, 482, 100, 100);
     assert_eq!(
         session.target_select("FAR"),
         TargetSelectionOutcome::Selected {

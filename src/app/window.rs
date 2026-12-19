@@ -15,7 +15,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::config::SaveOptions;
 use crate::config::{CliOverrides, DisplayMode};
 use crate::dialogue::TimingModel;
-use crate::entity::{Alignment, CharacterId};
+use crate::entity::CharacterId;
 use crate::inventory::ItemCategory;
 use crate::render3d::{
     CURSOR_DEST, Camera, HudHit, Projection, hud_hit_test, quantize_rgb565_buffer,
@@ -361,9 +361,7 @@ pub fn world_hover_at_cursor(
         pointer,
         radius,
     ) {
-        let attackable = session.entities().character(id).is_ok_and(|character| {
-            character.ai.alignment == Some(Alignment::Bad) || session.combat_target() == Some(id)
-        });
+        let attackable = session.character_is_attackable(id);
         return Some(LmbWorldHover::Character { id, attackable });
     }
     let world = session.map()?;
