@@ -3400,7 +3400,11 @@ impl GameWindowApp {
         if skipped {
             self.held_keys.clear();
             self.refresh_pointer_capture();
-            self.set_feedback("Cutscene skipped".to_owned());
+            if self.session.last_skip_cutscene_incomplete() {
+                self.set_feedback("Cutscene skipped (incomplete)".to_owned());
+            } else {
+                self.set_feedback("Cutscene skipped".to_owned());
+            }
         } else {
             self.set_feedback("No active cutscene".to_owned());
         }

@@ -57,9 +57,12 @@ The 100 ms session tick uses these speeds:
 - `player_script_controlled()`: player `P` has an active AI controller or
   `AiBehaviorMode::Scripted`.
 
-`GameSession::skip_cutscene()` now also restores `PlayerControl on`, so `.`
-skip returns control cleanly even when the script that issued
-`PlayerControl off` was dropped.
+`GameSession::skip_cutscene()` fast-forwards the remaining script and then
+restores `PlayerControl on`, clears scripted controllers on touched actors and
+the player, and snaps finite `MoveC`/`LookAt` transforms to their final
+destination/facing. `.` therefore returns control cleanly even when the script
+that issued `PlayerControl off` was suspended at a wait.
+See `docs/notes/cutscene-skip-fast-forward.md`.
 
 Window gating (`src/app/window.rs`):
 

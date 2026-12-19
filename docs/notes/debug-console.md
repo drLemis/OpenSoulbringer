@@ -250,7 +250,7 @@ actions, are visible immediately without resuming simulation.
 | `choose-declared` | `choose-declared <index>`. Selects a choice by declared index byte (`0..=255`). |
 | `cancel-choice` | `cancel-choice`. Cancels an active choice menu. Reports `no active choice menu` when none is active. |
 | `skip-speech` | `skip-speech`. Skips active speech. Reports `no active speech` when none is active. |
-| `skip-cutscene` | `skip-cutscene`. Cancels the active cutscene/sequence. Reports `no active cutscene` when none is active. |
+| `skip-cutscene` | `skip-cutscene`. Fast-forwards the active cutscene/sequence script, capture callbacks, and finite transforms to completion, then clears cutscene presentation state. Reports `skipped active cutscene` when something was active and `no active cutscene` when none is active. |
 | `vig list` | `vig list [search]`. Lists only active registered VIGs from the current map table. Search matches name, script, or readable condition text. Shows script:line, display/source name, and readable condition syntax. Sorts by name and truncates at 50. Duplicate active definitions produce a warning with all active positions and the registered winner (last definition wins). |
 | `vig run` | `vig run <name>`. Runs a registered VIG immediately and ignores its condition. Reports unknown VIGs and action failures as errors. Adds a pending state line when a job or wait remains active. |
 | `vig try` | `vig try <name>`. Evaluates the registered VIG condition first. Runs it only when true. Reports a false condition separately from an unknown VIG. Adds a pending state line when a job or wait remains active. |

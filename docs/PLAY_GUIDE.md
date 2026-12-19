@@ -234,8 +234,9 @@ contextually:
   open.
 - `Space` closes a panel while one is open, and skips dialogue speech outside
   panels.
-- `.` cancels the active scripted cutscene/sequence, clears captures and
-  waits, and resumes gameplay.
+- `.` fast-forwards the active scripted cutscene/sequence to completion,
+  applies its remaining movement, item, quest, flag, and callback effects,
+  and resumes gameplay.
 - `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
 - Script `SpellPanel <school>` requests open the spell screen for that school.
 
@@ -520,11 +521,18 @@ Script commands change the game presentation:
   change the weapon-box sword silhouette.
 - `Message` and `MessageId` show a timed HUD message above the HUD.
 
-Press `.` to skip the active scripted cutscene/sequence. The skip cancels the
-suspended script wait, clears active captures and queued capture callbacks,
-releases pending character control waits, stops scripted actor controllers,
-restores the normal camera and HUD cursor state, and resumes gameplay/VIG
-polling without script errors.
+Press `.` to skip the active scripted cutscene/sequence. Skip fast-forwards
+the suspended script to completion instead of dropping it: blocking waits
+(`Wait`, `Say`, `UUComplete`, `UUFade`, `UUCameraComplete`, `UUDoorStill`)
+complete immediately, `GetChoice` takes the original skip result `0` branch,
+remaining commands run normally (flags, items, gold, EP, quests, placements,
+teleports, triggers, and capture callbacks), and finite `MoveC`/`LookAt`
+transforms snap to their final destination and facing. Captures and queued
+`notify`/`Notifies` callbacks finish in due order. Skip then stops voice,
+restores normal camera/HUD/player-control state, clears widescreen, light
+radius, captures, pending controls, and scripted actor controllers, and resumes
+gameplay/VIG polling without script errors. See
+`docs/notes/cutscene-skip-fast-forward.md` for parity evidence and guards.
 
 ## 8. Known limitations
 

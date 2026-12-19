@@ -1633,7 +1633,7 @@ impl GameSession {
             self.sync_ai_from_entities();
         }
 
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let strength_bonus = self
             .entities
@@ -1994,7 +1994,7 @@ impl GameSession {
         amount: i32,
     ) -> Result<crate::combat::DamageOutcome, String> {
         self.sync_ai_from_entities();
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
@@ -2040,7 +2040,7 @@ impl GameSession {
         na: bool,
     ) -> Result<crate::combat::DamageOutcome, String> {
         self.sync_ai_from_entities();
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
@@ -2464,8 +2464,28 @@ impl GameSession {
                         }
                     }
                 }
+                if let Some(character) = args.first() {
+                    self.note_script_touched_character(character);
+                }
+                if self.cutscene_fast_forward {
+                    let _ = self.snap_fast_forward_controllers();
+                    if command == "face" {
+                        if let Some(name) = args.first() {
+                            if let Some(actor_id) = self.ai.find_actor_by_name(name) {
+                                if let Some(actor) = self.ai.actor(actor_id) {
+                                    if let Some(character) = self.entities.find_character(
+                                        crate::entity::CharacterId(actor.character.0),
+                                    ) {
+                                        let character_id = character.id;
+                                        self.mark_character_discontinuity(character_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 self.mirror_ai_to_entities();
-                if is_finite_tracked_control_command(command) {
+                if !self.cutscene_fast_forward && is_finite_tracked_control_command(command) {
                     if let Some(character) = args.first() {
                         let _ = self.dialogue.begin_control_action(character);
                     }
@@ -2525,10 +2545,17 @@ impl GameSession {
         };
         match outcome {
             Ok(CommandOutcome::Applied) => {
+                if let Some(character) = args.first() {
+                    self.note_script_touched_character(character);
+                }
+                if self.cutscene_fast_forward {
+                    let _ = self.snap_fast_forward_controllers();
+                }
                 self.mirror_ai_to_entities();
-                if args
-                    .get(1)
-                    .is_some_and(|subcommand| is_finite_tracked_control_command(subcommand))
+                if !self.cutscene_fast_forward
+                    && args
+                        .get(1)
+                        .is_some_and(|subcommand| is_finite_tracked_control_command(subcommand))
                 {
                     if let Some(character) = args.first() {
                         let _ = self.dialogue.begin_control_action(character);
@@ -2557,7 +2584,7 @@ impl GameSession {
     ) -> Result<(), SessionError> {
         self.sync_ai_from_entities();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let result = {
             let GameSession {
@@ -2735,7 +2762,7 @@ impl GameSession {
             return;
         }
         self.mark_retaliation_candidate_for_character(target_id);
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let (warning, retaliation) = {
             let GameSession {
@@ -2937,7 +2964,7 @@ impl GameSession {
                 }
             }
         }
-        let variables = self.vm.variables().clone();
+        let variables = self.active_script_variables_snapshot();
         let equipment_map = self.equipment_combat_map();
         let strength_bonus = self
             .entities

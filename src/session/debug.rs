@@ -485,7 +485,7 @@ const DEBUG_COMMANDS: &[DebugCommandSpec] = &[
         category: "dialogue",
         name: "skip-cutscene",
         usage: USAGE_SKIP_CUTSCENE,
-        description: "cancel the active cutscene/sequence",
+        description: "fast-forward the active cutscene/sequence to completion",
     },
     DebugCommandSpec {
         category: "scripts",
@@ -892,7 +892,13 @@ impl GameSession {
             "skip-cutscene" => {
                 expect_no_args(args, USAGE_SKIP_CUTSCENE)?;
                 if self.skip_cutscene() {
-                    Ok(DebugCommandOutput::line("skipped active cutscene"))
+                    if self.last_skip_cutscene_incomplete() {
+                        Ok(DebugCommandOutput::line(
+                            "skipped active cutscene (incomplete: see script errors)",
+                        ))
+                    } else {
+                        Ok(DebugCommandOutput::line("skipped active cutscene"))
+                    }
                 } else {
                     Ok(DebugCommandOutput::line("no active cutscene"))
                 }

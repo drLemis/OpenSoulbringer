@@ -317,6 +317,10 @@ impl ScriptHost for SessionScriptHost<'_> {
         self.session.predicate_with_variables(atom, variables)
     }
 
+    fn sync_variables(&mut self, variables: &HashMap<String, i64>) {
+        self.session.active_script_variables = Some(variables.clone());
+    }
+
     fn action(&mut self, command: &str, args: &[Value]) -> Result<(), VmError> {
         let lower = command.to_ascii_lowercase();
         let args: Vec<String> = args
@@ -801,7 +805,7 @@ impl GameSession {
                 if duration_ms == 0 {
                     return Ok(ActionOutcome::Continue);
                 }
-                let deadline_ms = self.clock_ms().saturating_add(duration_ms);
+                let deadline_ms = self.script_clock_ms().saturating_add(duration_ms);
                 return Ok(ActionOutcome::Wait(PendingWait::Clock { deadline_ms }));
             }
             "loadscript" => {
@@ -1307,22 +1311,15 @@ impl GameSession {
             notifications: notifications.clone(),
             command: command.to_owned(),
         };
-        let duration_ticks = duration_ms
-            .map(|ms| ms.div_ceil(100).max(1))
-            .unwrap_or(DEFAULT_CAPTURE_TICKS);
-        self.presentation
-            .active_captures
-            .insert(character.to_ascii_lowercase(), duration_ticks);
-        let _ = self.dialogue.begin_control_action(character);
+        let key = character.to_ascii_lowercase();
         self.presentation
             .captures
-            .insert(character.to_ascii_lowercase(), animation.to_owned());
+            .insert(key.clone(), animation.to_owned());
         self.presentation.last_capture = Some(record);
-        self.animations
-            .start_capture(character, animation, duration_ticks);
+        self.note_script_touched_character(character);
         for notification in notifications {
             let due_ms = self
-                .clock_ms()
+                .script_clock_ms()
                 .saturating_add(u64::from(notification.delay_ms));
             self.presentation
                 .scheduled_notifications
@@ -1332,6 +1329,21 @@ impl GameSession {
                     source_character: character.to_owned(),
                 });
         }
+        if self.cutscene_fast_forward {
+            // Fast-forwarded cutscenes finish captures instantaneously: keep
+            // the last-capture record and queued notifications, but leave no
+            // active timer, controller wait, or scripted animation pose.
+            return Ok(());
+        }
+        let duration_ticks = duration_ms
+            .map(|ms| ms.div_ceil(100).max(1))
+            .unwrap_or(DEFAULT_CAPTURE_TICKS);
+        self.presentation
+            .active_captures
+            .insert(key, duration_ticks);
+        let _ = self.dialogue.begin_control_action(character);
+        self.animations
+            .start_capture(character, animation, duration_ticks);
         if let Ok(entity) = self.entities.character_by_name_mut(character) {
             entity.ai.animation = Some(animation.to_owned());
         }

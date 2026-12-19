@@ -210,6 +210,17 @@ impl ScriptVM {
         self.stats = VmStats::default();
     }
 
+    /// Snapshot step and loop counters for interleaved notification jobs.
+    pub fn runtime_counters(&self) -> (usize, VmStats) {
+        (self.steps, self.stats)
+    }
+
+    /// Restore step and loop counters saved by [`Self::runtime_counters`].
+    pub fn restore_runtime_counters(&mut self, counters: (usize, VmStats)) {
+        self.steps = counters.0;
+        self.stats = counters.1;
+    }
+
     /// Clear variables, registered VIG bodies, call depth, and statistics.
     pub fn reset(&mut self) {
         self.variables.clear();
@@ -561,6 +572,7 @@ impl ScriptVM {
                 let target = expect_word(command, &args, 0)?;
                 let target_key = target.to_ascii_lowercase();
                 if self.options.max_call_depth == 0 || !self.vignettes.contains_key(&target_key) {
+                    host.sync_variables(&self.variables);
                     host.action(name, &args)?;
                     return Ok(ResumableCommand::Continue);
                 }
@@ -589,6 +601,7 @@ impl ScriptVM {
             "runsetup" => {
                 expect_argc(command, 0)?;
                 if self.options.max_call_depth == 0 || self.setup.is_none() {
+                    host.sync_variables(&self.variables);
                     host.action(name, &args)?;
                     return Ok(ResumableCommand::Continue);
                 }
@@ -607,6 +620,7 @@ impl ScriptVM {
             }
             "rem" => Ok(ResumableCommand::Continue),
             _ if commands::is_builtin_command(name) || commands::is_action_command(name) => {
+                host.sync_variables(&self.variables);
                 host.action(name, &args).map_err(|mut err| {
                     if err.line == 0 {
                         err.line = line;
@@ -813,6 +827,7 @@ impl ScriptVM {
                 let target_key = target.to_ascii_lowercase();
 
                 if self.options.max_call_depth == 0 || !self.vignettes.contains_key(&target_key) {
+                    host.sync_variables(&self.variables);
                     host.action(name, &args)?;
                     return Ok(());
                 }
@@ -843,6 +858,7 @@ impl ScriptVM {
             "runsetup" => {
                 expect_argc(command, 0)?;
                 if self.options.max_call_depth == 0 || self.setup.is_none() {
+                    host.sync_variables(&self.variables);
                     host.action(name, &args)?;
                     return Ok(());
                 }
@@ -868,6 +884,7 @@ impl ScriptVM {
             }
             "rem" => Ok(()),
             _ if commands::is_builtin_command(name) || commands::is_action_command(name) => {
+                host.sync_variables(&self.variables);
                 host.action(name, &args).map_err(|mut err| {
                     if err.line == 0 {
                         err.line = line;

@@ -200,6 +200,17 @@ impl FadeState {
         }
     }
 
+    /// Complete the active fade immediately at its target level.
+    ///
+    /// Used by cutscene fast-forward (`UUFade` wait) and skip cleanup.
+    pub fn complete(&mut self) {
+        if self.active {
+            self.level = self.target;
+            self.elapsed_ticks = self.duration_ticks;
+            self.active = false;
+        }
+    }
+
     /// Snap to a settled opacity level without starting a fade.
     pub fn snap_to(&mut self, level: i32) {
         let level = level.clamp(0, 100);
@@ -340,6 +351,20 @@ impl CameraState {
         self.moving = false;
         self.move_remaining_ticks = 0;
         self.move_total_ticks = 0;
+    }
+
+    /// Complete the active camera pan/move immediately at its target preset.
+    ///
+    /// Used by cutscene fast-forward (`UUCameraComplete` wait).
+    pub fn complete_move(&mut self) {
+        if !self.moving {
+            return;
+        }
+        if let Some(target) = self.target_preset.take() {
+            self.current_preset = Some(target);
+        }
+        self.move_remaining_ticks = 0;
+        self.moving = false;
     }
 
     pub fn tick(&mut self) {

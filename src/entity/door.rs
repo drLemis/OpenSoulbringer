@@ -421,6 +421,22 @@ impl Door {
         self.state = DoorState::Locking;
     }
 
+    /// Complete a transitional state immediately at its final ratio.
+    ///
+    /// Returns the final state when the door was transitioning (`Closing`,
+    /// `Opening`, or `Locking`). Used by cutscene fast-forward for
+    /// `UUDoorStill` waits and skip cleanup.
+    pub fn settle_transition(&mut self) -> Option<DoorState> {
+        let final_state = self.state.final_state()?;
+        self.closed_ratio = if final_state == DoorState::Open {
+            0.0
+        } else {
+            1.0
+        };
+        self.state = final_state;
+        Some(final_state)
+    }
+
     /// Advance one transitional state by one tick.
     ///
     /// The closed ratio moves toward its target by `speed` per tick. A speed
