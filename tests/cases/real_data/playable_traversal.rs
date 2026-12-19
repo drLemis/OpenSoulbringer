@@ -217,3 +217,73 @@ fn entering_allis_hut_out_teleports_within_eriv_and_does_not_bounce() {
 
 
 
+
+#[test]
+#[ignore = "requires original game data in SOULBRINGER_GAME_DIR"]
+fn exiting_allis_hut_through_closed_door_offsets_clear_and_restores_input() {
+    use opensoulbringer::session::{DOOR_EXIT_FORWARD_OFFSET, TRANSITION_INPUT_LOCK_TICKS};
+
+    let root = game_root();
+    // No scripts: `dallis` is loaded closed from `doors.dat` and the A/B
+    // component leaves are at their source-backed ground positions.
+    let mut session = GameSession::new(
+        SessionConfig::new(&root).with_seed(0).without_scripts(),
+    )
+    .expect("session");
+    session.load_map("eriv").expect("load eriv");
+    session.tick();
+    let door = session
+        .entities()
+        .door_by_map_name("eriv", "dallis")
+        .expect("dallis")
+        .clone();
+    assert_eq!(door.state, opensoulbringer::entity::DoorState::Closed);
+    assert_eq!(door.closed_ratio, 1.0);
+
+    // Step into ER_ALLIS_HUT_IN (512..768, 3072..3328). The linked same-map
+    // destination ER_ALLIS_HUT_OUT is centered on the closed exterior leaf.
+    let z = session
+        .map()
+        .expect("world")
+        .height_at(640, 3200)
+        .unwrap_or(0);
+    session
+        .entities_mut()
+        .character_by_name_mut("P")
+        .expect("P")
+        .position = WorldPosition::new(640, 3200, z);
+    session.tick();
+
+    let world = session.map().expect("world");
+    assert_eq!(world.entry().level, "eriv");
+    let p = player_xy(&session);
+    let expected_x = 15_488u16 - DOOR_EXIT_FORWARD_OFFSET as u16;
+    assert_eq!(p, (expected_x, 3_456), "door exit steps west, clear of the closed leaf");
+    assert!(p.0 < 15_488);
+    assert!(
+        world.walkable_for_actor_at(i32::from(p.0), i32::from(p.1)),
+        "door exit landing {:?} must be walkable",
+        p
+    );
+    assert!(session.transition_input_locked());
+    assert!(session.player_input_locked());
+    for tick in 0..TRANSITION_INPUT_LOCK_TICKS {
+        if tick + 1 < TRANSITION_INPUT_LOCK_TICKS {
+            session.tick();
+            assert!(
+                session.transition_input_locked(),
+                "transition lock must stay active on tick {}",
+                tick + 1
+            );
+        }
+    }
+    while session.transition_input_locked() {
+        session.tick();
+    }
+    assert!(!session.player_input_locked());
+    assert!(!session.presentation().fade.active);
+    for _ in 0..5 {
+        session.tick();
+    }
+    assert_eq!(player_xy(&session), p, "must not bounce back into the door trigger");
+}

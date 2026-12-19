@@ -114,8 +114,6 @@ const WORLD_TARGET_SCREEN_RADIUS: f32 = TARGET_SCREEN_RADIUS;
 /// the skip key press (Escape/Space/Enter/click) cannot also open Pause or
 /// trigger another action.
 const INTRO_INPUT_GRACE: Duration = Duration::from_millis(250);
-const WINDOWED_START_POINT: &str = "pP_TALK";
-const WINDOWED_START_MAP: &str = "eriv";
 /// World-unit radius used to decide that combat target arrow keys should take
 /// priority over arrow movement. This matches the interaction/awareness range
 /// approximation until the original target-key context rule is captured.
@@ -501,20 +499,6 @@ pub fn execute_world_context_click(
                 attack,
             }
         }
-    }
-}
-
-/// How the windowed session entered play. Only a fresh New Game uses the
-/// preview start point; saved games keep their saved or original position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GameEntryOrigin {
-    NewGame,
-    Load,
-}
-
-impl GameEntryOrigin {
-    fn places_windowed_preview_start(self) -> bool {
-        matches!(self, Self::NewGame)
     }
 }
 
@@ -1277,7 +1261,7 @@ impl GameWindowApp {
             Ok(_) => {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
-                self.enter_game(GameEntryOrigin::NewGame);
+                self.enter_game();
                 true
             }
             Err(error) => {
@@ -1300,7 +1284,7 @@ impl GameWindowApp {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game(GameEntryOrigin::Load);
+                self.enter_game();
                 println!("window: loaded save {description}");
                 true
             }
@@ -1312,7 +1296,7 @@ impl GameWindowApp {
         }
     }
 
-    fn enter_game(&mut self, origin: GameEntryOrigin) {
+    fn enter_game(&mut self) {
         self.in_game = true;
         self.transition = None;
         self.transition_accumulated = Duration::ZERO;
@@ -1346,9 +1330,6 @@ impl GameWindowApp {
             self.status = None;
         } else {
             self.status = None;
-        }
-        if origin.places_windowed_preview_start() {
-            self.place_windowed_preview_start();
         }
         self.session.set_combo_editor_open(false);
         self.session.refresh_action_sidebar();
@@ -1408,35 +1389,6 @@ impl GameWindowApp {
             presenter.set_gamma(value);
         }
         self.set_feedback(self.gamma.label());
-    }
-
-    /// Windowed New Game only: start `eriv` on the pier at `pP_TALK` instead of
-    /// the original new-game boat position `pP_START`.
-    ///
-    /// Loaded saves (slot/directory load or quickload) never call this, so
-    /// saved and original positions are preserved. Replay and headless paths
-    /// never call this. The terrain follow view was prepared before this
-    /// placement, so re-center it when the player moved.
-    fn place_windowed_preview_start(&mut self) {
-        let on_start_map = self
-            .session
-            .map()
-            .is_some_and(|world| world.entry().level.eq_ignore_ascii_case(WINDOWED_START_MAP));
-        if !on_start_map {
-            return;
-        }
-        match self
-            .session
-            .place_player_at_named_point(WINDOWED_START_POINT)
-        {
-            Ok(true) => {
-                self.sync_camera_pose();
-            }
-            Ok(false) => {}
-            Err(error) => {
-                eprintln!("warning: cannot place player at {WINDOWED_START_POINT}: {error}");
-            }
-        }
     }
 
     fn handle_menu_action(&mut self, action: Option<MainMenuAction>, event_loop: &ActiveEventLoop) {
@@ -1678,7 +1630,7 @@ impl GameWindowApp {
                 self.audio.sync_session_events(&self.session);
                 self.refresh_world_resources();
                 self.status = None;
-                self.enter_game(GameEntryOrigin::Load);
+                self.enter_game();
                 println!("window: loaded save {description}");
                 true
             }
@@ -4357,19 +4309,9 @@ mod tests {
 
     use winit::keyboard::KeyCode;
 
-    use super::{
-        GameEntryOrigin, RMB_CAMERA_RADIANS_PER_DELTA, WINDOWED_START_MAP, movement_step,
-        rmb_camera_rotation,
-    };
+    use super::{RMB_CAMERA_RADIANS_PER_DELTA, movement_step, rmb_camera_rotation};
     use crate::app::input::{BindingMap, MouseSettings};
     use crate::render3d::Camera;
-
-    #[test]
-    fn only_fresh_new_game_uses_windowed_preview_start() {
-        assert!(GameEntryOrigin::NewGame.places_windowed_preview_start());
-        assert!(!GameEntryOrigin::Load.places_windowed_preview_start());
-        assert_eq!(WINDOWED_START_MAP, "eriv");
-    }
 
     #[test]
     fn held_keys_map_to_camera_relative_movement_steps() {
