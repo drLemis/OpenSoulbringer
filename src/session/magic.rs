@@ -1008,8 +1008,10 @@ impl GameSession {
     /// Seculorum.
     pub(crate) fn apply_item_spell_world_effect(&mut self, owner: &str, spell: &str) {
         let effect = item_spell_effect(spell);
-        // `apply_item_use` already refreshed the canonical scroll/wand status
-        // names; do not emit a duplicate StatusApplied event here.
+        // `apply_item_use` already attempted the canonical scroll/wand status
+        // names through `try_apply_status`; do not emit a duplicate
+        // StatusApplied event here. If capacity rejected it, record one clear
+        // no-effect marker instead of fabricating an event.
         if let SpellEffect::Status { name, .. } = &effect
             && self.item_effects.has_status(owner, name)
         {
@@ -1161,11 +1163,22 @@ impl GameSession {
                 }
                 let duration_ms = spell_status_duration_ms(duration_seconds);
                 let strength = if strength.is_finite() { strength } else { 0.0 };
-                let event =
-                    self.item_effects
-                        .apply_status(&target_name, name, strength, duration_ms);
-                self.pending_events.push(SessionEvent::ItemEffect(event));
-                format!("{name} applied to {target_name} for {duration_ms} ms")
+                match self
+                    .item_effects
+                    .try_apply_status(&target_name, name, strength, duration_ms)
+                {
+                    Some(event) => {
+                        self.pending_events.push(SessionEvent::ItemEffect(event));
+                        format!("{name} applied to {target_name} for {duration_ms} ms")
+                    }
+                    None => {
+                        self.record_spell_effect_marker(
+                            "status_rejected",
+                            vec![target_name.clone(), name.to_owned(), "capacity".to_owned()],
+                        );
+                        format!("{name} not applied to {target_name}: status capacity reached")
+                    }
+                }
             }
             SpellEffect::Cure => {
                 let target_name = planned_target.unwrap_or_else(|| owner.to_owned());

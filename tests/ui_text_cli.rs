@@ -7,6 +7,8 @@ mod app_cli;
 mod app_settings;
 #[path = "cases/ui_text_cli/cli.rs"]
 mod cli;
+#[path = "cases/ui_text_cli/debug_console.rs"]
+mod debug_console;
 #[path = "cases/ui_text_cli/inspect_cli.rs"]
 mod inspect_cli;
 #[path = "cases/ui_text_cli/journal_ui.rs"]

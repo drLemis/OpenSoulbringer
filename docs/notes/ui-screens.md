@@ -110,6 +110,52 @@ launched.
   clears the stack and enters the game. Failed loads push a Message popup on
   top of Load Game; they do not clear or mutate the live session.
 
+## Debug console overlay (#129)
+
+The developer debug console is not part of the modal `ScreenStack`. It has no
+`Screen` enum variant and does not use `ScreenInput`. The window owns a
+separate `DebugConsoleState` (`src/app/console.rs`) and draws its overlay after
+the game frame and fade overlay. See `docs/notes/debug-console.md` for commands
+and state behavior.
+
+- **Geometry:** bottom panel uses shared `CONSOLE_PANEL_RECT`,
+  `CONSOLE_PANEL_FILL`, and `CONSOLE_PANEL_BORDER` constants from
+  `src/text/console.rs`: rectangle `Rect::new(8.0, 276.0, 624.0, 196.0)` on the
+  640x480 canvas, translucent dark fill `Color::rgba(8, 8, 12, 236)` inset
+  1 px inside the gold `UI_PLACEHOLDER_BORDER`. Header at y=283, first output
+  line at y=297 with 13 px line step and 12 px line box, 10 visible output
+  lines (`CONSOLE_VISIBLE_LINES`). Input row at y=430 with height 14. Footer
+  hints at y=449. Text inset x=18 with width 604.
+- **Text and colors:** title `DEBUG CONSOLE` uses selected color. Right header
+  status shows `[PAUSED]` when paused, `scroll X/Y`, and `^N` hidden lines
+  above. Output lines are oldest first and truncate on the right. Echo lines
+  starting with `> ` use selected color (`UI_TEXT_SELECTED`). Lines starting
+  with `error:` use `SCREEN_TEXT_ERROR`. Normal lines use `UI_TEXT_NORMAL`.
+  Footer hints use `SCREEN_TEXT_MUTED`.
+- **Fonts:** the overlay requests `FontRole::Interface` at scale 640. Missing
+  fonts skip text and caret drawing without error. The panel still draws. If
+  UI assets are absent entirely, the window draws only the fallback dark
+  panel with the gold border using the same shared `CONSOLE_PANEL_RECT`,
+  `CONSOLE_PANEL_FILL`, and `CONSOLE_PANEL_BORDER` constants from
+  `src/text/console.rs`, at the same rectangle.
+- **Input row:** draws `> ` plus current input, truncates from the left to
+  keep the end visible, and draws a 2 px block caret in selected color after
+  the text. Output transcript and history caps are in
+  `docs/notes/debug-console.md`.
+- **Controls:** `Backquote` without repeat opens or closes in game only. `Esc`
+  without repeat closes. `Enter`/`NumpadEnter` submits, `Backspace` edits,
+  printable ASCII appends up to 512 characters, `Up`/`Down` browse history,
+  and `PageUp`/`PageDown` scroll by 10 lines. Input is append-only with no
+  caret movement, clipboard, or tab completion.
+- **Modal interaction:** opening the console clears held keys, mouse buttons,
+  click-move, sparkle, zoom, hover, and status, and releases pointer capture.
+  The console blocks gameplay pointer routing and hides the software cursor
+  while open. `pause`/`resume` control whether gameplay ticks behind the
+  overlay. `step` runs normal ticks through the window loop and stops if a
+  modal screen or combo editor is open. Console map/world changes refresh
+  world resources, the map model, and camera state while paused after a
+  non-empty submit. Closing leaves default frames and replay unchanged.
+
 ## Save integration
 
 - Slot metadata comes from the configured `<save.dat>` path: `<save-dir>\save.dat`

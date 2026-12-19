@@ -625,3 +625,56 @@ polling without script errors.
   FFmpeg is missing, the intro is skipped with a warning and the game
   continues to the main menu.
 
+## 9. Developer debug console
+
+Windowed play has an in-game developer debug console. It is always compiled
+but available only in game. It is not available on the main menu and is not
+part of headless play or replay. Open or close it with the backquote/tilde key
+(`Backquote`) while in game. `Esc` without key repeat also closes it. The
+console starts paused on each open. Closing the console returns to normal
+input and play. There is no config key or `--parity` gate for the console.
+
+- `Enter` or `NumpadEnter` runs the input line. `Backspace` edits it.
+- `Up` and `Down` browse command history. `PageUp` and `PageDown` scroll the
+  output by one page.
+- `pause` and `resume` suspend or resume simulation while the console stays
+  open. While resumed, the game ticks behind the overlay, but the console
+  still captures gameplay keys and pointer input.
+- `step [ticks]` runs the full normal game tick path for the requested count
+  while paused. The default is 1 tick. The maximum is 100000 ticks. Steps stop
+  if a modal screen or combo editor opens.
+- Console map changes and other non-empty submits refresh world resources, the
+  map model, and camera state while the console stays paused.
+- Input is append-only. There is no cursor movement, clipboard, or tab
+  completion. The input line holds 512 characters, the transcript holds 500
+  lines, and command history holds 100 entries.
+
+Use `help` to list commands. Common examples:
+
+```text
+status
+item add apple 3
+quest add ql001 "Title" "Body"
+tp 120 90
+map travel nforest
+talk ALLIS
+step
+vig run ErivFerryVig
+script Gold+ P 5
+set P hp 0
+status apply haste 5 0.5 P
+magic cast 290 TARGET P
+```
+
+`tp 120 90` uses tile coordinates. `tp --raw 30720 23040` uses raw world
+units. `talk ALLIS` posts `iALLIS`. Dialogue starts on the next tick or
+`step`.
+
+**Warning:** This is a developer tool. Accepted commands mutate live session
+and save state immediately, with no confirmation or undo. Use a scratch save
+directory for testing. Do not open the console or run commands during parity
+captures. The overlay changes captures, and commands change captured state.
+
+See `docs/notes/debug-console.md` for the full command reference, limits,
+controls, and behavior.
+

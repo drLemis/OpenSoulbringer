@@ -21,6 +21,8 @@ mod content_playthrough_real_data;
 mod cutscene_ffmpeg_discovery_real_data;
 #[path = "cases/real_data/cutscene_speed_real_data.rs"]
 mod cutscene_speed_real_data;
+#[path = "cases/real_data/debug_console_real_data.rs"]
+mod debug_console_real_data;
 #[path = "cases/real_data/dialogue_real_data.rs"]
 mod dialogue_real_data;
 #[path = "cases/real_data/hud_feedback_real_data.rs"]

@@ -50,6 +50,7 @@
 //! # }
 //! ```
 
+pub mod console;
 pub mod fnt;
 pub mod layout;
 pub mod localize;
@@ -63,6 +64,10 @@ mod error;
 
 pub use error::TextError;
 
+pub use console::{
+    CONSOLE_PANEL_BORDER, CONSOLE_PANEL_FILL, CONSOLE_PANEL_RECT, CONSOLE_VISIBLE_LINES,
+    ConsoleScreenView, draw_console_overlay,
+};
 pub use fnt::{
     FNT_RECORD_BYTES, FNT_RECORD_MARKER, FNT_RECORD_TAIL, FONT_MATERIAL_FIRST, FONT_MATERIAL_LAST,
     Font, FontRecord, FontRole, FontSet, load_fnt, parse_fnt,

@@ -913,7 +913,7 @@ The deliverable is a working launcher and settings flow plus the first QoL batch
 
 ## Out of Scope
 
-- Later and stretch QoL items from `docs/notes/qol-research.md`: widescreen FOV, UI or font scaling, HD assets, gamma or colorblind filters, FSR or NIS, camera changes, map or minimap overlay, quest markers, damage numbers, gamepad, mod override folders, and debug console.
+- Later and stretch QoL items from `docs/notes/qol-research.md`: widescreen FOV, UI or font scaling, HD assets, gamma or colorblind filters, FSR or NIS, camera changes, map or minimap overlay, quest markers, damage numbers, gamepad, mod override folders. The debug console (#129) is implemented separately as an always-compiled, in-game windowed developer tool with no config key or `--parity` gate and no replay events. Keep it closed and do not run its commands in parity captures (`docs/notes/debug-console.md`).
 - Installers, packaging, auto-updaters, or game data downloads.
 - Writing settings into original game files by default or overwriting `soul.opt`, `flags.dat`, `lang.dat`, or `save.dat` beyond normal slot saves.
 - Default-on gameplay, timing, or balance changes.

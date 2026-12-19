@@ -13,6 +13,7 @@ mod ai_combat;
 mod animation;
 mod audio_state;
 mod config;
+pub mod debug;
 mod error;
 mod events;
 mod host;
@@ -70,6 +71,7 @@ pub use ai_combat::{
 };
 use audio_state::SessionAudio;
 pub use config::{ScriptToggles, SessionConfig};
+pub use debug::{DebugCommandOutput, DebugConsoleEffect};
 pub use error::{ScriptParseIssue, SessionError};
 pub use events::{ScriptErrorRecord, SessionEvent, TimerAtoms};
 use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};

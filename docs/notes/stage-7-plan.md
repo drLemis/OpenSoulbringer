@@ -259,7 +259,7 @@ Effort scale: S is under 1 engineer-week, M is 1 to 3 weeks, L is 3 to 6 weeks f
 
 ### P7.7 Advanced QoL and moddability (optional/stretch, off by default)
 
-**Problem.** The first QoL batch ships in Phase 6. The remaining advanced items from `docs/notes/qol-research.md` are not implemented: upscaling filters, HD texture and font-page hooks, camera options, widescreen/FOV, gamma/colorblind, gamepad, data override folder, hot reload, debug console, localization tooling, and TTS hooks. Each item can change visuals, input, or content and must never contaminate parity.
+**Problem.** The first QoL batch ships in Phase 6. The remaining advanced items from `docs/notes/qol-research.md` are not implemented: upscaling filters, HD texture and font-page hooks, camera options, widescreen/FOV, gamma/colorblind, gamepad, data override folder, hot reload, localization tooling, and TTS hooks. Each item can change visuals, input, or content and must never contaminate parity. The debug console (#129) is now implemented separately as an always-compiled windowed-only developer tool with no config key or `--parity` gate and no replay events; keep it closed and do not run its commands in parity captures (`docs/notes/debug-console.md`).
 
 **Deliverables (each optional, off by default, with a recorded parity impact and config key).**
 
@@ -271,7 +271,8 @@ Effort scale: S is under 1 engineer-week, M is 1 to 3 weeks, L is 3 to 6 weeks f
 - UI/text scaling and optional CRT/scanline filter in the present pass.
 - Gamepad support with a new input backend, virtual cursor/stick mapping, action bindings, and optional prompts. No simulation timing change.
 - Data override folder with layered asset loading, logged override list, and hashed override metadata in capture runs. Off and ignored in parity captures.
-- Script/asset hot reload behind a development flag. Debug console over session snapshots and script host commands, gated out of release parity runs by default.
+- Script/asset hot reload behind a development flag.
+- Debug console (#129): implemented as a windowed-only developer tool over `GameSession` commands (`docs/notes/debug-console.md`). It opens in game with Backquote, is always compiled, and has no config key or `--parity` gate. It has no replay events. Commands mutate live state and the open overlay changes windowed frames, so keep it closed and do not run commands in parity captures.
 - Localization tooling: `.uni` export/import helpers, runtime language reload at the main menu, and optional dialogue TTS hooks.
 
 **Tasks.**
@@ -282,10 +283,10 @@ Effort scale: S is under 1 engineer-week, M is 1 to 3 weeks, L is 3 to 6 weeks f
 4. Implement widescreen projection only on the CPU camera path. Test projection landmarks and click mapping. Verify default projection frames stay byte-identical.
 5. Implement gamepad input as an action source that bypasses replay and default keyboard bindings. Test mapping without opening a real device in automated tests.
 6. Implement the override layer with a deterministic root order, logging, and capture metadata hash. Test that `--parity` rejects an active override or hot reload.
-7. Implement debug console and hot reload behind explicit development flags. Exclude them from release builds or release parity defaults and test the guard.
+7. The debug console (#129) is implemented as a windowed-only developer tool with no config or `--parity` gate. Keep it out of replay and parity captures. Implement hot reload behind an explicit development flag and exclude it from release parity defaults.
 8. Add per-feature default-off tests: default config frames, snapshots, and save bytes are identical with the code compiled in. Active parity-affecting keys fail `--parity` by key name.
 
-**Tests and gate.** Each shipped feature has a default-off test, a `--parity` rejection test where applicable, and feature-specific tests (shader math, projection, input mapping, override logging, console gating). `tests/qol_parity.rs` covers the combined toggled-on case for non-parity-affecting keys. Gate: no shipped optional feature can change default frames, state, or save bytes when off, and no optional feature is required for the core release gate. Unfinished items stay documented in the backlog and out of the zip.
+**Tests and gate.** Each shipped feature has a default-off test, a `--parity` rejection test where applicable, and feature-specific tests (shader math, projection, input mapping, override logging, console backend/state/window behavior). `tests/qol_parity.rs` covers the combined toggled-on case for non-parity-affecting keys. Gate: no shipped optional feature can change default frames, state, or save bytes when off, and no optional feature is required for the core release gate. Unfinished items stay documented in the backlog and out of the zip.
 
 **Dependencies.** P7.1 for stable projection/render output. P7.4 for script camera and session state. P6.7 config and QoL framework. P7.6 for packaging decisions. Best scheduled after the core release gate or in parallel only for isolated, low-risk items.
 
@@ -373,7 +374,7 @@ Gate definition: `python tools/frame_diff.py <original.png> <reimpl.png> --thres
 - Static and animated checkpoints use the same threshold 2% and tolerance 2. Animated checkpoints pin the exact tick or cutscene frame and freeze simulation.
 - Region masks or tolerance exceptions are not a default path. An exception requires a decision record, a `quirk` bug entry, approval noted in `docs/notes/parity-report.md`, and a test. Prefer fixing the underlying render or state rule.
 - Parity runs use the default profile, all `[qol]` keys at original defaults, and `--parity`. The runner rejects non-empty `parity_affecting`, non-default profiles, and non-640x480 frames.
-- QoL overlays, present-pass options, widescreen projection, HD textures, debug console, overrides, and hot reload never enter parity frames. Headless capture ignores present-pass options by construction, and the guard still rejects active present options.
+- QoL overlays, present-pass options, widescreen projection, HD textures, overrides, and hot reload never enter parity frames. The debug console (#129) is windowed-only and has no replay events. Keep it closed during parity captures because the overlay changes frames and its commands mutate live state. Headless capture ignores present-pass options by construction, and the guard still rejects active present options.
 - Repeated replay runs must be byte-identical across frames, checkpoint JSON/state JSON, and normalized `meta.json`. Normalize staging paths in metadata as `P6-BUG-007` did.
 - Original capture runs follow `docs/setup/windowed-soundless.md` section 8: windowed 640x480 client, sound disabled, skip intro, crop `(8,31)-(648,511)`, record settings, and verify original file hashes before and after.
 - Automated local oracle runs stage originals, run the replay twice, verify determinism, compare states, and write the report. The full gate runs locally or on a self-hosted runner with `OPENSOULBRINGER_PARITY_DIR`. Default `cargo test` stays CI-safe with synthetic gates and negative controls.
@@ -894,11 +895,11 @@ Part of #<future parent>.
 ````markdown
 ## Problem Statement
 
-Phase 6 shipped the first opt-in QoL batch. The remaining advanced items from `docs/notes/qol-research.md` are not implemented: present-pass upscaling (FSR1/NIS), HD texture and font-page upscaling hooks, camera options, widescreen/FOV projection, gamma and colorblind filters, gamepad support, data override folders, script and asset hot reload, a debug console, localization tooling, and TTS hooks. Each item can change visuals, input, or content, so it must stay optional and default-off to protect the 2% gate.
+Phase 6 shipped the first opt-in QoL batch. The remaining advanced items from `docs/notes/qol-research.md` are not implemented: present-pass upscaling (FSR1/NIS), HD texture and font-page upscaling hooks, camera options, widescreen/FOV projection, gamma and colorblind filters, gamepad support, data override folders, script and asset hot reload, localization tooling, and TTS hooks. Each item can change visuals, input, or content, so it must stay optional and default-off to protect the 2% gate. The debug console (#129) is implemented separately as an always-compiled windowed-only developer tool with no config key or `--parity` gate and no replay events. Keep it closed and do not run its commands in parity captures.
 
 ## Solution
 
-Implement selected advanced items behind config keys that default to original behavior. Keep visual filters in the present pass and keep `Renderer::end_frame` unchanged. Keep camera, widescreen, override, hot reload, and console behavior opt-in and rejected by `--parity` when active. Add per-feature default-off tests and document the parity impact. Ship only complete, tested items and leave the rest in the backlog.
+Implement selected advanced items behind config keys that default to original behavior. Keep visual filters in the present pass and keep `Renderer::end_frame` unchanged. Keep camera, widescreen, override, and hot reload behavior opt-in and rejected by `--parity` when active. The already implemented debug console has no config key or `--parity` gate, so keep it closed and do not run its commands in parity captures. Add per-feature default-off tests and document the parity impact. Ship only complete, tested items and leave the rest in the backlog.
 
 The deliverable is a documented set of optional advanced features with parity guards, zero default-behavior change, and no release dependency on optional scope.
 
@@ -911,7 +912,7 @@ The deliverable is a documented set of optional advanced features with parity gu
 5. As a player, I want optional HD texture and font-page hooks, so that I can use custom art packs.
 6. As a player, I want runtime language selection and localization tools, so that text and voice are easier to use.
 7. As a modder, I want a data override folder with clear override logging, so that I can test changes safely.
-8. As a developer, I want an opt-in debug console and hot reload, so that testing is faster.
+8. As a developer, I want a windowed debug console and opt-in hot reload, so that testing is faster.
 9. As a tester, I want every optional feature off by default and rejected by `--parity` when parity-affecting, so that parity captures stay clean.
 10. As a maintainer, I want unfinished optional work left out of the release, so that core quality stays the priority.
 
@@ -924,7 +925,7 @@ The deliverable is a documented set of optional advanced features with parity gu
 - Camera options and widescreen/FOV change the CPU projection or camera state only when enabled. Hit testing and world queries follow the projected view. Default camera and script commands stay original.
 - Gamepad support uses a separate input backend that maps to actions and never changes simulation timing. Replay bypasses physical devices.
 - Data override folders use a deterministic root order, log every override, and hash override state into capture metadata. The override layer is off in parity captures and `--parity` rejects it when active.
-- Hot reload and debug console are development-gated, absent or disabled in release parity runs, and never enabled by default.
+- The debug console (#129) is windowed-only and never part of replay or parity flows. Keep it closed and do not run its commands during parity captures. Hot reload remains development-gated, absent or disabled in release parity runs, and never enabled by default.
 - Unfinished items stay out of the release zip and are listed in the backlog.
 
 ## Testing Decisions
@@ -933,7 +934,7 @@ The deliverable is a documented set of optional advanced features with parity gu
 - Each shipped feature has a default-off test that proves frames, snapshots, and save bytes are identical with the code compiled in.
 - Each parity-affecting key has a `--parity` rejection test naming the key. Non-parity-affecting keys pass the guard and still cannot change default frames.
 - Present-pass tests cover shader math and offscreen GPU blits. Widescreen tests cover projection landmarks and click mapping. Input tests cover gamepad action mapping without a device.
-- Override tests cover root order, logging, metadata hashing, and guard rejection. Console and hot reload tests cover release gating.
+- Override tests cover root order, logging, metadata hashing, and guard rejection. Console tests cover backend commands, console input/state, overlay rendering, and window routing. Hot reload tests cover release gating.
 - Prior art: `tests/qol.rs`, `tests/qol_parity.rs`, `tests/renderer_extensions.rs`, and `tests/app_settings.rs`.
 
 ## Out of Scope

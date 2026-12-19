@@ -1128,6 +1128,9 @@ impl CombatState {
             }
             if !world.generic_death_on_player_zero() {
                 world.on_player_died(target);
+                // Notify the AI death hook in the player-death handler path too
+                // so other actors clear targets that referenced the dead player.
+                world.notify_death_animation(target, 0);
                 self.events.push(CombatEvent::PlayerDied { target });
                 return Ok(DamageOutcome {
                     target,
