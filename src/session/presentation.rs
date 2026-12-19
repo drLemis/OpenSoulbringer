@@ -12,13 +12,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::Alignment;
 
+/// `field_a` value for an active quest log entry (`QLAdd` / `QLAddScroll`).
+pub const QUEST_ACTIVE: u32 = 1;
+/// `field_a` value for a completed quest log entry (`QLRemove`).
+pub const QUEST_COMPLETED: u32 = 0;
+
 /// One typed `QUESTLOG` entry: three counted strings plus two `u32` fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestEntry {
     pub id: String,
     pub title: String,
     pub body: String,
+    /// Quest state: `QUEST_ACTIVE` (`1`) or `QUEST_COMPLETED` (`0`).
     pub field_a: u32,
+    /// Origin flag: `0` for `QLAdd`, `1` for `QLAddScroll`. Preserved across
+    /// completion and save/load.
     pub field_b: u32,
 }
 
@@ -37,6 +45,15 @@ impl QuestEntry {
             field_a,
             field_b,
         }
+    }
+
+    pub fn is_completed(&self) -> bool {
+        self.field_a == QUEST_COMPLETED
+    }
+
+    /// Mark this entry as completed in place without changing `field_b`.
+    pub fn mark_completed(&mut self) {
+        self.field_a = QUEST_COMPLETED;
     }
 }
 
@@ -68,6 +85,10 @@ impl QuestLog {
     }
 
     /// Add an entry or replace the existing entry with the same id in place.
+    ///
+    /// A duplicate id keeps its original position and is overwritten with the
+    /// new title, body, and state fields, which reactivates it when the caller
+    /// passes `QUEST_ACTIVE`. Returns `true` when a new entry was appended.
     pub fn add(&mut self, entry: QuestEntry) -> bool {
         if let Some(existing) = self
             .entries
@@ -81,12 +102,43 @@ impl QuestLog {
         true
     }
 
-    /// Remove the entry with the given id. Returns `true` when one was present.
-    pub fn remove(&mut self, id: &str) -> bool {
+    /// Mark the entry with the given id completed in place. Returns `true`
+    /// when an entry matched. Order and `field_b` are preserved.
+    pub fn complete(&mut self, id: &str) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id.eq_ignore_ascii_case(id))
+        {
+            entry.mark_completed();
+            return true;
+        }
+        false
+    }
+
+    /// Remove the entry with the given id from the log. Returns `true` when
+    /// one was present.
+    pub fn delete(&mut self, id: &str) -> bool {
         let before = self.entries.len();
         self.entries
             .retain(|entry| !entry.id.eq_ignore_ascii_case(id));
         self.entries.len() != before
+    }
+
+    /// Number of entries that are not completed.
+    pub fn active_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.is_completed())
+            .count()
+    }
+
+    /// Number of completed entries.
+    pub fn completed_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_completed())
+            .count()
     }
 
     pub fn clear(&mut self) {

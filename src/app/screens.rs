@@ -16,30 +16,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::EffectiveSettings;
 use crate::entity::{MAX_CHARACTER_LEVEL, ep_level_threshold};
 use crate::inventory::{
-    CharacterInventory, EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId, Shop, TradeError,
-    list_identifiable, list_repairable, list_sellable, list_stock,
+    CharacterInventory, EQUIP_SLOT_HELD, InventoryError, ItemCategory, ItemId, Shop, SpellSchool,
+    TradeError, list_identifiable, list_repairable, list_sellable, list_stock,
 };
 use crate::save::{
     QUICKSAVE_METADATA_FILE_NAME, QUICKSAVE_SLOT, QuickSaveMetadata, SAVE_DAT_SLOT_COUNT, SaveDat,
     SaveError, configured_quicksave_paths, configured_save_dat_path, configured_slot_paths,
     read_save_files_from_paths,
 };
-use crate::session::{GameOverRequest, GameSession, ShopPanelState};
+use crate::session::{GameOverRequest, GameSession, ShopPanelState, SpellPanelState};
 use crate::text::{
     BACK_BUTTON_RECT, CHARACTER_STAT_ROW_COUNT, CharacterScreenView, CharacterStatRowView,
     CreditsScreenView, GAME_OVER_ITEM_COUNT, GameOverItemView, GameOverView,
     INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS, INVENTORY_VISIBLE_ROWS,
-    InventoryActionButtonView, InventoryRowView, InventoryScreenView, JOURNAL_VISIBLE_ENTRIES,
-    JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT, MessagePopupView, OVERLAY_CLOSE_RECT,
-    OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView, OptionsScreenView, PAUSE_QUIT_NO_RECT,
-    PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView, PauseScreenView, SHOP_GRID_COLUMNS,
-    SHOP_VISIBLE_ROWS, SLOT_ROW_MAX, ShopActionButtonView, ShopRowView, ShopScreenView,
-    SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
-    character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
+    InventoryActionButtonView, InventoryRowView, InventoryScreenView, JOURNAL_VANILLA_BACK_RECT,
+    JOURNAL_VISIBLE_ENTRIES, JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT,
+    MessagePopupView, OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT, OVERWRITE_YES_RECT, OptionsLineView,
+    OptionsScreenView, PAUSE_QUIT_NO_RECT, PAUSE_QUIT_YES_RECT, PauseConfirmView,
+    PauseMenuItemView, PauseScreenView, SHOP_GRID_COLUMNS, SHOP_VISIBLE_ROWS, SLOT_ROW_MAX,
+    SPELL_BACK_RECT, SPELL_VISIBLE_ROWS, ShopActionButtonView, ShopRowView, ShopScreenView,
+    SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind, SpellRowView,
+    SpellScreenView, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
     game_over_item_rect, inventory_action_button_rect, inventory_row_rect, journal_entry_rect,
-    options_line_rect, pause_menu_item_rect, shop_action_button_rect, shop_grid_cell_rect,
-    slot_row_rect,
+    journal_vanilla_entry_rect, options_line_rect, pause_menu_item_rect, shop_action_button_rect,
+    shop_grid_cell_rect, slot_row_rect, spell_row_rect,
 };
+
+pub use crate::text::JournalLayout;
 
 use super::common::AppContext;
 use super::input::InputAction;
@@ -2036,13 +2039,19 @@ pub fn game_over_view(state: &GameOverState) -> GameOverView {
 // Journal state and view
 // -------------------------------------------------------------------------
 
-/// Read-only journal/quest log state.
+/// Journal/quest log screen state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalState {
     pub selected: usize,
     pub hovered: Option<usize>,
     pub scroll_top: usize,
     pub entry_count: usize,
+    /// First visible wrapped body line (left/right keys scroll one line).
+    pub body_scroll: usize,
+    /// Maximum valid body scroll line index for the selected entry.
+    pub body_max_scroll: usize,
+    /// Active geometry for pointer hit-testing.
+    pub layout: JournalLayout,
 }
 
 impl JournalState {
@@ -2052,14 +2061,30 @@ impl JournalState {
             hovered: None,
             scroll_top: 0,
             entry_count,
+            body_scroll: 0,
+            body_max_scroll: 0,
+            layout: JournalLayout::Fallback,
         }
+    }
+
+    pub fn with_layout(entry_count: usize, layout: JournalLayout) -> Self {
+        Self {
+            layout,
+            ..Self::new(entry_count)
+        }
+    }
+
+    pub fn set_layout(&mut self, layout: JournalLayout) {
+        self.layout = layout;
     }
 
     pub fn adjust_scroll(&mut self) {
         if self.entry_count == 0 {
+            self.selected = 0;
             self.scroll_top = 0;
             return;
         }
+        self.selected = self.selected.min(self.entry_count - 1);
         if self.selected < self.scroll_top {
             self.scroll_top = self.selected;
         }
@@ -2070,18 +2095,66 @@ impl JournalState {
         self.scroll_top = self.scroll_top.min(max_scroll);
     }
 
+    /// Clamp selection, visible window, hover, and body scroll to a live quest
+    /// log length. Selection changes (including shrinking the log past the
+    /// selected row) reset the detail scroll to the top.
+    pub fn sync_entry_count(&mut self, entry_count: usize) {
+        let previous_selected = self.selected;
+        self.entry_count = entry_count;
+        if entry_count == 0 {
+            self.selected = 0;
+            self.hovered = None;
+            self.scroll_top = 0;
+            self.body_scroll = 0;
+            return;
+        }
+        self.hovered = self.hovered.filter(|&index| index < self.entry_count);
+        self.selected = self.selected.min(entry_count - 1);
+        if self.selected != previous_selected {
+            self.body_scroll = 0;
+        }
+        self.adjust_scroll();
+        self.body_scroll = self.body_scroll.min(self.body_max_scroll);
+    }
+
+    /// Update the measured body scroll limit and clamp the current offset.
+    pub fn set_body_max_scroll(&mut self, max_scroll: usize) {
+        self.body_max_scroll = max_scroll;
+        self.body_scroll = self.body_scroll.min(max_scroll);
+    }
+
+    /// Set the first visible body line, clamped to the measured limit.
+    pub fn set_body_scroll(&mut self, scroll: usize) {
+        self.body_scroll = scroll.min(self.body_max_scroll);
+    }
+
+    /// Scroll the selected entry body by `delta` lines, clamped to
+    /// `0..=body_max_scroll`.
+    pub fn scroll_body(&mut self, delta: isize) {
+        let current = self.body_scroll.min(self.body_max_scroll) as i64;
+        let next = current.saturating_add(delta as i64);
+        self.body_scroll = next.clamp(0, self.body_max_scroll as i64) as usize;
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         if self.entry_count == 0 {
             return;
         }
         let len = self.entry_count as isize;
         let current = self.selected as isize;
-        self.selected = (((current + delta) % len + len) % len) as usize;
+        let next = (((current + delta) % len + len) % len) as usize;
+        if next != self.selected {
+            self.selected = next;
+            self.body_scroll = 0;
+        }
         self.adjust_scroll();
     }
 
     pub fn select_index(&mut self, index: usize) {
         if index < self.entry_count {
+            if index != self.selected {
+                self.body_scroll = 0;
+            }
             self.selected = index;
             self.adjust_scroll();
         }
@@ -2089,12 +2162,23 @@ impl JournalState {
 
     fn entry_at_point(&self, x: f32, y: f32) -> Option<usize> {
         for visible in 0..JOURNAL_VISIBLE_ENTRIES {
-            if journal_entry_rect(visible).contains(x, y) {
+            let rect = match self.layout {
+                JournalLayout::Fallback => journal_entry_rect(visible),
+                JournalLayout::Vanilla => journal_vanilla_entry_rect(visible),
+            };
+            if rect.contains(x, y) {
                 let index = self.scroll_top + visible;
                 return (index < self.entry_count).then_some(index);
             }
         }
         None
+    }
+
+    fn back_at_point(&self, x: f32, y: f32) -> bool {
+        match self.layout {
+            JournalLayout::Fallback => OVERLAY_CLOSE_RECT.contains(x, y),
+            JournalLayout::Vanilla => JOURNAL_VANILLA_BACK_RECT.contains(x, y),
+        }
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32) {
@@ -2105,18 +2189,34 @@ impl JournalState {
         if let Some(index) = self.entry_at_point(x, y) {
             self.selected = index;
             self.hovered = Some(index);
+            self.body_scroll = 0;
             self.adjust_scroll();
         }
     }
+
+    pub fn pointer_back(&self, x: f32, y: f32) -> bool {
+        self.back_at_point(x, y)
+    }
 }
 
-/// Build the read-only journal view from the session's typed quest log.
+/// Recompute the live quest entry count and clamp journal screen state.
+pub fn sync_journal_state(session: &GameSession, state: &mut JournalState) {
+    state.sync_entry_count(session.quest_log().len());
+}
+
+/// Build the journal view from the session's typed quest log.
 pub fn journal_view_from_session(session: &GameSession, state: &JournalState) -> JournalScreenView {
-    let entries = session.quest_log().entries();
-    let selected = state.selected.min(entries.len().saturating_sub(1));
+    let quest_log = session.quest_log();
+    let entries = quest_log.entries();
+    let entry_count = entries.len();
+    let selected = if entry_count == 0 {
+        0
+    } else {
+        state.selected.min(entry_count - 1)
+    };
     let scroll_top = state
         .scroll_top
-        .min(entries.len().saturating_sub(JOURNAL_VISIBLE_ENTRIES));
+        .min(entry_count.saturating_sub(JOURNAL_VISIBLE_ENTRIES));
     let rows = entries
         .iter()
         .enumerate()
@@ -2128,11 +2228,12 @@ pub fn journal_view_from_session(session: &GameSession, state: &JournalState) ->
             } else {
                 entry.title.clone()
             },
+            completed: entry.is_completed(),
             selected: index == selected && !entries.is_empty(),
             hovered: state.hovered == Some(index),
         })
         .collect();
-    let (body_title, body) = match entries.get(selected) {
+    let (body_title, body, body_completed) = match entries.get(selected) {
         Some(entry) => (
             if entry.title.trim().is_empty() {
                 entry.id.clone()
@@ -2140,8 +2241,9 @@ pub fn journal_view_from_session(session: &GameSession, state: &JournalState) ->
                 entry.title.clone()
             },
             entry.body.clone(),
+            entry.is_completed(),
         ),
-        None => (String::new(), String::new()),
+        None => (String::new(), String::new(), false),
     };
     let area = session
         .map()
@@ -2149,11 +2251,17 @@ pub fn journal_view_from_session(session: &GameSession, state: &JournalState) ->
         .unwrap_or_else(|| "-".to_owned());
     JournalScreenView {
         title: "Journal".to_owned(),
-        subtitle: format!("area: {area}  entries: {}", entries.len()),
+        subtitle: format!(
+            "area: {area}  entries: {entry_count}  active: {}  completed: {}",
+            quest_log.active_count(),
+            quest_log.completed_count()
+        ),
         entries: rows,
         body_title,
         body,
-        footer: "Up/Down: select entry  J/Esc: close  (read-only)".to_owned(),
+        body_completed,
+        body_scroll: state.body_scroll,
+        footer: "Up/Down: select  Left/Right: scroll  J/Esc: close".to_owned(),
     }
 }
 
@@ -2867,6 +2975,393 @@ pub fn perform_shop_action(
 }
 
 // -------------------------------------------------------------------------
+// Spell screen state, view, and actions
+// -------------------------------------------------------------------------
+
+/// Semantic action requested by input on the spell screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpellScreenAction {
+    /// Cast the currently selected spell.
+    CastSelected,
+}
+
+/// Spell screen state driven by a script `SpellPanel` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpellState {
+    /// Script school label (for example `"Dreams"`).
+    pub school: String,
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    /// First visible spell row in the five-row list window.
+    pub scroll_top: usize,
+    pub row_count: usize,
+    pub status_line: Option<String>,
+    /// Localization key of the last successfully cast spell for resolving the
+    /// name shown in the spell screen status line.
+    pub status_name_key: Option<String>,
+    /// Raw spell label fallback for the last successful cast.
+    pub status_name_fallback: Option<String>,
+    pub request_count: u64,
+}
+
+impl SpellState {
+    pub fn new(panel: &SpellPanelState) -> Self {
+        Self {
+            school: panel.school.clone(),
+            selected: 0,
+            hovered: None,
+            scroll_top: 0,
+            row_count: 0,
+            status_line: None,
+            status_name_key: None,
+            status_name_fallback: None,
+            request_count: panel.request_count,
+        }
+    }
+
+    pub fn from_session(session: &GameSession, panel: &SpellPanelState) -> Self {
+        let mut state = Self::new(panel);
+        sync_spell_state(session, &mut state);
+        state
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status_line = status;
+        self.status_name_key = None;
+        self.status_name_fallback = None;
+    }
+
+    fn adjust_scroll(&mut self) {
+        if self.row_count == 0 {
+            self.scroll_top = 0;
+            return;
+        }
+        let visible = SPELL_VISIBLE_ROWS.max(1);
+        if self.selected < self.scroll_top {
+            self.scroll_top = self.selected;
+        }
+        if self.selected >= self.scroll_top + visible {
+            self.scroll_top = self.selected + 1 - visible;
+        }
+        let max_scroll = self.row_count.saturating_sub(visible);
+        self.scroll_top = self.scroll_top.min(max_scroll);
+    }
+
+    pub fn set_row_count(&mut self, row_count: usize) {
+        self.row_count = row_count;
+        if row_count == 0 {
+            self.selected = 0;
+            self.hovered = None;
+            self.scroll_top = 0;
+            return;
+        }
+        self.selected = self.selected.min(row_count - 1);
+        self.hovered = self.hovered.filter(|&index| index < row_count);
+        self.adjust_scroll();
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.row_count == 0 {
+            return;
+        }
+        let len = self.row_count as isize;
+        let current = self.selected as isize;
+        self.selected = (((current + delta) % len + len) % len) as usize;
+        self.adjust_scroll();
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.row_count {
+            self.selected = index;
+            self.adjust_scroll();
+        }
+    }
+
+    fn row_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        (0..SPELL_VISIBLE_ROWS)
+            .find(|&visible| spell_row_rect(visible).contains(x, y))
+            .map(|visible| self.scroll_top + visible)
+            .filter(|&index| index < self.row_count)
+    }
+
+    pub fn back_at_point(&self, x: f32, y: f32) -> bool {
+        SPELL_BACK_RECT.contains(x, y)
+    }
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.hovered = self.row_at_point(x, y);
+    }
+
+    /// Select a visible spell row and request a cast of it.
+    pub fn pointer_click(&mut self, x: f32, y: f32) -> Option<SpellScreenAction> {
+        let index = self.row_at_point(x, y)?;
+        self.selected = index;
+        self.hovered = Some(index);
+        self.adjust_scroll();
+        Some(SpellScreenAction::CastSelected)
+    }
+}
+
+fn resolved_spell_school(session: &GameSession, school_label: &str) -> Option<SpellSchool> {
+    let label = school_label.trim();
+    if !label.is_empty() {
+        return SpellSchool::from_label(label);
+    }
+    let character = inventory_player_name(session)?;
+    session
+        .spellbook(&character)
+        .attuned_schools
+        .into_iter()
+        .next()
+}
+
+fn spell_row_count_for_school(session: &GameSession, school_label: &str) -> usize {
+    let Some(school) = resolved_spell_school(session, school_label) else {
+        return 0;
+    };
+    let Some(character) = inventory_player_name(session) else {
+        return 0;
+    };
+    session.spell_panel_entries(&character, school).len()
+}
+
+/// Recompute the current school spell count and clamp selection/hover.
+/// The caller owns the status line; this helper never clears it.
+pub fn sync_spell_state(session: &GameSession, state: &mut SpellState) {
+    let row_count = spell_row_count_for_school(session, &state.school);
+    state.set_row_count(row_count);
+}
+
+/// Build spell state from a script panel request and the live session.
+pub fn spell_state_from_session(session: &GameSession, panel: &SpellPanelState) -> SpellState {
+    SpellState::from_session(session, panel)
+}
+
+fn spell_footer_text() -> String {
+    "Up/Down: select  Enter: cast  Esc/Back: close".to_owned()
+}
+
+fn empty_spell_view(
+    title: String,
+    school: String,
+    subtitle: String,
+    status_line: Option<String>,
+) -> SpellScreenView {
+    SpellScreenView {
+        title,
+        school,
+        subtitle,
+        rows: Vec::new(),
+        selected_name: String::new(),
+        element: String::new(),
+        target: String::new(),
+        description: String::new(),
+        cost_line: String::new(),
+        status_line,
+        status_name_key: None,
+        status_name_fallback: None,
+        footer: spell_footer_text(),
+    }
+}
+
+/// Build the spell screen view from the live session without mutating it.
+/// Unknown or empty school labels produce a clear empty view with a status
+/// message instead of panicking. Rows and enabled flags are derived from the
+/// session on every call so mana changes are reflected immediately.
+pub fn spell_screen_view_from_session(
+    session: &GameSession,
+    state: &SpellState,
+) -> SpellScreenView {
+    let school_label = state.school.trim();
+    let Some(school) = resolved_spell_school(session, school_label) else {
+        let title = if school_label.is_empty() {
+            "Spell".to_owned()
+        } else {
+            school_label.to_owned()
+        };
+        let status = state.status_line.clone().or_else(|| {
+            Some(if school_label.is_empty() {
+                "No spell school selected".to_owned()
+            } else {
+                format!("Unknown spell school '{school_label}'")
+            })
+        });
+        return empty_spell_view(
+            title,
+            school_label.to_owned(),
+            "No spell book selected".to_owned(),
+            status,
+        );
+    };
+    let title = school.title_key().to_owned();
+    let school_text = school.label().to_owned();
+    let Some(character) = inventory_player_name(session) else {
+        return empty_spell_view(
+            title,
+            school_text,
+            "No character inventory".to_owned(),
+            state
+                .status_line
+                .clone()
+                .or_else(|| Some("No character inventory".to_owned())),
+        );
+    };
+    let entries = session.spell_panel_entries(&character, school);
+    let selected = if entries.is_empty() {
+        0
+    } else {
+        state.selected.min(entries.len() - 1)
+    };
+    let max_scroll = entries.len().saturating_sub(SPELL_VISIBLE_ROWS);
+    let mut scroll_top = state.scroll_top.min(max_scroll);
+    if !entries.is_empty() {
+        if selected < scroll_top {
+            scroll_top = selected;
+        }
+        if selected >= scroll_top + SPELL_VISIBLE_ROWS {
+            scroll_top = selected + 1 - SPELL_VISIBLE_ROWS;
+        }
+        scroll_top = scroll_top.min(max_scroll);
+    }
+    let rows = entries
+        .iter()
+        .enumerate()
+        .skip(scroll_top)
+        .take(SPELL_VISIBLE_ROWS)
+        .map(|(index, entry)| SpellRowView {
+            action_id: entry.action_id,
+            name: entry.name_key.clone(),
+            cost: entry.mana_cost,
+            learned: entry.learned,
+            enabled: entry.enabled,
+            selected: index == selected && !entries.is_empty(),
+            hovered: state.hovered == Some(index),
+        })
+        .collect();
+    let learned_count = entries.iter().filter(|entry| entry.learned).count();
+    let subtitle = format!(
+        "book: {}  spells: {}  learned: {}",
+        school.book_object_id(),
+        entries.len(),
+        learned_count
+    );
+    let Some(entry) = entries.get(selected) else {
+        return empty_spell_view(
+            title,
+            school_text,
+            subtitle,
+            state
+                .status_line
+                .clone()
+                .or_else(|| Some("No spells in this school".to_owned())),
+        );
+    };
+    SpellScreenView {
+        title,
+        school: school_text,
+        subtitle,
+        rows,
+        selected_name: entry.name_key.clone(),
+        element: entry
+            .element
+            .map(|element| element.label_key().to_owned())
+            .unwrap_or_default(),
+        target: entry.target.clone(),
+        description: entry.description_key.clone().unwrap_or_default(),
+        cost_line: format!(
+            "Mana cost: {}  Magic requirement: {}",
+            entry.mana_cost, entry.magic_requirement
+        ),
+        status_line: state.status_line.clone(),
+        status_name_key: state.status_name_key.clone(),
+        status_name_fallback: state.status_name_fallback.clone(),
+        footer: spell_footer_text(),
+    }
+}
+
+/// Perform a spell screen action against the session. Casts the selected
+/// panel entry and updates `state.status_line` with the deterministic outcome
+/// or error. Returns `true` when the screen should close (never for casting).
+pub fn perform_spell_action(
+    session: &mut GameSession,
+    state: &mut SpellState,
+    action: SpellScreenAction,
+) -> bool {
+    match action {
+        SpellScreenAction::CastSelected => {
+            let school = resolved_spell_school(session, &state.school);
+            let Some(school) = school else {
+                let label = state.school.trim();
+                let message = if label.is_empty() {
+                    "No spell school selected".to_owned()
+                } else {
+                    format!("Unknown spell school '{label}'")
+                };
+                state.set_status(Some(message));
+                state.set_row_count(0);
+                return false;
+            };
+            let Some(character) = inventory_player_name(session) else {
+                state.set_status(Some("No character inventory".to_owned()));
+                state.set_row_count(0);
+                return false;
+            };
+            let (row_count, action) = {
+                let entries = session.spell_panel_entries(&character, school);
+                let action = if entries.is_empty() {
+                    None
+                } else {
+                    let entry = &entries[state.selected.min(entries.len() - 1)];
+                    Some((entry.action_id, entry.name_key.clone()))
+                };
+                (entries.len(), action)
+            };
+            state.set_row_count(row_count);
+            let Some((action_id, name_key)) = action else {
+                state.set_status(Some("No spells in this school".to_owned()));
+                return false;
+            };
+            match session.cast_spell(&character, action_id, None) {
+                Ok(outcome) => {
+                    let target = outcome
+                        .target
+                        .as_deref()
+                        .filter(|target| !target.trim().is_empty())
+                        .map(|target| format!(" on {target}"))
+                        .unwrap_or_default();
+                    let raw_name = if outcome.spell.trim().is_empty() {
+                        name_key.clone()
+                    } else {
+                        outcome.spell.clone()
+                    };
+                    state.status_line = Some(format!(
+                        "Cast {}{} for {} mana ({} -> {}): {}",
+                        raw_name,
+                        target,
+                        outcome.mana_cost,
+                        outcome.mana_before,
+                        outcome.mana_after,
+                        outcome.effect
+                    ));
+                    let status_key = if outcome.name_key.trim().is_empty() {
+                        name_key
+                    } else {
+                        outcome.name_key.clone()
+                    };
+                    state.status_name_key = Some(status_key);
+                    state.status_name_fallback = Some(raw_name);
+                }
+                Err(error) => {
+                    state.set_status(Some(format!("Spell failed: {error}")));
+                }
+            }
+            sync_spell_state(session, state);
+            false
+        }
+    }
+}
+
+// -------------------------------------------------------------------------
 // Pause, message, and screen stack
 // -------------------------------------------------------------------------
 
@@ -2993,6 +3488,7 @@ pub enum Screen {
     GameOver(GameOverState),
     Credits(CreditsState),
     Shop(ShopState),
+    Spell(SpellState),
     Message(MessageState),
 }
 
@@ -3107,6 +3603,8 @@ pub enum ScreenOutcome {
     PlayerRespawn,
     /// Shop input action; the caller executes it with `&mut GameSession`.
     ShopAction(ShopScreenAction),
+    /// Spell input action; the caller executes it with `&mut GameSession`.
+    SpellAction(SpellScreenAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3121,6 +3619,7 @@ enum TopTag {
     GameOver,
     Credits,
     Shop,
+    Spell,
     Message,
 }
 
@@ -3186,6 +3685,7 @@ impl ScreenStack {
             Screen::GameOver(_) => TopTag::GameOver,
             Screen::Credits(_) => TopTag::Credits,
             Screen::Shop(_) => TopTag::Shop,
+            Screen::Spell(_) => TopTag::Spell,
             Screen::Message(_) => TopTag::Message,
         })
     }
@@ -3216,6 +3716,7 @@ impl ScreenStack {
             TopTag::Journal => self.handle_journal_input(input),
             TopTag::GameOver => self.handle_game_over_input(input),
             TopTag::Shop => self.handle_shop_input(input),
+            TopTag::Spell => self.handle_spell_input(input),
             TopTag::Credits => match input {
                 ScreenInput::Confirm | ScreenInput::Back => {
                     self.stack.pop();
@@ -3720,6 +4221,57 @@ impl ScreenStack {
                 }
                 ScreenOutcome::None
             }
+            ScreenInput::Left => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.scroll_body(-1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Right => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    state.scroll_body(1);
+                }
+                ScreenOutcome::None
+            }
+            ScreenInput::Toggle => {
+                if let Some(Screen::Journal(state)) = self.stack.last_mut() {
+                    let page = 4usize.min(state.body_max_scroll);
+                    state.scroll_body(page as isize);
+                }
+                ScreenOutcome::None
+            }
+            _ => ScreenOutcome::None,
+        }
+    }
+
+    fn handle_spell_input(&mut self, input: ScreenInput) -> ScreenOutcome {
+        if matches!(input, ScreenInput::Back) {
+            self.stack.pop();
+            return ScreenOutcome::Closed;
+        }
+        let Some(Screen::Spell(state)) = self.stack.last_mut() else {
+            return ScreenOutcome::None;
+        };
+        match input {
+            ScreenInput::Up => {
+                state.move_selection(-1);
+                ScreenOutcome::None
+            }
+            ScreenInput::Down => {
+                state.move_selection(1);
+                ScreenOutcome::None
+            }
+            ScreenInput::Confirm | ScreenInput::Yes => {
+                if state.row_count > 0 {
+                    ScreenOutcome::SpellAction(SpellScreenAction::CastSelected)
+                } else {
+                    ScreenOutcome::None
+                }
+            }
+            ScreenInput::Digit(digit) if (1..=SPELL_VISIBLE_ROWS as u8).contains(&digit) => {
+                state.select_index(usize::from(digit - 1));
+                ScreenOutcome::None
+            }
             _ => ScreenOutcome::None,
         }
     }
@@ -3779,6 +4331,11 @@ impl ScreenStack {
             }
             TopTag::Shop => {
                 if let Some(Screen::Shop(state)) = self.stack.last_mut() {
+                    state.pointer_move(x, y);
+                }
+            }
+            TopTag::Spell => {
+                if let Some(Screen::Spell(state)) = self.stack.last_mut() {
                     state.pointer_move(x, y);
                 }
             }
@@ -3868,7 +4425,11 @@ impl ScreenStack {
                 ScreenOutcome::None
             }
             TopTag::Journal => {
-                if OVERLAY_CLOSE_RECT.contains(x, y) {
+                let back = match self.stack.last() {
+                    Some(Screen::Journal(state)) => state.pointer_back(x, y),
+                    _ => OVERLAY_CLOSE_RECT.contains(x, y),
+                };
+                if back {
                     self.stack.pop();
                     return ScreenOutcome::Closed;
                 }
@@ -3907,6 +4468,23 @@ impl ScreenStack {
                 };
                 action
                     .map(ScreenOutcome::ShopAction)
+                    .unwrap_or(ScreenOutcome::None)
+            }
+            TopTag::Spell => {
+                let back = match self.stack.last() {
+                    Some(Screen::Spell(state)) => state.back_at_point(x, y),
+                    _ => false,
+                };
+                if back {
+                    self.stack.pop();
+                    return ScreenOutcome::Closed;
+                }
+                let action = match self.stack.last_mut() {
+                    Some(Screen::Spell(state)) => state.pointer_click(x, y),
+                    _ => None,
+                };
+                action
+                    .map(ScreenOutcome::SpellAction)
                     .unwrap_or(ScreenOutcome::None)
             }
         }

@@ -9,6 +9,8 @@ mod app_settings;
 mod cli;
 #[path = "cases/ui_text_cli/inspect_cli.rs"]
 mod inspect_cli;
+#[path = "cases/ui_text_cli/journal_ui.rs"]
+mod journal_ui;
 #[path = "cases/ui_text_cli/launcher.rs"]
 mod launcher;
 #[path = "cases/ui_text_cli/launcher_cli.rs"]
@@ -27,6 +29,8 @@ mod replay_cli;
 mod replay_events;
 #[path = "cases/ui_text_cli/shop_ui.rs"]
 mod shop_ui;
+#[path = "cases/ui_text_cli/spell_ui.rs"]
+mod spell_ui;
 #[path = "cases/ui_text_cli/text.rs"]
 mod text;
 #[path = "cases/ui_text_cli/ui_screens.rs"]

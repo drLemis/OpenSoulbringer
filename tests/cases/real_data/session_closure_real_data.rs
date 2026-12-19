@@ -175,6 +175,11 @@ fn original_eriv_ferry_vig_completes_with_presentation_audio_and_quest_state() {
     let entry = session.quest_log().get("ql001").expect("ql001");
     assert_eq!(entry.title, "qlt001");
     assert_eq!(entry.body, "qlb001");
+    assert_eq!((entry.field_a, entry.field_b), (1, 0));
+    assert!(!entry.is_completed());
+    let entry = session.quest_log().get("ql002").expect("ql002");
+    assert_eq!((entry.field_a, entry.field_b), (1, 0));
+    assert!(!entry.is_completed());
 
     let snapshot = session.game_snapshot();
     let music = snapshot
@@ -237,8 +242,21 @@ fn original_eriv_talk_to_allis_gift_flow_and_choice_loop() {
     );
     assert!(!session.presentation().sword.drawn);
     assert_eq!(session.presentation().sword.remembered, Some(false));
-    assert!(session.quest_log().get("ql001").is_none());
-    assert!(session.quest_log().get("ql002").is_some());
+    // QLRemove marks the entry completed in place; it does not delete it.
+    let completed = session
+        .quest_log()
+        .get("ql001")
+        .expect("ql001 remains in the log after QLRemove");
+    assert!(completed.is_completed());
+    assert_eq!(completed.field_a, 0);
+    assert_eq!(completed.field_b, 0);
+    assert_eq!(completed.title, "qlt001");
+    assert_eq!(completed.body, "qlb001");
+    let active = session.quest_log().get("ql002").expect("ql002 active");
+    assert!(!active.is_completed());
+    assert_eq!((active.field_a, active.field_b), (1, 0));
+    assert_eq!(session.quest_log().active_count(), 1);
+    assert_eq!(session.quest_log().completed_count(), 1);
     assert!(session.flag("gt_ALLIS_GIVEN_RUNE_OF_KNIVES").is_some());
     assert!(!session.dialogue().widescreen());
 

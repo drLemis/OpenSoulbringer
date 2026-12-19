@@ -21,9 +21,12 @@ use crate::renderer::{Color, Quad, Rect, Renderer, UvRect};
 
 use super::TextError;
 use super::fnt::FontRole;
-use super::layout::TextStyle;
+use super::layout::{
+    ScrolledTextLayout, TextStyle, draw_layout, layout_text_scrolled, measure_line,
+};
 use super::render::{
-    TextUiAssets, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED, draw_role_text,
+    TextUiAssets, TileBackground, UI_PLACEHOLDER_BORDER, UI_TEXT_NORMAL, UI_TEXT_SELECTED,
+    draw_role_text,
 };
 
 /// Full UI canvas rectangle.
@@ -125,14 +128,56 @@ pub const GAME_OVER_FOOTER_RECT: Rect = Rect::new(180.0, 334.0, 280.0, 28.0);
 /// Number of game-over prompt choices.
 pub const GAME_OVER_ITEM_COUNT: usize = 3;
 
-/// Journal overlay panel.
+/// Journal overlay panel (fallback dark-panel layout).
 pub const JOURNAL_PANEL_RECT: Rect = Rect::new(24.0, 24.0, 592.0, 432.0);
 /// Visible journal entry rows.
 pub const JOURNAL_VISIBLE_ENTRIES: usize = 14;
-/// Journal entry body panel.
+/// Journal entry body panel (fallback layout).
 pub const JOURNAL_BODY_RECT: Rect = Rect::new(226.0, 76.0, 378.0, 344.0);
-/// Journal footer hint rectangle.
+/// Journal footer hint rectangle (fallback layout).
 pub const JOURNAL_FOOTER_RECT: Rect = Rect::new(36.0, 430.0, 568.0, 22.0);
+
+/// Journal layout geometry selected for rendering and pointer hit-testing.
+///
+/// The original `qst*.b16` tile background supplies a clean parchment field
+/// roughly x=105..534, y=57..377 between the header band (y=0..47) and the
+/// footer band (y=387..420). Widget rectangles below are documented
+/// approximations placed inside that field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JournalLayout {
+    /// Dark-panel fallback used when the original tile background is absent.
+    #[default]
+    Fallback,
+    /// Original full-screen `qst` tile background layout.
+    Vanilla,
+}
+
+/// Measured clean parchment field of the original journal background.
+pub const JOURNAL_VANILLA_CONTENT_RECT: Rect = Rect::new(105.0, 57.0, 429.0, 320.0);
+/// Header title band inside the journal header strip.
+pub const JOURNAL_VANILLA_TITLE_RECT: Rect = Rect::new(112.0, 8.0, 344.0, 26.0);
+/// Header subtitle (area and active/completed counts).
+pub const JOURNAL_VANILLA_SUBTITLE_RECT: Rect = Rect::new(112.0, 30.0, 420.0, 16.0);
+/// Header Back label region; clicking it closes the journal.
+pub const JOURNAL_VANILLA_BACK_RECT: Rect = Rect::new(536.0, 12.0, 64.0, 24.0);
+/// Left quest list column inside the clean field.
+pub const JOURNAL_VANILLA_LIST_RECT: Rect = Rect::new(114.0, 82.0, 150.0, 268.0);
+/// Right detail pane inside the clean field.
+pub const JOURNAL_VANILLA_DETAIL_RECT: Rect = Rect::new(276.0, 82.0, 246.0, 268.0);
+/// Detail title line inside the right pane.
+pub const JOURNAL_VANILLA_DETAIL_TITLE_RECT: Rect = Rect::new(284.0, 88.0, 230.0, 24.0);
+/// Wrapped scrollable detail body inside the right pane.
+pub const JOURNAL_VANILLA_BODY_RECT: Rect = Rect::new(284.0, 116.0, 222.0, 226.0);
+/// Footer controls hint inside the footer band.
+pub const JOURNAL_VANILLA_FOOTER_RECT: Rect = Rect::new(112.0, 388.0, 416.0, 16.0);
+/// Subtle selected-row fill over the original journal background.
+pub const JOURNAL_SELECTED_FILL: Color = Color::rgba(96, 78, 34, 200);
+/// Subtle hovered-row fill over the original journal background.
+pub const JOURNAL_HOVER_FILL: Color = Color::rgba(60, 52, 36, 150);
+/// Scrollbar track tint over the journal background.
+pub const JOURNAL_SCROLL_TRACK: Color = Color::rgba(255, 238, 176, 48);
+/// Scrollbar thumb tint over the journal background.
+pub const JOURNAL_SCROLL_THUMB: Color = Color::rgba(255, 238, 176, 160);
 
 /// Pause menu panel.
 pub const PAUSE_PANEL_RECT: Rect = Rect::new(180.0, 96.0, 280.0, 300.0);
@@ -195,6 +240,17 @@ pub fn shop_action_button_rect(index: usize) -> Rect {
 /// Row rectangle for a visible journal entry.
 pub fn journal_entry_rect(index: usize) -> Rect {
     Rect::new(36.0, 76.0 + index as f32 * 23.0, 180.0, 22.0)
+}
+
+/// Row rectangle for a visible journal entry in the original `qst` tile
+/// layout (left quest list column inside the clean parchment field).
+pub fn journal_vanilla_entry_rect(index: usize) -> Rect {
+    Rect::new(
+        JOURNAL_VANILLA_LIST_RECT.x,
+        JOURNAL_VANILLA_LIST_RECT.y + index as f32 * 19.0,
+        JOURNAL_VANILLA_LIST_RECT.width,
+        18.0,
+    )
 }
 
 /// Row rectangle for a pause menu item.
@@ -414,11 +470,12 @@ pub struct GameOverView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntryRowView {
     pub title: String,
+    pub completed: bool,
     pub selected: bool,
     pub hovered: bool,
 }
 
-/// View for the read-only journal overlay.
+/// View for the journal overlay / original `qst` tile screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalScreenView {
     pub title: String,
@@ -426,6 +483,10 @@ pub struct JournalScreenView {
     pub entries: Vec<JournalEntryRowView>,
     pub body_title: String,
     pub body: String,
+    /// Selected entry is completed; its title is drawn struck through.
+    pub body_completed: bool,
+    /// First visible wrapped body line (clamped against the wrapped body).
+    pub body_scroll: usize,
     pub footer: String,
 }
 
@@ -1571,8 +1632,304 @@ pub fn draw_game_over_screen(
     )
 }
 
-/// Draw the read-only journal/quest log overlay over the current frame.
-pub fn draw_journal_screen(
+/// Select the journal geometry that matches the loaded UI assets. Returns
+/// [`JournalLayout::Vanilla`] when the six original `qst` backgrounds compose.
+pub fn journal_layout_for_assets(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+) -> Result<JournalLayout, TextError> {
+    Ok(
+        if assets
+            .tile_background(renderer, TileBackground::Journal)?
+            .is_some()
+        {
+            JournalLayout::Vanilla
+        } else {
+            JournalLayout::Fallback
+        },
+    )
+}
+
+/// Resolve a journal/localizer key with an English literal fallback.
+fn resolve_journal_key(assets: &TextUiAssets, key: &str, fallback: &str) -> String {
+    assets
+        .localizer
+        .lookup(key)
+        .map(str::to_owned)
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn journal_title(assets: &TextUiAssets, view: &JournalScreenView) -> String {
+    if let Some(title) = assets.localizer.lookup("e_pan182") {
+        return title.to_owned();
+    }
+    if !view.title.is_empty() {
+        view.title.clone()
+    } else {
+        "Journal".to_owned()
+    }
+}
+
+fn journal_back_label(assets: &TextUiAssets) -> String {
+    resolve_journal_key(assets, "e_pan167", "Back")
+}
+
+fn journal_text_role(assets: &TextUiAssets) -> FontRole {
+    if assets.fonts.role(FontRole::Journal, 640).is_some() {
+        FontRole::Journal
+    } else {
+        FontRole::Interface
+    }
+}
+
+fn journal_body_rect(layout: JournalLayout) -> Rect {
+    match layout {
+        JournalLayout::Fallback => Rect::new(
+            JOURNAL_BODY_RECT.x + 8.0,
+            JOURNAL_BODY_RECT.y + 34.0,
+            JOURNAL_BODY_RECT.width - 16.0,
+            JOURNAL_BODY_RECT.height - 42.0,
+        ),
+        JournalLayout::Vanilla => JOURNAL_VANILLA_BODY_RECT,
+    }
+}
+
+fn journal_body_style() -> TextStyle {
+    TextStyle::left()
+        .with_color(UI_TEXT_NORMAL)
+        .with_extra_leading(2)
+}
+
+fn journal_scrolled_body(
+    assets: &TextUiAssets,
+    layout: JournalLayout,
+    view: &JournalScreenView,
+    scroll: usize,
+) -> Option<(ScrolledTextLayout, Rect)> {
+    let font = assets.fonts.role(journal_text_role(assets), 640)?;
+    let rect = journal_body_rect(layout);
+    if rect.is_empty() {
+        return None;
+    }
+    let resolved = assets.localizer.resolve(&view.body);
+    let body = if resolved.trim().is_empty() {
+        "(no text)"
+    } else {
+        resolved.as_ref()
+    };
+    let scrolled = layout_text_scrolled(font, body, rect, &journal_body_style(), scroll);
+    Some((scrolled, rect))
+}
+
+/// Maximum body scroll line offset for `view` using the chosen layout's
+/// geometry and loaded journal/interface font. Returns `0` when the body fits
+/// or no font is available.
+pub fn journal_body_scroll_limit(
+    assets: &TextUiAssets,
+    layout: JournalLayout,
+    view: &JournalScreenView,
+) -> usize {
+    journal_scrolled_body(assets, layout, view, 0)
+        .map(|(scrolled, _)| scrolled.max_scroll)
+        .unwrap_or(0)
+}
+
+fn draw_strike_through(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    role: FontRole,
+    text: &str,
+    area: Rect,
+    style: &TextStyle,
+) -> Result<(), TextError> {
+    let Some(font) = assets.fonts.role(role, 640) else {
+        return Ok(());
+    };
+    let line_rect = vcenter_rect(area, font.line_height);
+    let width = measure_line(font, text, style).min(area.width.max(0.0));
+    if width <= 0.0 || line_rect.height <= 0.0 {
+        return Ok(());
+    }
+    let strike = Rect::new(
+        line_rect.x,
+        line_rect.y + line_rect.height * 0.5,
+        width,
+        1.0,
+    );
+    renderer
+        .draw_ui_rect(strike, style.color)
+        .map_err(renderer_error)
+}
+
+fn draw_journal_scrollbar(
+    renderer: &mut Renderer,
+    track: Rect,
+    scrolled: &ScrolledTextLayout,
+) -> Result<(), TextError> {
+    if scrolled.max_scroll == 0
+        || scrolled.total_lines == 0
+        || scrolled.visible_lines == 0
+        || track.is_empty()
+    {
+        return Ok(());
+    }
+    renderer
+        .draw_ui_rect(track, JOURNAL_SCROLL_TRACK)
+        .map_err(renderer_error)?;
+    let ratio = scrolled.visible_lines as f32 / scrolled.total_lines as f32;
+    let thumb_height = (track.height * ratio).clamp(6.0_f32.min(track.height), track.height);
+    let range = (track.height - thumb_height).max(0.0);
+    let progress = scrolled.scroll as f32 / scrolled.max_scroll as f32;
+    let thumb = Rect::new(
+        track.x,
+        track.y + range * progress,
+        track.width,
+        thumb_height,
+    );
+    renderer
+        .draw_ui_rect(thumb, JOURNAL_SCROLL_THUMB)
+        .map_err(renderer_error)
+}
+
+fn draw_journal_vanilla(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &JournalScreenView,
+) -> Result<(), TextError> {
+    let title = journal_title(assets, view);
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::MainMenu,
+        &title,
+        JOURNAL_VANILLA_TITLE_RECT,
+        &TextStyle::left().with_color(UI_TEXT_SELECTED),
+    )?;
+    if !view.subtitle.trim().is_empty() {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            &view.subtitle,
+            JOURNAL_VANILLA_SUBTITLE_RECT,
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    }
+    let back = journal_back_label(assets);
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        &back,
+        JOURNAL_VANILLA_BACK_RECT,
+        &TextStyle::centered().with_color(UI_TEXT_SELECTED),
+    )?;
+
+    let entry_role = journal_text_role(assets);
+    for (index, entry) in view
+        .entries
+        .iter()
+        .take(JOURNAL_VISIBLE_ENTRIES)
+        .enumerate()
+    {
+        let rect = journal_vanilla_entry_rect(index);
+        if entry.selected {
+            renderer
+                .draw_ui_rect(rect, JOURNAL_SELECTED_FILL)
+                .map_err(renderer_error)?;
+        } else if entry.hovered {
+            renderer
+                .draw_ui_rect(rect, JOURNAL_HOVER_FILL)
+                .map_err(renderer_error)?;
+        }
+        let text_rect = Rect::new(
+            rect.x + 4.0,
+            rect.y,
+            (rect.width - 8.0).max(0.0),
+            rect.height,
+        );
+        let resolved = assets.localizer.resolve(&entry.title);
+        let color = if entry.selected {
+            UI_TEXT_SELECTED
+        } else if entry.completed {
+            SCREEN_TEXT_MUTED
+        } else {
+            UI_TEXT_NORMAL
+        };
+        let style = TextStyle::left().with_color(color);
+        draw_text_vcenter(renderer, assets, entry_role, &resolved, text_rect, &style)?;
+        if entry.completed {
+            draw_strike_through(renderer, assets, entry_role, &resolved, text_rect, &style)?;
+        }
+    }
+
+    let detail = JOURNAL_VANILLA_DETAIL_RECT;
+    if view.body_title.is_empty() {
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::Interface,
+            "(no journal entries)",
+            Rect::new(
+                detail.x + 8.0,
+                detail.y + 8.0,
+                (detail.width - 16.0).max(0.0),
+                22.0,
+            ),
+            &TextStyle::left().with_color(UI_TEXT_NORMAL),
+        )?;
+    } else {
+        let resolved_title = assets.localizer.resolve(&view.body_title);
+        let title_style = TextStyle::left().with_color(UI_TEXT_SELECTED);
+        draw_text_vcenter(
+            renderer,
+            assets,
+            FontRole::MainMenu,
+            &resolved_title,
+            JOURNAL_VANILLA_DETAIL_TITLE_RECT,
+            &title_style,
+        )?;
+        if view.body_completed {
+            draw_strike_through(
+                renderer,
+                assets,
+                FontRole::MainMenu,
+                &resolved_title,
+                JOURNAL_VANILLA_DETAIL_TITLE_RECT,
+                &title_style,
+            )?;
+        }
+        if let Some((scrolled, _)) =
+            journal_scrolled_body(assets, JournalLayout::Vanilla, view, view.body_scroll)
+        {
+            draw_layout(renderer, &assets.atlas, &scrolled.layout).map_err(renderer_error)?;
+            let track = Rect::new(
+                detail.right() - 7.0,
+                JOURNAL_VANILLA_BODY_RECT.y,
+                3.0,
+                JOURNAL_VANILLA_BODY_RECT.height,
+            );
+            draw_journal_scrollbar(renderer, track, &scrolled)?;
+        }
+    }
+
+    let fallback_footer = "Up/Down: select  Left/Right: scroll  J/Esc: close";
+    let footer = if view.footer.trim().is_empty() {
+        fallback_footer
+    } else {
+        view.footer.as_str()
+    };
+    draw_text_vcenter(
+        renderer,
+        assets,
+        FontRole::Interface,
+        footer,
+        JOURNAL_VANILLA_FOOTER_RECT,
+        &TextStyle::left().with_color(UI_TEXT_NORMAL),
+    )
+}
+
+fn draw_journal_fallback(
     renderer: &mut Renderer,
     assets: &TextUiAssets,
     view: &JournalScreenView,
@@ -1586,11 +1943,12 @@ pub fn draw_journal_screen(
         Color::rgba(14, 12, 18, 244),
         Some(UI_PLACEHOLDER_BORDER),
     )?;
+    let title = journal_title(assets, view);
     draw_text_vcenter(
         renderer,
         assets,
         FontRole::MainMenu,
-        &view.title,
+        &title,
         Rect::new(36.0, 30.0, 460.0, 24.0),
         &TextStyle::left().with_color(UI_TEXT_SELECTED),
     )?;
@@ -1603,6 +1961,7 @@ pub fn draw_journal_screen(
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )?;
     draw_button(renderer, assets, OVERLAY_CLOSE_RECT, "Close", false, false)?;
+    let entry_role = journal_text_role(assets);
     for (index, entry) in view
         .entries
         .iter()
@@ -1627,18 +1986,38 @@ pub fn draw_journal_screen(
             )?;
         }
         let resolved_title = assets.localizer.resolve(&entry.title);
+        let text_rect = Rect::new(
+            rect.x + 4.0,
+            rect.y,
+            (rect.width - 8.0).max(0.0),
+            rect.height,
+        );
+        let color = if entry.selected {
+            UI_TEXT_SELECTED
+        } else if entry.completed {
+            SCREEN_TEXT_MUTED
+        } else {
+            UI_TEXT_NORMAL
+        };
+        let style = TextStyle::left().with_color(color);
         draw_text_vcenter(
             renderer,
             assets,
-            FontRole::Journal,
+            entry_role,
             &resolved_title,
-            Rect::new(rect.x + 4.0, rect.y, rect.width - 8.0, rect.height),
-            &TextStyle::left().with_color(if entry.selected {
-                UI_TEXT_SELECTED
-            } else {
-                UI_TEXT_NORMAL
-            }),
+            text_rect,
+            &style,
         )?;
+        if entry.completed {
+            draw_strike_through(
+                renderer,
+                assets,
+                entry_role,
+                &resolved_title,
+                text_rect,
+                &style,
+            )?;
+        }
     }
     draw_box(
         renderer,
@@ -1662,45 +2041,37 @@ pub fn draw_journal_screen(
         )?;
     } else {
         let resolved_body_title = assets.localizer.resolve(&view.body_title);
+        let title_rect = Rect::new(
+            JOURNAL_BODY_RECT.x + 8.0,
+            JOURNAL_BODY_RECT.y + 6.0,
+            JOURNAL_BODY_RECT.width - 16.0,
+            24.0,
+        );
+        let title_style = TextStyle::left().with_color(UI_TEXT_SELECTED);
         draw_text_vcenter(
             renderer,
             assets,
             FontRole::MainMenu,
             &resolved_body_title,
-            Rect::new(
-                JOURNAL_BODY_RECT.x + 8.0,
-                JOURNAL_BODY_RECT.y + 6.0,
-                JOURNAL_BODY_RECT.width - 16.0,
-                24.0,
-            ),
-            &TextStyle::left().with_color(UI_TEXT_SELECTED),
+            title_rect,
+            &title_style,
         )?;
-        let body_rect = Rect::new(
-            JOURNAL_BODY_RECT.x + 8.0,
-            JOURNAL_BODY_RECT.y + 34.0,
-            JOURNAL_BODY_RECT.width - 16.0,
-            JOURNAL_BODY_RECT.height - 42.0,
-        );
-        let resolved_body = assets.localizer.resolve(&view.body);
-        let body: &str = if resolved_body.trim().is_empty() {
-            "(no text)"
-        } else {
-            resolved_body.as_ref()
-        };
-        let style = TextStyle::left()
-            .with_color(UI_TEXT_NORMAL)
-            .with_extra_leading(2);
-        if assets.fonts.role(FontRole::Journal, 640).is_some() {
-            draw_text(renderer, assets, FontRole::Journal, body, body_rect, &style)?;
-        } else {
-            draw_text(
+        if view.body_completed {
+            draw_strike_through(
                 renderer,
                 assets,
-                FontRole::Interface,
-                body,
-                body_rect,
-                &style,
+                FontRole::MainMenu,
+                &resolved_body_title,
+                title_rect,
+                &title_style,
             )?;
+        }
+        if let Some((scrolled, body_rect)) =
+            journal_scrolled_body(assets, JournalLayout::Fallback, view, view.body_scroll)
+        {
+            draw_layout(renderer, &assets.atlas, &scrolled.layout).map_err(renderer_error)?;
+            let track = Rect::new(body_rect.right() - 3.0, body_rect.y, 2.0, body_rect.height);
+            draw_journal_scrollbar(renderer, track, &scrolled)?;
         }
     }
     draw_text_vcenter(
@@ -1711,6 +2082,23 @@ pub fn draw_journal_screen(
         JOURNAL_FOOTER_RECT,
         &TextStyle::left().with_color(UI_TEXT_NORMAL),
     )
+}
+
+/// Draw the journal/quest log screen. Uses the original full-screen `qst`
+/// tile background and layout when available, otherwise keeps the dark-panel
+/// fallback overlay used by synthetic tests.
+pub fn draw_journal_screen(
+    renderer: &mut Renderer,
+    assets: &TextUiAssets,
+    view: &JournalScreenView,
+) -> Result<(), TextError> {
+    if let Some(texture) = assets.tile_background(renderer, TileBackground::Journal)? {
+        let quad = Quad::textured(texture, SCREEN_RECT).with_uv(UvRect::FULL);
+        renderer.draw_ui_quad(&quad).map_err(renderer_error)?;
+        draw_journal_vanilla(renderer, assets, view)
+    } else {
+        draw_journal_fallback(renderer, assets, view)
+    }
 }
 
 /// Draw the pause menu overlay (and quit confirmation when open).

@@ -37,7 +37,7 @@ use crate::text::{
     UI_LAYOUT, draw_character_screen, draw_credits_screen, draw_dialogue_log_screen,
     draw_game_over_screen, draw_inventory_screen, draw_journal_screen, draw_main_menu_screen,
     draw_message_popup, draw_options_screen, draw_pause_screen, draw_role_text, draw_shop_screen,
-    draw_slot_list_screen,
+    draw_slot_list_screen, draw_spell_screen, journal_body_scroll_limit, journal_layout_for_assets,
 };
 use crate::world::{
     WorldMap, WorldRenderResources, WorldSnapshot, WorldTilePages, WorldView, draw_world_snapshot,
@@ -79,9 +79,10 @@ use super::screens::{
     examine_selected_inventory_item, game_over_view, inventory_entry_count,
     inventory_view_from_session, journal_view_from_session, list_save_slots, load_save_slot,
     message_popup_view, options_screen_view, pause_screen_view, perform_shop_action,
-    refresh_inventory_state, save_menu_slot, screen_input_for_actions,
-    shop_screen_view_from_session, shop_state_from_session, slot_list_screen_view, sync_shop_state,
-    unequip_selected_inventory_item, use_selected_inventory_item,
+    perform_spell_action, refresh_inventory_state, save_menu_slot, screen_input_for_actions,
+    shop_screen_view_from_session, shop_state_from_session, slot_list_screen_view,
+    spell_screen_view_from_session, spell_state_from_session, sync_journal_state, sync_shop_state,
+    sync_spell_state, unequip_selected_inventory_item, use_selected_inventory_item,
 };
 use super::terrain::{
     CameraPreference, CameraSource, TARGET_SCREEN_RADIUS, TerrainView, hud_state_from_session,
@@ -191,6 +192,72 @@ pub fn player_click_step(
     }
     let step = click_move_step(player, target, run);
     (step != (0, 0)).then_some(step)
+}
+
+/// Outcome of one click-to-move movement attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickMoveStep {
+    /// The player moved this tick.
+    Moved,
+    /// `slow` status skipped movement on this odd tick; keep the destination.
+    Delayed,
+    /// Collision/walkability or another non-status condition blocked movement.
+    Blocked,
+}
+
+/// Attempt one click-to-move step against the session, distinguishing a
+/// status-delayed tick from a real collision/walkability block.
+pub fn attempt_click_move_step(
+    session: &mut GameSession,
+    character: &str,
+    step: (i32, i32),
+) -> ClickMoveStep {
+    if session.move_player(step.0, step.1) {
+        ClickMoveStep::Moved
+    } else if session.movement_tick_delayed(character) {
+        ClickMoveStep::Delayed
+    } else {
+        ClickMoveStep::Blocked
+    }
+}
+
+/// Advance a click destination/run flag by one movement attempt.
+///
+/// A status-delayed tick keeps the click destination and run flag so the path
+/// resumes on the next tick; a real blockage clears both.
+pub fn advance_click_destination(
+    session: &mut GameSession,
+    character: &str,
+    step: (i32, i32),
+    click_destination: &mut Option<[f32; 2]>,
+    click_run: &mut bool,
+) -> ClickMoveStep {
+    let outcome = attempt_click_move_step(session, character, step);
+    if outcome == ClickMoveStep::Blocked {
+        *click_destination = None;
+        *click_run = false;
+    }
+    outcome
+}
+
+/// Consume a one-shot `SpellPanel` request and open `Screen::Spell` only when
+/// gameplay is active with no modal screen already open. Requests consumed
+/// while suppressed are discarded (the session marks them inactive), matching
+/// the shop panel lifecycle. Returns `true` when a spell screen was pushed.
+pub fn poll_spell_panel_request_into_stack(
+    session: &mut GameSession,
+    in_game: bool,
+    screens: &mut ScreenStack,
+) -> bool {
+    let Some(panel) = session.take_spell_panel_request() else {
+        return false;
+    };
+    if !in_game || !screens.is_empty() {
+        return false;
+    }
+    let state = spell_state_from_session(session, &panel);
+    screens.push(Screen::Spell(state));
+    true
 }
 
 /// Convert a pointer in 640x480 UI canvas units to renderer output pixels.
@@ -1450,6 +1517,7 @@ impl GameWindowApp {
         self.session.refresh_action_sidebar();
         self.last_combo_stop_seen = self.session.combo_stop_sequence();
         let _ = self.session.take_shop_panel_request();
+        let _ = self.session.take_spell_panel_request();
         self.session.refresh_world_target();
         self.map_model.sync(&self.session);
     }
@@ -1626,6 +1694,8 @@ impl GameWindowApp {
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
         self.sync_shop_screen();
+        self.sync_journal_screen();
+        self.sync_spell_screen();
     }
 
     fn dispatch_screen_click(&mut self, x: f32, y: f32, event_loop: &ActiveEventLoop) {
@@ -1634,6 +1704,8 @@ impl GameWindowApp {
         self.sync_options_after_change(before);
         self.handle_screen_outcome(outcome, event_loop);
         self.sync_shop_screen();
+        self.sync_journal_screen();
+        self.sync_spell_screen();
     }
 
     fn open_credits_screen(&mut self) {
@@ -1652,8 +1724,14 @@ impl GameWindowApp {
 
     fn open_journal_screen(&mut self) {
         let entry_count = self.session.quest_log().len();
-        self.screens
-            .push(Screen::Journal(JournalState::new(entry_count)));
+        let mut state = JournalState::new(entry_count);
+        if let (Some(renderer), Some(assets)) = (self.renderer.as_mut(), self.ui.as_ref()) {
+            if let Ok(layout) = journal_layout_for_assets(renderer, assets) {
+                state.set_layout(layout);
+            }
+        }
+        self.screens.push(Screen::Journal(state));
+        self.sync_journal_screen();
     }
 
     fn open_character_screen(&mut self) {
@@ -1711,6 +1789,36 @@ impl GameWindowApp {
         }
     }
 
+    fn sync_journal_screen(&mut self) {
+        let Some(Screen::Journal(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_journal_state(&self.session, &mut snapshot);
+        let layout = snapshot.layout;
+        let body_limit = if let Some(assets) = self.ui.as_ref() {
+            let view = journal_view_from_session(&self.session, &snapshot);
+            journal_body_scroll_limit(assets, layout, &view)
+        } else {
+            0
+        };
+        snapshot.set_body_max_scroll(body_limit);
+        if let Some(Screen::Journal(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
+    fn sync_spell_screen(&mut self) {
+        let Some(Screen::Spell(state)) = self.screens.top() else {
+            return;
+        };
+        let mut snapshot = state.clone();
+        sync_spell_state(&self.session, &mut snapshot);
+        if let Some(Screen::Spell(state)) = self.screens.top_mut() {
+            *state = snapshot;
+        }
+    }
+
     fn poll_shop_panel_request(&mut self) {
         let Some(panel) = self.session.take_shop_panel_request() else {
             return;
@@ -1722,6 +1830,12 @@ impl GameWindowApp {
         sync_shop_state(&self.session, &mut state);
         self.screens.push(Screen::Shop(state));
         self.reset_input_state_after_screen_open();
+    }
+
+    fn poll_spell_panel_request(&mut self) {
+        if poll_spell_panel_request_into_stack(&mut self.session, self.in_game, &mut self.screens) {
+            self.reset_input_state_after_screen_open();
+        }
     }
 
     fn perform_inventory_action(&mut self, action: InventoryScreenAction) {
@@ -1849,6 +1963,24 @@ impl GameWindowApp {
                         let close = perform_shop_action(&mut self.session, state, action);
                         if !close {
                             sync_shop_state(&self.session, state);
+                        }
+                        close
+                    }
+                    _ => false,
+                };
+                if close {
+                    self.screens.pop();
+                    self.held_keys.clear();
+                    self.reset_click_move();
+                    self.refresh_pointer_capture();
+                }
+            }
+            ScreenOutcome::SpellAction(action) => {
+                let close = match self.screens.top_mut() {
+                    Some(Screen::Spell(state)) => {
+                        let close = perform_spell_action(&mut self.session, state, action);
+                        if !close {
+                            sync_spell_state(&self.session, state);
                         }
                         close
                     }
@@ -3309,7 +3441,14 @@ impl GameWindowApp {
                     if let Some((step_x, step_y)) =
                         player_click_step(player, destination, run, movement_locked, dead_player)
                     {
-                        if self.session.move_player(step_x, step_y) {
+                        let outcome = advance_click_destination(
+                            &mut self.session,
+                            "P",
+                            (step_x, step_y),
+                            &mut self.click_destination,
+                            &mut self.click_run,
+                        );
+                        if outcome == ClickMoveStep::Moved {
                             if let Some(arbiter) = self.camera_arbiter.as_mut() {
                                 arbiter.clear_zoom();
                             }
@@ -3322,10 +3461,6 @@ impl GameWindowApp {
                                     self.click_run = false;
                                 }
                             }
-                        } else {
-                            // Blocked by collision/walkability: stop deterministically.
-                            self.click_destination = None;
-                            self.click_run = false;
                         }
                     } else {
                         self.click_destination = None;
@@ -3347,6 +3482,8 @@ impl GameWindowApp {
             self.open_game_over_screen(request);
         }
         self.poll_shop_panel_request();
+        self.poll_spell_panel_request();
+        self.sync_journal_screen();
         self.sync_cursor_visibility();
         self.audio.sync_session_events(&self.session);
         let observation = self.map_model.observe(&self.session);
@@ -4128,6 +4265,10 @@ fn draw_screen_stack(
                 let view = shop_screen_view_from_session(session, state);
                 draw_shop_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
             }
+            Screen::Spell(state) => {
+                let view = spell_screen_view_from_session(session, state);
+                draw_spell_screen(renderer, assets, &view).map_err(|error| error.to_string())?;
+            }
             Screen::Message(state) => {
                 let view = message_popup_view(state);
                 draw_message_popup(renderer, assets, &view).map_err(|error| error.to_string())?;
@@ -4148,6 +4289,7 @@ fn draw_screen_fallback(renderer: &mut Renderer, screen: &Screen) -> Result<(), 
         }
         Screen::GameOver(_) => (true, Rect::new(170.0, 104.0, 300.0, 272.0)),
         Screen::Shop(_) => (false, Rect::new(8.0, 8.0, 624.0, 464.0)),
+        Screen::Spell(_) => (false, Rect::new(16.0, 16.0, 608.0, 448.0)),
         Screen::Message(_) => (true, Rect::new(140.0, 140.0, 360.0, 190.0)),
     };
     let clear = if dim {

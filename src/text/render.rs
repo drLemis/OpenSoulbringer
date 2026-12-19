@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::SubtitleContrast;
-use crate::data::b16::RawPage;
+use crate::data::b16::{Pixel16, RawPage};
 use crate::dialogue::DialogueHistoryEntry;
 use crate::renderer::{Color, Quad, Rect, Renderer, TextureId, UvRect};
 
@@ -19,7 +19,7 @@ use super::TextError;
 use super::fnt::{FontRole, FontSet};
 use super::layout::{TextAlign, TextStyle, draw_layout, layout_text, measure_text};
 use super::localize::Localizer;
-use super::page::{FontAtlas, GlyphPages, QUAD_PIXEL_BIAS, find_file_case_insensitive};
+use super::page::{FontAtlas, GlyphPage, GlyphPages, QUAD_PIXEL_BIAS, find_file_case_insensitive};
 use super::ui::{DialogueLayout, HudFill, HudTile, MainMenuState, UI_LAYOUT};
 
 /// Width of the pre-composed main-menu background texture.
@@ -54,6 +54,41 @@ pub const TRADE_TILE_PAGES: [(u32, &str); 6] = [
     (0x6A, "trdbmu.b16"),
     (0x6B, "trdbru.b16"),
 ];
+
+/// Tile pages for the original full-screen journal background.
+pub const JOURNAL_TILE_PAGES: [(u32, &str); 6] = [
+    (0x66, "qsttlu.b16"),
+    (0x67, "qsttmu.b16"),
+    (0x68, "qsttru.b16"),
+    (0x69, "qstblu.b16"),
+    (0x6A, "qstbmu.b16"),
+    (0x6B, "qstbru.b16"),
+];
+
+/// Tile pages for the original full-screen spell screen background.
+///
+/// Unlike the main-menu, trade, and journal tiles, these are 256 x 256 8-bit
+/// palette `.bin` pages decoded through the loaded palette.
+pub const SPELL_TILE_PAGES: [(u32, &str); 6] = [
+    (0x66, "speltlu.bin"),
+    (0x67, "speltmu.bin"),
+    (0x68, "speltru.bin"),
+    (0x69, "spelblu.bin"),
+    (0x6A, "spelbmu.bin"),
+    (0x6B, "spelbru.bin"),
+];
+
+/// Optional 256 x 256 8-bit palette sprite sheet for spell examination.
+pub const SPELLEX_PAGE_FILE: &str = "SPELLEX.BIN";
+
+/// Full-screen tile background that can be composed lazily on first use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TileBackground {
+    /// Journal screen background from the six `qst` `.b16` tile pages.
+    Journal,
+    /// Spell screen background from the six `spel` palette `.bin` tile pages.
+    Spell,
+}
 
 /// Destination cells for the six main-menu background tiles, in material
 /// order `0x66..=0x6B`.
@@ -113,6 +148,12 @@ pub struct TextUiAssets {
     /// `None` records a missing optional portrait so each frame does not
     /// retry the file lookup.
     portrait_cache: RefCell<BTreeMap<String, Option<TextureId>>>,
+    /// Lazy 640 x 480 tile backgrounds keyed by screen. `None` records a
+    /// missing tile-set so each frame does not retry the file lookup.
+    tile_background_cache: RefCell<BTreeMap<TileBackground, Option<TextureId>>>,
+    /// Lazy 256 x 256 optional `SPELLEX.BIN` sheet. Outer `Some` records a
+    /// completed lookup; inner `None` records a missing or malformed file.
+    spell_examine_cache: RefCell<Option<Option<TextureId>>>,
 }
 
 impl TextUiAssets {
@@ -190,6 +231,8 @@ impl TextUiAssets {
             localizer,
             data_dir: data_dir.to_path_buf(),
             portrait_cache: RefCell::new(BTreeMap::new()),
+            tile_background_cache: RefCell::new(BTreeMap::new()),
+            spell_examine_cache: RefCell::new(None),
         })
     }
 
@@ -211,6 +254,8 @@ impl TextUiAssets {
             main_menu_background,
             trade_background,
             portrait_cache,
+            tile_background_cache,
+            spell_examine_cache,
             ..
         } = self;
         atlas.release(renderer);
@@ -224,6 +269,12 @@ impl TextUiAssets {
             let _ = renderer.release_texture(texture);
         }
         for texture in portrait_cache.into_inner().into_values().flatten() {
+            let _ = renderer.release_texture(texture);
+        }
+        for texture in tile_background_cache.into_inner().into_values().flatten() {
+            let _ = renderer.release_texture(texture);
+        }
+        if let Some(Some(texture)) = spell_examine_cache.into_inner() {
             let _ = renderer.release_texture(texture);
         }
     }
@@ -282,6 +333,70 @@ impl TextUiAssets {
             )
             .map_err(|err| TextError::Renderer(err.to_string()))
     }
+
+    /// Lazily compose and upload a 640 x 480 background from the original
+    /// journal (`qst` `.b16`) or spell (`spel` palette `.bin`) tile pages.
+    ///
+    /// Returns `Some` once all six pages exist and decode, or `None` when any
+    /// page is absent. Hits and misses are cached; decode and renderer errors
+    /// propagate to the caller without populating the cache.
+    pub fn tile_background(
+        &self,
+        renderer: &mut Renderer,
+        background: TileBackground,
+    ) -> Result<Option<TextureId>, TextError> {
+        if let Some(cached) = self.tile_background_cache.borrow().get(&background) {
+            return Ok(*cached);
+        }
+        let texture = self.load_tile_background(renderer, background)?;
+        self.tile_background_cache
+            .borrow_mut()
+            .insert(background, texture);
+        Ok(texture)
+    }
+
+    fn load_tile_background(
+        &self,
+        renderer: &mut Renderer,
+        background: TileBackground,
+    ) -> Result<Option<TextureId>, TextError> {
+        let rgba = match background {
+            TileBackground::Journal => {
+                compose_tiled_background(&self.data_dir, &JOURNAL_TILE_PAGES)?
+            }
+            TileBackground::Spell => {
+                compose_palette_tiled_background(&self.data_dir, &SPELL_TILE_PAGES, self.palette())?
+            }
+        };
+        let Some(rgba) = rgba else {
+            return Ok(None);
+        };
+        renderer
+            .create_texture_rgba(
+                MAIN_MENU_BACKGROUND_WIDTH,
+                MAIN_MENU_BACKGROUND_HEIGHT,
+                &rgba,
+            )
+            .map(Some)
+            .map_err(renderer_error)
+    }
+
+    /// Lazily load and upload the optional 256 x 256 `SPELLEX.BIN` spell
+    /// examine sprite sheet through the loaded palette.
+    ///
+    /// Returns `None` when the file is absent or malformed. The result,
+    /// including a miss, is cached until [`Self::release`].
+    pub fn spell_examine_sheet(&self, renderer: &mut Renderer) -> Option<TextureId> {
+        if let Some(cached) = *self.spell_examine_cache.borrow() {
+            return cached;
+        }
+        let texture = (|| {
+            let path = find_file_case_insensitive(&self.data_dir, SPELLEX_PAGE_FILE).ok()?;
+            self.upload_palette_page(renderer, &path).ok()
+        })();
+        *self.spell_examine_cache.borrow_mut() = Some(texture);
+        texture
+    }
 }
 
 fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, TextError> {
@@ -293,6 +408,7 @@ fn load_optional_localizer(data_dir: &Path) -> Result<Localizer, TextError> {
             "e_stage1.uni",
             "stage1.uni",
             "e_obj.uni",
+            "e_objact.uni",
             "e_qltext.uni",
         ] {
             if let Ok(path) = find_file_case_insensitive(&lang_dir, candidate) {
@@ -329,6 +445,50 @@ fn compose_tiled_background(
     data_dir: &Path,
     tile_pages: &[(u32, &str)],
 ) -> Result<Option<Vec<u8>>, TextError> {
+    compose_tiled_background_with(data_dir, tile_pages, |path, file_name| {
+        let bytes =
+            fs::read(path).map_err(|err| TextError::io(path, format!("read failed: {err}")))?;
+        let page = RawPage::from_bytes(&bytes)
+            .map_err(|message| TextError::MalformedPage(format!("{file_name}: {message}")))?;
+        Ok(page
+            .pixels
+            .iter()
+            .map(|&pixel| b16_tile_pixel(pixel))
+            .collect())
+    })
+}
+
+/// Compose a 640 x 480 full-screen background from six 256 x 256 8-bit
+/// palette tile pages through `palette`, using the same sampling and RGB565
+/// quantization as [`compose_tiled_background`]. Palette index 0 becomes
+/// opaque black like the transparent `.b16` tile path.
+fn compose_palette_tiled_background(
+    data_dir: &Path,
+    tile_pages: &[(u32, &str)],
+    palette: &super::page::Palette,
+) -> Result<Option<Vec<u8>>, TextError> {
+    compose_tiled_background_with(data_dir, tile_pages, |path, file_name| {
+        let bytes =
+            fs::read(path).map_err(|err| TextError::io(path, format!("read failed: {err}")))?;
+        let page = GlyphPage::decode(0x4E, &bytes, palette).map_err(|err| match err {
+            TextError::MalformedPage(message) => {
+                TextError::MalformedPage(format!("{file_name}: {message}"))
+            }
+            other => other,
+        })?;
+        Ok(page
+            .indices()
+            .iter()
+            .map(|&index| palette_tile_pixel(palette, index))
+            .collect())
+    })
+}
+
+fn compose_tiled_background_with(
+    data_dir: &Path,
+    tile_pages: &[(u32, &str)],
+    decode_page: impl Fn(&Path, &str) -> Result<Vec<[u8; 4]>, TextError>,
+) -> Result<Option<Vec<u8>>, TextError> {
     debug_assert_eq!(tile_pages.len(), 6);
     let mut pages = Vec::with_capacity(tile_pages.len());
     for &(_material, file_name) in tile_pages {
@@ -336,11 +496,9 @@ fn compose_tiled_background(
             Ok(path) => path,
             Err(_) => return Ok(None),
         };
-        let bytes =
-            fs::read(&path).map_err(|err| TextError::io(&path, format!("read failed: {err}")))?;
-        let page = RawPage::from_bytes(&bytes)
-            .map_err(|message| TextError::MalformedPage(format!("{file_name}: {message}")))?;
-        pages.push(page);
+        let pixels = decode_page(&path, file_name)?;
+        debug_assert_eq!(pixels.len(), 256 * 256);
+        pages.push(pixels);
     }
     let mut rgba =
         vec![0u8; (MAIN_MENU_BACKGROUND_WIDTH * MAIN_MENU_BACKGROUND_HEIGHT * 4) as usize];
@@ -359,38 +517,60 @@ fn compose_tiled_background(
             };
             let lx = xf - MENU_COLUMN_LEFT[col];
             let u = ((lx * MENU_TILE_SCALE_X).floor() as i32).clamp(0, 255) as usize;
-            let pixel = pages[row * 3 + col].pixels[v * 256 + u];
+            let pixel = pages[row * 3 + col][v * 256 + u];
             let offset = ((y * MAIN_MENU_BACKGROUND_WIDTH + x) * 4) as usize;
-            if pixel.alpha_bit() == 0 {
-                rgba[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]);
-                continue;
-            }
-            // Source-page texels are expanded to 8-bit, pass through the
-            // measured 8-bit scaling stage (factor 256/255 with rounding, as
-            // from the original 0x80 diffuse modulate-2x path), and then are
-            // quantized to the RGB565 output surface with truncation before
-            // the screenshot bit-replication expansion. This reproduces the
-            // +1-step bright-channel variants seen in the original capture.
-            let r5 = pixel.r5();
-            let g5 = pixel.g5();
-            let b5 = pixel.b5();
-            let expand5 = |v: u8| ((v << 3) | (v >> 2)) as u32;
-            let expand6 = |v: u8| ((v << 2) | (v >> 4)) as u32;
-            let scale8 = |v: u32| ((v * 256 + 127) / 255).min(255);
-            let g6_src = ((g5 << 1) | (g5 >> 4)) as u8;
-            let r8 = scale8(expand5(r5));
-            let g8 = scale8(expand6(g6_src));
-            let b8 = scale8(expand5(b5));
-            let r5_out = (r8 >> 3) as u8;
-            let g6_out = (g8 >> 2) as u8;
-            let b5_out = (b8 >> 3) as u8;
-            rgba[offset] = (r5_out << 3) | (r5_out >> 2);
-            rgba[offset + 1] = (g6_out << 2) | (g6_out >> 4);
-            rgba[offset + 2] = (b5_out << 3) | (b5_out >> 2);
-            rgba[offset + 3] = 255;
+            rgba[offset..offset + 4].copy_from_slice(&pixel);
         }
     }
     Ok(Some(rgba))
+}
+
+fn b16_tile_pixel(pixel: Pixel16) -> [u8; 4] {
+    if pixel.alpha_bit() == 0 {
+        return [0, 0, 0, 255];
+    }
+    // Source-page texels are expanded to 8-bit, pass through the
+    // measured 8-bit scaling stage (factor 256/255 with rounding, as
+    // from the original 0x80 diffuse modulate-2x path), and then are
+    // quantized to the RGB565 output surface with truncation before
+    // the screenshot bit-replication expansion. This reproduces the
+    // +1-step bright-channel variants seen in the original capture.
+    let expand5 = |v: u8| ((v << 3) | (v >> 2)) as u32;
+    let expand6 = |v: u8| ((v << 2) | (v >> 4)) as u32;
+    let g5 = pixel.g5();
+    let g6_src = ((g5 << 1) | (g5 >> 4)) as u8;
+    let r8 = scale8(expand5(pixel.r5())) as u8;
+    let g8 = scale8(expand6(g6_src)) as u8;
+    let b8 = scale8(expand5(pixel.b5())) as u8;
+    let [r, g, b] = rgb565_quantized(r8, g8, b8);
+    [r, g, b, 255]
+}
+
+fn palette_tile_pixel(palette: &super::page::Palette, index: u8) -> [u8; 4] {
+    if index == 0 {
+        return [0, 0, 0, 255];
+    }
+    let [r, g, b] = palette.rgb(index);
+    let r8 = scale8(u32::from(r)) as u8;
+    let g8 = scale8(u32::from(g)) as u8;
+    let b8 = scale8(u32::from(b)) as u8;
+    let [r, g, b] = rgb565_quantized(r8, g8, b8);
+    [r, g, b, 255]
+}
+
+fn scale8(v: u32) -> u32 {
+    ((v * 256 + 127) / 255).min(255)
+}
+
+fn rgb565_quantized(r8: u8, g8: u8, b8: u8) -> [u8; 3] {
+    let r5_out = r8 >> 3;
+    let g6_out = g8 >> 2;
+    let b5_out = b8 >> 3;
+    [
+        (r5_out << 3) | (r5_out >> 2),
+        (g6_out << 2) | (g6_out >> 4),
+        (b5_out << 3) | (b5_out >> 2),
+    ]
 }
 
 fn renderer_error(err: crate::renderer::RendererError) -> TextError {

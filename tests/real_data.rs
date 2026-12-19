@@ -33,6 +33,10 @@ mod inventory_effects_real_data;
 mod inventory_loop_real_data;
 #[path = "cases/real_data/inventory_real_data.rs"]
 mod inventory_real_data;
+#[path = "cases/real_data/journal_ui_real_data.rs"]
+mod journal_ui_real_data;
+#[path = "cases/real_data/magic_real_data.rs"]
+mod magic_real_data;
 #[path = "cases/real_data/playable_core_real_data.rs"]
 mod playable_core_real_data;
 #[path = "cases/real_data/playable_follow_real_data.rs"]
@@ -63,8 +67,12 @@ mod session_fidelity_real_data;
 mod session_real_data;
 #[path = "cases/real_data/shop_ui_real_data.rs"]
 mod shop_ui_real_data;
+#[path = "cases/real_data/spell_ui_real_data.rs"]
+mod spell_ui_real_data;
 #[path = "cases/real_data/text_real_data.rs"]
 mod text_real_data;
+#[path = "cases/real_data/tile_backgrounds_real_data.rs"]
+mod tile_backgrounds_real_data;
 #[path = "cases/real_data/water_real_data.rs"]
 mod water_real_data;
 #[path = "cases/real_data/world_interaction_real_data.rs"]

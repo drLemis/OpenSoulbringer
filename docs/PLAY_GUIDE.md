@@ -237,6 +237,7 @@ contextually:
 - `.` cancels the active scripted cutscene/sequence, clears captures and
   waits, and resumes gameplay.
 - `I`, `J`, `C`, and `M` open Inventory, Journal, Character, and Combo panels.
+- Script `SpellPanel <school>` requests open the spell screen for that school.
 
 ### Action sidebar, action slots, and combos
 
@@ -246,10 +247,15 @@ backpack:
 - `Insert`, `Home`, `PageUp`, `Delete`, `End`, `PageDown` select
   Potions/Scrolls, Magic Books, Ranged Weapons, Melee Weapons, Food, and
   Miscellaneous.
+- A real magic book is an item with an exact retail school book id
+  (`<school>_book`). Its sidebar rows list that school's named spells with
+  localized names. A disabled row (for example a spell not learned or without
+  enough mana) reports that it is unavailable. Activating a spell row casts
+  it through the spellbook casting path.
 - `=` and `-` cycle objects in the selected category.
 - The current object lists up to five actions; the highlighted row is the
   current action. `Q`, `W`, `E`, `R`, `T` activate rows 1 to 5. A disabled row
-  (for example a spell without enough mana) reports that it is unavailable.
+  reports that it is unavailable.
 - `Q` uses the top action when one exists. `W` keeps movement priority unless
   a combat target is selected. `E` interacts with a nearby world target and
   otherwise uses slot 3. `R` and `T` have no conflicting gameplay keys.
@@ -315,7 +321,14 @@ combo, combo list, action markers, and loop start.
   against the matching equipped item. Equipped armor changes defense and
   reduces incoming armored damage. An equipped weapon and positive ring
   strength change attack damage.
-- **Journal (`J`)**: Shows the current quest log. `J` or `Esc` closes it.
+- **Journal (`J`)**: Shows the quest log with active and completed quests.
+  `Up`/`Down` select a quest. `Left`/`Right` scroll the detail text by one
+  wrapped line, and `Tab` scrolls the detail text forward by up to four lines.
+  Completed quest titles are struck through in the list and detail pane.
+  Changing the selected quest resets the detail scroll. `J`, `Esc`, Space
+  panel-back, the header Back label, or the Close button closes the journal.
+  The window uses the original `qst` tile art when present and a dark-panel
+  fallback otherwise. Selection and scroll position are not saved.
 - **Save Game / Load Game**: Shows save slots with validation status. Use the
   arrow keys and `Enter`, or the mouse. `Esc` returns. An invalid load slot
   shows an error popup. Load a row and answer the Yes/No prompt: Yes loads and
@@ -366,6 +379,44 @@ item instance per activation and does not list containers or identified items.
 behavior through the same shop factors and stock rules. The screen does not
 yet implement quantity or confirmation dialogs, `WillBuy`, haggling, or
 reputation checks.
+
+### Spell screen and magic
+
+A script or conversation `SpellPanel <school>` request opens the spell screen
+for that school. The request is consumed once and does not reopen on its own.
+If another panel is open when the request arrives, the request is discarded.
+
+- `Up`/`Down` select a spell and scroll the five-row list window.
+- `Enter` or `NumpadEnter` casts the selected spell. `Yes` also casts.
+- Digits `1` to `5` select a visible row.
+- Left-click a row to select and cast it. Left-click the header Back label,
+  or press `Esc`/panel-back, to close the screen.
+- The detail pane shows the spell element, target type, description, mana
+  cost, Magic requirement, and the last cast result or error. The cast status
+  uses the localized spell name when the localizer provides it.
+- The screen uses the original `spel` palette tile background and the optional
+  `SPELLEX.BIN` examine sprite when those assets exist. Otherwise it uses a
+  dark/gold fallback panel.
+
+A named spell cast requires a learned spell or an attuned school, the Magic
+requirement, and enough mana. Mana is deducted at the spell's exact record
+cost. Damage spells use the shared combat and death pipeline. Heal clamps to
+maximum HP. Status and cure spells use the item-effect status runtime. Area
+damage uses a deterministic radius conversion. Undead-only effects use a
+conservative name/profile token rule. Teleport moves only to a living
+target's walkable tile on the active map. Targetless passage spells do not
+move the caster. Light, Detect, and Utility spells record markers and text
+only. The spell numbers, durations, radii, status bonuses, and Seculorum
+resistance shift are clean-room approximations, not retail formulas.
+
+Each named spell cast with a known element shifts its Seculorum balance by one
+point while keeping the total zero. Each bias point shifts the matching
+elemental resistance float by `0.01`, clamped to `[-1, 1]`. Scroll and wand
+casts do not shift Seculorum. The character panel shows Seculorum only when
+the character can sense it (`f_SECULORUM`, attuned school, or learned spell).
+Active statuses and afflictions appear in a compact HUD status line at the top
+left. Haste attempts one extra step, slow skips odd-tick player movement, and
+status attack/defense bonuses apply in combat as documented approximations.
 
 ## 5. Save, load, and quit
 
@@ -503,12 +554,23 @@ polling without script errors.
   player, ambient AI controllers stay at 48/60, and scripted cutscene
   `MoveC`/`MoveCDir` use the source 2000/2500 units/s (200/250 per tick), while
   exact original movement speed curves remain approximate.
-- The journal and credits screens are read-only summaries.
+- The journal is a live screen over the typed quest log with wrapped detail
+  scrolling, active/completed counts, and completed strike-through. The
+  credits screen is a read-only summary. Journal selection, scroll position,
+  search, and tracking flags are not stored.
+- The spell screen and magic book sidebar use the deterministic spell catalog
+  and casting path. Exact retail spell coefficients, teacher flow, the
+  Hex-training Seculorum sense gate, spell projectiles, and exact spell icon
+  or highlight art remain open approximations (`docs/notes/magic-implementation.md`).
+- Timed poison/sickness damage and bomb detonations route through the shared
+  combat pipeline with combat events, death handling, and game-over flow.
+  Exact original poison, sickness, and bomb formulas remain open.
 - The character panel stores the five manual statistics in the verified raw
   stat offsets and applies Strength to melee damage and Speed to the defense
-  profile. Exact original formulas for derived maximum health, mana, defense,
-  and Seculorum display remain open research; spending points updates the raw
-  live stats and advancement counter.
+  profile. Exact original formulas for derived maximum health, mana, and
+  defense remain open research; spending points updates the raw live stats and
+  advancement counter. Seculorum balance and resistance shifts use the
+  documented deterministic rule.
 - The game-over Retry choice restores the player at the current position with
   maximum HP. It does not return to a checkpoint or previous map. The exact
   original player death handler behavior remains open research.

@@ -502,6 +502,137 @@ pub fn layout_text(font: &Font, text: &str, rect: Rect, style: &TextStyle) -> Te
     }
 }
 
+/// Result of laying out a vertically scrollable text region.
+///
+/// Returned by [`layout_text_scrolled`]. The embedded [`TextLayout`] contains
+/// only the visible slice positioned inside the original text rectangle;
+/// `max_scroll` is the clamped maximum first visible line index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrolledTextLayout {
+    /// Layout of the visible lines, positioned inside the requested rect.
+    pub layout: TextLayout,
+    /// Total wrapped lines before scrolling.
+    pub total_lines: usize,
+    /// Number of lines the rect can show at once.
+    pub visible_lines: usize,
+    /// Maximum valid first visible line index (`total_lines - visible_lines`).
+    pub max_scroll: usize,
+    /// Clamped first visible line index used for `layout`.
+    pub scroll: usize,
+}
+
+/// Wrap `text` inside `rect` and lay out the visible slice starting at
+/// `scroll` wrapped lines.
+///
+/// `scroll` is clamped to `total_lines.saturating_sub(visible_lines)`. Lines
+/// before `scroll` are skipped; the remaining visible lines are positioned as
+/// if they started at `rect.y` and are clipped to `rect`, matching
+/// [`layout_text`] glyph clipping. `TextLayout::line_index` still records the
+/// original wrapped line index so callers can derive scrollbar positions.
+pub fn layout_text_scrolled(
+    font: &Font,
+    text: &str,
+    rect: Rect,
+    style: &TextStyle,
+    scroll: usize,
+) -> ScrolledTextLayout {
+    let max_width = if rect.width.is_finite() {
+        rect.width.max(0.0)
+    } else {
+        f32::INFINITY
+    };
+    let drafts = wrap_text(font, text, style, max_width);
+    let line_step = font.line_step(style.extra_leading);
+    let line_step_f = line_step as f32;
+    let line_height_f = font.line_height as f32;
+    let rect_has_area =
+        rect.width.is_finite() && rect.height.is_finite() && rect.width > 0.0 && rect.height > 0.0;
+    let total_lines = drafts.len();
+
+    let mut visible_capacity = 0usize;
+    if rect_has_area {
+        while visible_capacity < total_lines {
+            let y = visible_capacity as f32 * line_step_f;
+            if y + line_height_f <= rect.height + 1.0e-4 && y < rect.height {
+                visible_capacity += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let max_scroll = total_lines.saturating_sub(visible_capacity);
+    let scroll = scroll.min(max_scroll);
+
+    let mut missing = Vec::new();
+    let mut measured_widths = Vec::with_capacity(total_lines);
+    for draft in &drafts {
+        measured_widths.push(measure_chars(font, &draft.chars, style, Some(&mut missing)));
+    }
+    let max_line_width = measured_widths
+        .iter()
+        .copied()
+        .fold(0.0f32, |left, right| left.max(right));
+
+    let spacing = (font.letter_spacing + style.letter_spacing) as f32;
+    let mut lines = Vec::with_capacity(total_lines);
+    let mut glyphs = Vec::new();
+    let mut emitted_visible = 0usize;
+    for (line_index, (draft, line_width)) in drafts
+        .iter()
+        .zip(measured_widths.iter().copied())
+        .enumerate()
+    {
+        let slice_index = line_index.saturating_sub(scroll);
+        let y = rect.y + slice_index as f32 * line_step_f;
+        let visible = line_index >= scroll
+            && rect_has_area
+            && y + line_height_f <= rect.bottom() + 1.0e-4
+            && y < rect.bottom();
+        let x = match style.align {
+            TextAlign::Left => rect.x,
+            TextAlign::Right => rect.x + rect.width - line_width,
+            TextAlign::Center => rect.x + (rect.width - line_width) * 0.5,
+        };
+        if visible {
+            emitted_visible += 1;
+            emit_line_glyphs(font, &draft.chars, x, y, rect, style, spacing, &mut glyphs);
+        }
+        lines.push(TextLine {
+            line_index,
+            text: draft.chars.iter().collect(),
+            x,
+            y,
+            width: line_width,
+            visible,
+        });
+    }
+
+    let height = if total_lines == 0 {
+        0.0
+    } else {
+        (total_lines - 1) as f32 * line_step_f + line_height_f
+    };
+    let layout = TextLayout {
+        rect,
+        glyphs,
+        lines,
+        width: max_line_width,
+        height,
+        line_step: line_step_f,
+        total_lines,
+        visible_lines: emitted_visible,
+        missing,
+        overflow: total_lines > emitted_visible,
+    };
+    ScrolledTextLayout {
+        layout,
+        total_lines,
+        visible_lines: visible_capacity,
+        max_scroll,
+        scroll,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_line_glyphs(
     font: &Font,

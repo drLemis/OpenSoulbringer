@@ -5,6 +5,14 @@ Status: implemented in `src/inventory/**`, `src/combat/**`, `src/ai/**`, and
 game file was modified, the original game was not launched, and no commit was
 made.
 
+> **Update 2026-12-19 (#76).** Later wave 1 and #76 work supersede the
+> event/status-only scroll and wand behavior and the direct entity damage
+> description below. Scroll and wand casts now execute deterministic world
+> effects after the `SpellCast` event and do not shift Seculorum. Timed
+> poison/sickness damage and bomb detonations now route through
+> `CombatState::apply_normal_damage` with combat events, death handling, and AI
+> mirroring. See `docs/notes/magic-implementation.md`.
+
 ## 1. `actions.dat` parser
 
 - Added `src/inventory/actions.rs` (re-exported by `src/inventory/mod.rs`).
@@ -78,6 +86,12 @@ made.
   - Each cast emits `SpellCast` with source `scroll` or `wand`.
   - Buff spells `haste`, `strength`, `shield`, `rage`, and `firefly` also add
     a `100 s` status.
+  - Update 2026-12-19 (#76): `GameSession::use_item` now runs
+    `apply_item_spell_world_effect` after the item-use events. This executes
+    the mapped scroll/wand damage, status, cure, teleport, banish, or marker
+    effect through the shared combat/item pipeline. Scroll and wand casts do
+    not alter Seculorum. Map effects and failure markers are documented in
+    `docs/notes/magic-implementation.md`.
 - Messages/key/script hooks:
   - Flute IDs `60..=64` post `BFLUTE1..5`; `mortan_scroll` posts
     `BMORTAN_TEL_SCROLL`; `bart_scroll` posts `BBART_SCROLL_ON_FAITHSTONE`.
@@ -86,10 +100,14 @@ made.
   - `talendrah` emits `ScriptHook { label: "talendrah" }`.
 - Session integration:
   - `GameSession::use_item` applies immediate HP/mana, acid damage
-    (`mshrm_acid`, 50), and then applies the runtime spec. All events append
-    to `pending_events` as `SessionEvent::ItemEffect`.
-  - `GameSession::tick` runs the item-effect tick after entity tick (step 4b),
-    applying heal/mana/damage to entities and bomb area effects.
+    (`mshrm_acid`, 50), and then applies the runtime spec. Scroll and wand
+    `SpellCast` events then run their world effects. All events append to
+    `pending_events` as `SessionEvent::ItemEffect`.
+  - `GameSession::tick` runs the item-effect tick after entity tick (step 4b).
+    Heal/mana actions keep direct handling. Timed damage and bomb area damage
+    now route through `apply_session_normal_damage` (shared combat pipeline,
+    death handling, AI mirroring) as documented in
+    `docs/notes/magic-implementation.md`.
   - `GameSnapshot` gains `item_effects: ItemEffectSnapshot`; transient state
     is cleared in `persistent_snapshot`, map load, and save load.
   - Accessors: `GameSession::item_effects`, `item_effects_mut`,
@@ -197,10 +215,13 @@ Original-data parse output:
    formulas and `0x004585a8` terrain-plane side effect are still open; the
    one-second tick/fractional accumulation model is documented and
    deterministic.
-2. **Bomb/spell world callbacks**: exact bomb radii/fuse and scroll/wand spell
-   projectiles, area targeting, and visual/audio effects remain open; current
-   implementation emits spell events, statuses, and owner-centered bomb area
-   damage.
+2. **Bomb/spell world callbacks:** exact bomb radii/fuse and scroll/wand spell
+   projectiles, area targeting, and visual/audio effects remain open.
+   Update 2026-12-19 (#76): scroll/wand world effects now run deterministic
+   damage/status/teleport/banish markers through the shared combat pipeline,
+   and bomb damage uses the normal-damage death pipeline. Exact retail
+   coefficients and visual effects remain approximate
+   (`docs/notes/magic-implementation.md`).
 3. **Attack column mapping**: decoded in `docs/notes/combat-action-timing.md`
    (token 5 cost, token 15 frame index, token 17 capture resource, token 18
    execution mode, token 19 skill requirement, token 20 school, cinfo ability

@@ -49,6 +49,8 @@ mod playable_core;
 mod script_commands;
 #[path = "cases/core_data/shop_trade.rs"]
 mod shop_trade;
+#[path = "cases/core_data/spell_catalog.rs"]
+mod spell_catalog;
 #[path = "cases/core_data/world.rs"]
 mod world;
 #[path = "cases/core_data/world_interaction.rs"]

@@ -17,6 +17,7 @@ mod error;
 mod events;
 mod host;
 mod interaction;
+pub mod magic;
 mod persistence;
 mod presentation;
 mod script_state;
@@ -58,6 +59,7 @@ use crate::world::{MapsTable, WorldMap, WorldSnapshot};
 use action_combo::ActiveCombo;
 use ai_combat::PendingActionHit;
 
+pub use crate::inventory::{SpellEffect, SpellElement, SpellSchool};
 pub use action_combo::{
     ComboButtonOutcome, ComboRunSnapshot, ComboStartError, ComboStopReason, ComboStopRecord,
     SidebarSlotOutcome,
@@ -74,6 +76,10 @@ use host::{ActionOutcome, SessionEntityContext, SessionScriptHost};
 pub use interaction::{
     ContainerItemView, ContainerRef, ContainerSlotRef, ContainerView, WORLD_INTERACT_RANGE,
     WorldInteractionOutcome, WorldTarget, WorldTargetKind,
+};
+pub use magic::{
+    MAX_SECULORUM_BIAS, RESISTANCE_PER_SECULORUM, STATUS_ATTACK_BONUS, STATUS_DEFENSE_BONUS,
+    Seculorum, SpellCastError, SpellCastOutcome, SpellPanelEntry, SpellbookState,
 };
 pub use presentation::{
     AmbientRecord, CameraMode, CameraState, CaptureNotification, CaptureRecord, CartState,
@@ -153,6 +159,9 @@ pub struct GameSession {
     vm: ScriptVM,
     scripts: Vec<LoadedScript>,
     vigs: Vec<VigBlock>,
+    /// Transient VIG execution counts keyed by lowercase VIG name (not saved
+    /// or included in snapshots).
+    vig_trigger_counts: BTreeMap<String, u64>,
     script_parse_issues: Vec<ScriptParseIssue>,
     script_errors: Vec<ScriptErrorRecord>,
     global_setup_done: bool,
@@ -203,6 +212,12 @@ pub struct GameSession {
     /// Timed effects, statuses, afflictions, bombs, and item hooks (transient;
     /// not saved).
     item_effects: ItemEffectRuntime,
+    /// Per-character learned spells, attuned schools, and Seculorum state
+    /// (keys are lowercase character names; persisted in `s_live.json`).
+    magic_books: BTreeMap<String, SpellbookState>,
+    /// Last `f_ATTUNED_*` presence bitmask synced into the player's spellbook.
+    /// Transient cache that avoids re-walking school spells every tick.
+    synced_attuned_flags: Option<u16>,
     ai_actor_for_character: BTreeMap<CharacterId, ActorId>,
     ai_attack_log: Vec<AiAttackRequest>,
     /// Decoded `actions.dat` table when present in the data root (transient).
@@ -341,6 +356,7 @@ impl GameSession {
             vm,
             scripts: Vec::new(),
             vigs: Vec::new(),
+            vig_trigger_counts: BTreeMap::new(),
             script_parse_issues: Vec::new(),
             script_errors: Vec::new(),
             global_setup_done: false,
@@ -380,6 +396,8 @@ impl GameSession {
             player_death_acknowledged: false,
             item_use_log: Vec::new(),
             item_effects: ItemEffectRuntime::new(),
+            magic_books: BTreeMap::new(),
+            synced_attuned_flags: None,
             ai_actor_for_character: BTreeMap::new(),
             ai_attack_log: Vec::new(),
             actions,
@@ -875,8 +893,9 @@ impl GameSession {
     /// charge). Immediate HP heals clamp to max HP; immediate mana adds/drains
     /// on `secondary[0]` (clamped to the `i16` range). Timed effect counts,
     /// status names, bomb/spell/message/hook labels are returned in the
-    /// outcome and logged; world spell/bomb callbacks and timed-effect ticking
-    /// remain a later sub-wave.
+    /// outcome and logged; timed effects, timed damage/bombs, and scroll/wand
+    /// spell world effects run through the session item-effect and combat
+    /// pipelines.
     pub fn use_item(
         &mut self,
         character: &str,
@@ -948,8 +967,22 @@ impl GameSession {
                 self.item_effects.record(&event);
                 self.pending_events.push(SessionEvent::ItemEffect(event));
             }
+            let mut world_spells = Vec::new();
             for event in events {
+                if let ItemEffectEvent::SpellCast {
+                    owner,
+                    spell,
+                    source,
+                } = &event
+                    && (source.eq_ignore_ascii_case("scroll")
+                        || source.eq_ignore_ascii_case("wand"))
+                {
+                    world_spells.push((owner.clone(), spell.clone()));
+                }
                 self.pending_events.push(SessionEvent::ItemEffect(event));
+            }
+            for (owner, spell) in world_spells {
+                self.apply_item_spell_world_effect(&owner, &spell);
             }
             if spec.key_door.is_some() {
                 let _ = self.handle_key_door_hook(character, spec.object_id);
@@ -1042,6 +1075,24 @@ impl GameSession {
 
     pub fn clear_script_errors(&mut self) {
         self.script_errors.clear();
+    }
+
+    /// Transient VIG execution counts keyed by lowercase VIG name.
+    pub fn vig_trigger_counts(&self) -> &BTreeMap<String, u64> {
+        &self.vig_trigger_counts
+    }
+
+    /// Clear transient VIG execution counts.
+    pub fn clear_vig_trigger_counts(&mut self) {
+        self.vig_trigger_counts.clear();
+    }
+
+    fn record_vig_trigger(&mut self, name: &str) {
+        let count = self
+            .vig_trigger_counts
+            .entry(name.to_ascii_lowercase())
+            .or_insert(0);
+        *count = count.saturating_add(1);
     }
 
     /// Pending session events not yet drained into the event log.
@@ -1728,6 +1779,7 @@ impl GameSession {
         // 5. Presentation/control filters, timed captures, and waiting flags.
         self.tick_presentation_controls();
         self.apply_pending_flag_sets();
+        self.sync_attuned_schools_from_flags("P");
         self.complete_finished_control_actions();
         // 6. Script VIG polling and message dispatch.
         if self.config.script.enabled
@@ -1788,6 +1840,24 @@ impl GameSession {
             }
             return moved;
         }
+        // Deterministic status movement consumption approximation:
+        // - `haste` (multiplier > 1) attempts one extra step in the same
+        //   direction when the first step succeeds and the next tile is
+        //   walkable;
+        // - `slow` (multiplier < 1) skips movement on odd session ticks;
+        // - no haste/slow status keeps the original single-step behavior.
+        let multiplier = self.status_move_multiplier("P");
+        if self.movement_tick_delayed("P") {
+            return false;
+        }
+        let moved = self.move_player_single_step(dx, dy);
+        if moved && multiplier > 1.0 {
+            let _ = self.move_player_single_step(dx, dy);
+        }
+        moved
+    }
+
+    fn move_player_single_step(&mut self, dx: i32, dy: i32) -> bool {
         let Some(world) = self.world.as_ref() else {
             return false;
         };
@@ -1923,6 +1993,7 @@ impl GameSession {
         let previous_fade = self.presentation.fade.clone();
         self.reset_entity_store_preserving_definitions()?;
         self.inventory.clear_characters();
+        self.vig_trigger_counts.clear();
         self.pending_job = None;
         self.pending_wait = None;
         self.dialogue.clear_pending_controls();
@@ -2393,6 +2464,7 @@ impl GameSession {
             .with_timing(timing)
             .with_language(language)
             .with_choice_layout(layout);
+        self.vig_trigger_counts.clear();
     }
 
     // ------------------------------------------------------------------
@@ -2988,6 +3060,7 @@ impl GameSession {
             }
             match self.evaluate_condition(&vig.condition) {
                 Ok(true) => {
+                    self.record_vig_trigger(&vig.name);
                     let _ = self.execute_block_job(&vig.body, &vig.script_file, &vig.name);
                 }
                 Ok(false) => {}
@@ -3027,6 +3100,7 @@ impl GameSession {
         else {
             return Ok(false);
         };
+        self.record_vig_trigger(&vig.name);
         self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
         Ok(true)
     }
@@ -3045,6 +3119,7 @@ impl GameSession {
         if !self.evaluate_condition(&vig.condition)? {
             return Ok(false);
         }
+        self.record_vig_trigger(&vig.name);
         self.execute_block_job(&vig.body, &vig.script_file, &vig.name)?;
         Ok(true)
     }

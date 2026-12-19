@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::ai::ControllerKind;
 use crate::dialogue::{self, CommandOutcome as DialogueOutcome};
 use crate::entity::{
     Alignment, EntityContext, EntityError, EntityMessage, NamedPosition, WorldPosition,
@@ -20,9 +21,10 @@ use super::presentation::{
     AmbientRecord, CameraMode, CaptureNotification, CaptureRecord, CartState, ControlSpec,
     ControllerStackState, CreditLineRecord, DelayedControlRecord, DoveState, EffectRecord,
     EquipmentTheftRecord, FilterControlRecord, FilterRecord, FireRecord, HudMessage,
-    HudMessageRecord, InlineFilterRecord, LiquidState, McapOverride, MessagePumpState, QuestEntry,
-    ScheduledNotification, SequenceMode, SequenceState, ShopPanelState, SightTriggerRecord,
-    SpecialControlRecord, SpellPanelState, SwapRecord, TeleportMoveRecord, UiPanelState,
+    HudMessageRecord, InlineFilterRecord, LiquidState, McapOverride, MessagePumpState,
+    QUEST_ACTIVE, QuestEntry, ScheduledNotification, SequenceMode, SequenceState, ShopPanelState,
+    SightTriggerRecord, SpecialControlRecord, SpellPanelState, SwapRecord, TeleportMoveRecord,
+    UiPanelState,
 };
 use super::state::{PendingWait, SessionInventoryState};
 
@@ -563,7 +565,19 @@ impl GameSession {
         }
         if let Some(actor_id) = self.ai_actor_for_character.get(&character.id) {
             if let Some(actor) = self.ai.actor(*actor_id) {
-                return actor.is_idle();
+                // Finite `LookAt`/`LookAtTurn` controllers complete on the next
+                // AI update, while persistent `LookAtTurnFollow` controllers
+                // stay on the stack. `MeetBartIntro` (faith) and
+                // `playerandskorn` (monex) leave persistent `LookAtTurnFollow`
+                // controllers on P before `AddControl P LookAtTurn ...` and
+                // `UUComplete P`, so a stack of only LookAt facing controllers
+                // must not block UUComplete. Non-LookAt movement/attack/engage/
+                // follow controllers still hold it.
+                return actor.is_idle()
+                    || actor
+                        .controllers
+                        .iter()
+                        .all(|controller| matches!(controller.kind, ControllerKind::LookAt(_)));
             }
         }
         true
@@ -1129,8 +1143,11 @@ impl GameSession {
                     self.record_script_command(&lower, args);
                 }
                 Err(SessionError::Entity(EntityError::CharacterNameNotFound(_)))
-                    if lower == "removec" || lower == "killc" =>
+                    if lower == "removec" || lower == "killc" || lower == "stopc" =>
                 {
+                    // `tpalace.s` `GuardsPeaceful` calls `StopC` unconditionally
+                    // on characters that may be absent. Treat a missing-character
+                    // `StopC` as a recorded no-op like missing `KillC`/`RemoveC`.
                     self.record_script_command(&lower, args);
                 }
                 Err(error) => return Err(error),
@@ -1743,20 +1760,27 @@ impl GameSession {
             }
             "qladd" | "qladdscroll" => {
                 expect_arg_range(lower, args, 1, 3)?;
+                let field_b = u32::from(lower == "qladdscroll");
                 let entry = QuestEntry::new(
                     args[0].clone(),
                     args.get(1).cloned().unwrap_or_default(),
                     args.get(2).cloned().unwrap_or_default(),
-                    0,
-                    0,
+                    QUEST_ACTIVE,
+                    field_b,
                 );
                 self.quest_log.add(entry);
                 self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
                 continue_outcome(ActionOutcome::Continue)
             }
-            "qlremove" | "qldelete" => {
+            "qlremove" => {
                 expect_arg_range(lower, args, 1, 1)?;
-                self.quest_log.remove(&args[0]);
+                self.quest_log.complete(&args[0]);
+                self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
+                continue_outcome(ActionOutcome::Continue)
+            }
+            "qldelete" => {
+                expect_arg_range(lower, args, 1, 1)?;
+                self.quest_log.delete(&args[0]);
                 self.script_hooks.quest_log_entries = self.quest_log.len() as u64;
                 continue_outcome(ActionOutcome::Continue)
             }

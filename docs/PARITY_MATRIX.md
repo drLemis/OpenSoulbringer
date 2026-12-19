@@ -59,7 +59,7 @@ Status values are **match**, **implemented with gaps**, **partial**, and
 | Save flow | Slot click, typed name, Return, confirmation, overwrite check | Match | Art parity open |
 | Cursors | Seven cursor states with animated or still target | Partial | Cursor art and some target action details remain partial |
 | HUD elements | Compass, health and mana bars, sidebar, three buttons | Partial | Functional clicks work, while pixel parity and some states remain open |
-| Sidebar categories | Six item categories | Match | Exact original blue highlight unverified |
+| Sidebar categories | Six item categories | Match | Exact original blue highlight unverified; magic book rows match exact school book ids and cast through `cast_spell` |
 | Actions per object | Up to five actions with current highlight | Implemented with gaps | Exact original highlight color unverified |
 | Combos | Up to 15 actions, custom name, loop start | Match | Some editor add/remove controls remain keyboard-only |
 | Inventory grid | 25 visible slots | Match | Item icons and drag-drop absent |
@@ -68,13 +68,13 @@ Status values are **match**, **implemented with gaps**, **partial**, and
 | Maximum level | 41 | Match | None for the cap |
 | Advancement points | Award on start and level-up, lock on panel exit | Match | Derived stat formulas remain approximate |
 | Combat feedback and death | Hurt and death animation, dead input lock, retry flow | Implemented with gaps | Exact original death handler remains open |
-| Journal | Quest list, completed strike-through, detail updates, back | Partial | Quest-chain audit and full scroll flow remain open |
+| Journal | Quest list, completed strike-through, detail updates, back | Implemented with gaps | Live typed quest log, `qst` tile layout with fallback, completed strike-through, wrapped body scrolling, quest-chain save/load test, VIG audit triaged baseline. Gaps: `journal-open` capture parity, search/tracking/timestamps, legacy `field_a = 0` active-entry risk |
 | Combat damage types | Slashing, crushing, piercing | Partial | Manual labels do not map one-to-one to verified code enum rules |
 | Armor protection | Region coverage and material ratings | Partial | Hit-location and wear rules remain unverified |
 | Targeting | Click or target keys, combos need target | Partial | Acquisition order and fallback collision shapes are approximations |
-| Magic elements | Five elements with Seculorum | Partial | Seculorum balance and full spell flow absent |
-| Spell books and spells | Four named books, 11 named spells, partial list | Partial | Full spellbook UI and world effects remain open |
-| Trade, identify, repair | Conversation entries, panel layout, restrictions | Core only | Shop UI and conversation entry absent |
+| Magic elements | Five elements with Seculorum | Implemented with gaps | Zero-sum `Seculorum::adjust`, normalized input bounds, resistance shift on `profile_floats[20..25]` at `0.01`/point clamped `[-1, 1]`, status consumers. Exact retail formulas remain open |
+| Spell books and spells | Four named books, 11 named spells, partial list | Implemented with gaps | 13-school/63-spell catalog, exact keys/costs/requirements, manual-exact elements for listed spells, `spel` tile screen + `SPELLEX.BIN`, magic book sidebar, casting/world effects/status pipeline. Gaps: clean-room effect numbers, teacher flow, Hex-training sense gate, projectile visuals, pixel parity |
+| Trade, identify, repair | Conversation entries, panel layout, restrictions | Implemented with gaps | Shop screen, original `trd` background/portrait, Buy/Sell/Repair/Identify/Give/Take pages, validated transactions. Gaps: quantity/confirm dialogs, `WillBuy`/haggle/reputation, dedicated Give/Take, exact art/icons |
 | Weapon families | Seven families | Partial | Roster lives in original data and is not hard-coded |
 | World names | Rathenna, three realms, places, figures | Supported via data | No independent code-native world roster |
 
@@ -127,7 +127,7 @@ for release checks.
 |---|---|
 | 2% frame parity on all manifest checkpoints | Not met |
 | All manifest original captures present | Not met, 8 pending |
-| Manual quick-start route end to end | Partial, magic and shop flows open |
+| Manual quick-start route end to end | Partial, exact magic/derived formulas, container/journal polish, and automated acceptance open |
 | Script closure for normal play | Met |
 | Deterministic replay and parity guard | Met |
 | Save integrity and untouched original round trip | Met for tested slots |
@@ -148,7 +148,7 @@ issues:
   gate failures.
 - P6-BUG-008, P6-BUG-009, P6-BUG-011, and P6-BUG-012 for visible world,
   character, terrain, object, and snow fidelity gaps.
-- Phase 8 issues for magic, shop UI, journal and VIG work, epilogue and
-  credits, and final acceptance.
+- Phase 8 issues for remaining magic fidelity, epilogue and credits,
+  container/journal polish, and final acceptance.
 - Phase 7 issues for full capture campaign, parity closure, and long-run soak
   evidence.

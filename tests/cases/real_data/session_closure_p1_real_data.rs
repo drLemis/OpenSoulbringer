@@ -138,6 +138,21 @@ fn original_typed_script_sections_roundtrip_after_mutation() {
     session
         .execute_action("QLAdd", &["ql900", "qlt900", "qlb900"])
         .expect("QLAdd");
+    let active = session.quest_log().get("ql900").expect("ql900 active");
+    assert_eq!((active.field_a, active.field_b), (1, 0));
+    assert!(!active.is_completed());
+    session
+        .execute_action("QLAddScroll", &["ql901", "qlt901", "qlb901"])
+        .expect("QLAddScroll");
+    session
+        .execute_action("QLAdd", &["ql902", "qlt902", "qlb902"])
+        .expect("QLAdd delete target");
+    session
+        .execute_action("QLRemove", &["ql900"])
+        .expect("QLRemove");
+    session
+        .execute_action("QLDelete", &["ql902"])
+        .expect("QLDelete");
     session
         .execute_action("HexCompass", &["pSAVE_ROUNDTRIP"])
         .expect("HexCompass");
@@ -160,10 +175,20 @@ fn original_typed_script_sections_roundtrip_after_mutation() {
     let mut reloaded = GameSession::new(audit_config(&root)).expect("reload session");
     reloaded.load_from_path(&out_dir).expect("load mutated");
     assert_eq!(reloaded.script_errors(), &[]);
-    assert_eq!(reloaded.quest_log().len(), 1);
+    assert_eq!(reloaded.quest_log().len(), 2);
+    assert_eq!(reloaded.quest_log().active_count(), 1);
+    assert_eq!(reloaded.quest_log().completed_count(), 1);
+    assert!(reloaded.quest_log().get("ql902").is_none());
     let entry = reloaded.quest_log().get("ql900").expect("quest");
     assert_eq!(entry.title, "qlt900");
     assert_eq!(entry.body, "qlb900");
+    assert!(entry.is_completed());
+    assert_eq!((entry.field_a, entry.field_b), (0, 0));
+    let scroll = reloaded.quest_log().get("ql901").expect("scroll quest");
+    assert_eq!(scroll.title, "qlt901");
+    assert_eq!(scroll.body, "qlb901");
+    assert!(!scroll.is_completed());
+    assert_eq!((scroll.field_a, scroll.field_b), (1, 1));
     assert_eq!(reloaded.macros().len(), baseline_macros + 1);
     assert_eq!(
         reloaded
@@ -201,6 +226,11 @@ fn original_eriv_ferryman_and_save1_still_behave_after_p1_closure() {
             .collect::<Vec<_>>(),
         vec!["ql001", "ql002"]
     );
+    for id in ["ql001", "ql002"] {
+        let entry = session.quest_log().get(id).expect("active eriv quest");
+        assert_eq!((entry.field_a, entry.field_b), (1, 0));
+        assert!(!entry.is_completed());
+    }
 
     let save_dir = root.join("data").join("save").join("save-1");
     let mut loaded = GameSession::new(SessionConfig::new(&root).with_seed(5)).expect("session");

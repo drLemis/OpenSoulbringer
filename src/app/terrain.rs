@@ -560,6 +560,12 @@ pub fn hud_state_from_session_with_sparkle(
         compass_needle: compass_needle_from_session(session),
         sidebar: Some(sidebar),
         combo_editor,
+        statuses: session
+            .active_statuses("P")
+            .into_iter()
+            .map(|status| status.name)
+            .collect(),
+        afflictions: session.active_afflictions("P"),
     }
 }
 

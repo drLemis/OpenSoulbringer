@@ -17,6 +17,8 @@
 //!   HUD, and dialogue mock frames.
 //! - [`screens`]: Phase 6 P6.1 load/save, options, inventory, journal, pause,
 //!   credits, and message popup rendering helpers.
+//! - [`spell_screen`]: original-layout spell screen view structs and renderer
+//!   using the `spel` tile background and optional `SPELLEX.BIN` sheet.
 //!
 //! # Quick example
 //!
@@ -54,6 +56,7 @@ pub mod localize;
 pub mod page;
 pub mod render;
 pub mod screens;
+pub mod spell_screen;
 pub mod ui;
 
 mod error;
@@ -65,8 +68,9 @@ pub use fnt::{
     Font, FontRecord, FontRole, FontSet, load_fnt, parse_fnt,
 };
 pub use layout::{
-    DEFAULT_FALLBACK_CODE, GlyphQuad, TextAlign, TextLayout, TextLine, TextMetrics, TextStyle,
-    draw_layout, draw_text, layout_text, measure_line, measure_text, measure_word,
+    DEFAULT_FALLBACK_CODE, GlyphQuad, ScrolledTextLayout, TextAlign, TextLayout, TextLine,
+    TextMetrics, TextStyle, draw_layout, draw_text, layout_text, layout_text_scrolled,
+    measure_line, measure_text, measure_word,
 };
 pub use localize::{Localizer, localize, resolve_text};
 pub use page::{
@@ -76,8 +80,9 @@ pub use page::{
 };
 pub use render::{
     DIALOGUE_LOG_VISIBLE_ROWS, DialogueRenderOptions, DialogueScreenRects,
-    DialogueTextContrastPlan, DialogueView, HUD_PAGES, HudView, MENU_TILE_CELLS, MENU_TILE_PAGES,
-    TRADE_TILE_PAGES, TextUiAssets, UI_BOX_FILL, UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER,
+    DialogueTextContrastPlan, DialogueView, HUD_PAGES, HudView, JOURNAL_TILE_PAGES,
+    MENU_TILE_CELLS, MENU_TILE_PAGES, SPELL_TILE_PAGES, SPELLEX_PAGE_FILE, TRADE_TILE_PAGES,
+    TextUiAssets, TileBackground, UI_BOX_FILL, UI_PLACEHOLDER_BG, UI_PLACEHOLDER_BORDER,
     UI_TEXT_NORMAL, UI_TEXT_SELECTED, choice_row_label, dialogue_log_lines, dialogue_screen_rects,
     dialogue_text_contrast_plan, draw_dialogue_log_screen, draw_dialogue_screen,
     draw_dialogue_screen_with_options, draw_hud_screen, draw_main_menu_screen, draw_role_text,
@@ -91,23 +96,36 @@ pub use screens::{
     GameOverView, INVENTORY_ACTION_BUTTON_COUNT, INVENTORY_ACTION_LABELS, INVENTORY_DETAIL_RECT,
     INVENTORY_EQUIPPED_RECT, INVENTORY_FOOTER_RECT, INVENTORY_PANEL_RECT, INVENTORY_STATUS_RECT,
     INVENTORY_VISIBLE_ROWS, InventoryActionButtonView, InventoryRowView, InventoryScreenView,
-    JOURNAL_BODY_RECT, JOURNAL_FOOTER_RECT, JOURNAL_PANEL_RECT, JOURNAL_VISIBLE_ENTRIES,
-    JournalEntryRowView, JournalScreenView, MESSAGE_OK_RECT, MESSAGE_PANEL_RECT, MessagePopupView,
-    NAME_ENTRY_PANEL_RECT, OPTIONS_FOOTER_RECT, OPTIONS_VISIBLE_LINES, OVERLAY_CLOSE_RECT,
-    OVERWRITE_NO_RECT, OVERWRITE_PANEL_RECT, OVERWRITE_YES_RECT, OptionsLineView,
-    OptionsScreenView, OverwriteConfirmView, PAUSE_CONFIRM_PANEL_RECT, PAUSE_FOOTER_RECT,
-    PAUSE_PANEL_RECT, PAUSE_QUIT_NO_RECT, PAUSE_QUIT_YES_RECT, PauseConfirmView, PauseMenuItemView,
-    PauseScreenView, SCREEN_BG, SCREEN_DIM, SCREEN_PANEL_FILL, SCREEN_RECT, SCREEN_TEXT_ERROR,
-    SCREEN_TEXT_MUTED, SCREEN_TEXT_VALID, SHOP_ACTION_BUTTON_COUNT, SHOP_GRID_COLUMNS,
-    SHOP_GRID_ROWS, SHOP_HOVER_FILL, SHOP_PORTRAIT_RECT, SHOP_SELECTED_FILL, SHOP_STATUS_RECT,
-    SHOP_VISIBLE_ROWS, SLOT_LIST_FOOTER_RECT, SLOT_ROW_MAX, ShopActionButtonView, ShopRowView,
-    ShopScreenView, SlotListRowView, SlotListScreenView, SlotNameEntryView, SlotStatusKind,
-    character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
+    JOURNAL_BODY_RECT, JOURNAL_FOOTER_RECT, JOURNAL_HOVER_FILL, JOURNAL_PANEL_RECT,
+    JOURNAL_SCROLL_THUMB, JOURNAL_SCROLL_TRACK, JOURNAL_SELECTED_FILL, JOURNAL_VANILLA_BACK_RECT,
+    JOURNAL_VANILLA_BODY_RECT, JOURNAL_VANILLA_CONTENT_RECT, JOURNAL_VANILLA_DETAIL_RECT,
+    JOURNAL_VANILLA_DETAIL_TITLE_RECT, JOURNAL_VANILLA_FOOTER_RECT, JOURNAL_VANILLA_LIST_RECT,
+    JOURNAL_VANILLA_SUBTITLE_RECT, JOURNAL_VANILLA_TITLE_RECT, JOURNAL_VISIBLE_ENTRIES,
+    JournalEntryRowView, JournalLayout, JournalScreenView, MESSAGE_OK_RECT, MESSAGE_PANEL_RECT,
+    MessagePopupView, NAME_ENTRY_PANEL_RECT, OPTIONS_FOOTER_RECT, OPTIONS_VISIBLE_LINES,
+    OVERLAY_CLOSE_RECT, OVERWRITE_NO_RECT, OVERWRITE_PANEL_RECT, OVERWRITE_YES_RECT,
+    OptionsLineView, OptionsScreenView, OverwriteConfirmView, PAUSE_CONFIRM_PANEL_RECT,
+    PAUSE_FOOTER_RECT, PAUSE_PANEL_RECT, PAUSE_QUIT_NO_RECT, PAUSE_QUIT_YES_RECT, PauseConfirmView,
+    PauseMenuItemView, PauseScreenView, SCREEN_BG, SCREEN_DIM, SCREEN_PANEL_FILL, SCREEN_RECT,
+    SCREEN_TEXT_ERROR, SCREEN_TEXT_MUTED, SCREEN_TEXT_VALID, SHOP_ACTION_BUTTON_COUNT,
+    SHOP_GRID_COLUMNS, SHOP_GRID_ROWS, SHOP_HOVER_FILL, SHOP_PORTRAIT_RECT, SHOP_SELECTED_FILL,
+    SHOP_STATUS_RECT, SHOP_VISIBLE_ROWS, SLOT_LIST_FOOTER_RECT, SLOT_ROW_MAX, ShopActionButtonView,
+    ShopRowView, ShopScreenView, SlotListRowView, SlotListScreenView, SlotNameEntryView,
+    SlotStatusKind, character_stat_minus_rect, character_stat_plus_rect, character_stat_row_rect,
     draw_character_screen, draw_credits_screen, draw_game_over_screen, draw_inventory_screen,
     draw_journal_screen, draw_message_popup, draw_options_screen, draw_pause_screen,
     draw_screen_background, draw_shop_screen, draw_slot_list_screen, game_over_item_rect,
-    inventory_action_button_rect, inventory_row_rect, journal_entry_rect, options_line_rect,
+    inventory_action_button_rect, inventory_row_rect, journal_body_scroll_limit,
+    journal_entry_rect, journal_layout_for_assets, journal_vanilla_entry_rect, options_line_rect,
     pause_menu_item_rect, shop_action_button_rect, shop_grid_cell_rect, slot_row_rect,
+};
+pub use spell_screen::{
+    SPELL_BACK_RECT, SPELL_CONTENT_RECT, SPELL_COST_RECT, SPELL_DESCRIPTION_LABEL_RECT,
+    SPELL_DESCRIPTION_RECT, SPELL_DETAIL_NAME_RECT, SPELL_DETAIL_RECT, SPELL_ELEMENT_RECT,
+    SPELL_EXAMINE_RECT, SPELL_FALLBACK_BG, SPELL_FALLBACK_BORDER, SPELL_FALLBACK_PANEL,
+    SPELL_FOOTER_RECT, SPELL_HOVER_FILL, SPELL_LIST_RECT, SPELL_SELECTED_FILL, SPELL_STATUS_RECT,
+    SPELL_SUBTITLE_RECT, SPELL_TARGET_RECT, SPELL_TITLE_RECT, SPELL_VISIBLE_ROWS, SpellRowView,
+    SpellScreenView, draw_spell_screen, resolved_spell_status_line, spell_row_rect,
 };
 pub use ui::{
     DialogueLayout, HudFill, HudLayout, HudTile, MainMenuAction, MainMenuItem, MainMenuLayout,
