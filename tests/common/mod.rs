@@ -506,6 +506,15 @@ impl Fixture {
             "cM_RING_BELL2\t\tMgc2\ncM_TALK_AGREE1\t\tMgc2\n",
         );
     }
+
+    /// Write the synthetic `SPECIAL/MS2Ka1.cc0` neutral standing capture used
+    /// by idle tests. Its pose is upright (vertical neck/head, flat feet).
+    pub fn write_synthetic_standing_capture(&self) {
+        self.write(
+            "mcap/SPECIAL/MS2Ka1.cc0",
+            &synthetic_standing_cc0(4),
+        );
+    }
 }
 
 const SYNTHETIC_SET_TY8: &str = "\
@@ -620,6 +629,52 @@ fn synthetic_cc0(frame_count: u32, variant: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+fn synthetic_standing_cc0(frame_count: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&frame_count.to_le_bytes());
+    let intervals = frame_count.saturating_sub(1);
+    for record in 0..36usize {
+        out.extend_from_slice(&intervals.to_le_bytes());
+        for _ in 0..intervals {
+            out.extend_from_slice(&1u16.to_le_bytes());
+        }
+        for frame in 0..frame_count {
+            let point = if record == 0 {
+                [0.0, 0.0, 0.0]
+            } else {
+                synthetic_standing_point(record - 1, frame)
+            };
+            for value in point {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn synthetic_standing_point(index: usize, frame: u32) -> [f32; 3] {
+    // Capture-local `(forward, up, right)`: upright torso and head, flat feet,
+    // arms hanging at the sides. Adjacent frames vary slightly for clip tests.
+    let side = if index % 2 == 0 { 1.0 } else { -1.0 };
+    let bob = if frame % 2 == 0 { 0.0 } else { 0.5 };
+    match index {
+        0 => [0.0, 280.0 + bob, 0.0],
+        3 => [0.0, 240.0 + bob, 0.0],
+        4 => [0.0, 140.0 + bob, 0.0],
+        5 => [0.0, 225.0 + bob, 28.0],
+        6 => [0.0, 225.0 + bob, -28.0],
+        7 => [0.0, 180.0 + bob, 34.0],
+        8 => [0.0, 180.0 + bob, -34.0],
+        9 => [2.0, 140.0 + bob, 42.0],
+        10 => [2.0, 140.0 + bob, -42.0],
+        12 | 13 => [0.0, 140.0 + bob, side * 20.0],
+        15 | 16 => [0.0, 80.0 + bob, side * 20.0],
+        17 | 18 => [-4.0, 10.0, side * 20.0],
+        19 | 20 => [20.0, 2.0, side * 22.0],
+        other => [0.0, 180.0 + bob, (other % 7) as f32 - 3.0],
+    }
 }
 
 fn synthetic_mpb(frame_count: u32, variant: u32) -> Vec<u8> {

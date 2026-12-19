@@ -604,18 +604,46 @@ fn source_capture_files_and_exact_local_corners_validate() {
     assert!((point[0] - 11.9800).abs() < 0.01);
     assert!((point[1] - 285.3370).abs() < 0.01);
 
-    // Hammer idle applies shoulderwidthoffset 0.26 to the raw startl pose
-    // (P5/P6 expanded to 1.52x their separation), while leaving P0 unchanged.
+    // Hammer idle samples the neutral upright standing capture
+    // SPECIAL/MS2Ka1.cc0 frame 0 (not the forward-leaning startl walk-start
+    // frame) and applies shoulderwidthoffset 0.26 to it (P5/P6 expanded to
+    // 1.52x their separation), while leaving P0 unchanged.
+    let standing = Cc0Capture::parse(
+        &fs::read(mcap.join("SPECIAL").join("MS2Ka1.cc0")).expect("MS2Ka1.cc0"),
+    )
+    .expect("parse MS2Ka1");
     let idle = CharacterAnimationPose::idle(0.0, 1.9635);
     let skeleton = profile.sample_skeleton(&idle);
     let mut raw_points = [[0.0f32; 3]; 35];
     for index in 0..35 {
-        startl.sample_point(0, index, &mut raw_points[index]);
+        standing.sample_point(0, index, &mut raw_points[index]);
     }
     assert!((skeleton.points[0][1] - raw_points[0][1]).abs() < 0.05);
+    assert!((skeleton.points[0][1] - 285.51).abs() < 0.05);
     let raw_span = raw_points[6][2] - raw_points[5][2];
     let span = skeleton.points[6][2] - skeleton.points[5][2];
     assert!((span - raw_span * 1.52).abs() < 0.05, "{span} vs {raw_span}");
+    let lean_deg = |a: [f32; 3], b: [f32; 3]| {
+        (a[0] - b[0]).atan2(a[1] - b[1]).to_degrees()
+    };
+    let torso_lean = lean_deg(skeleton.points[3], skeleton.points[4]);
+    let head_lean = lean_deg(skeleton.points[0], skeleton.points[3]);
+    assert!(
+        torso_lean.abs() < 2.0,
+        "idle torso must be upright, lean {torso_lean}"
+    );
+    assert!(
+        head_lean.abs() < 2.0,
+        "idle head must be upright, lean {head_lean}"
+    );
+    // Regression evidence: the old startl walk-start frame leans the torso
+    // and neck forward far beyond the standing tolerance.
+    let mut startl_points = [[0.0f32; 3]; 35];
+    for index in 0..35 {
+        startl.sample_point(0, index, &mut startl_points[index]);
+    }
+    assert!(lean_deg(startl_points[3], startl_points[4]).abs() > 5.0);
+    assert!(lean_deg(startl_points[0], startl_points[3]).abs() > 8.0);
 
     // Named cutscene captures resolve through vigmcap.dat to SPECIAL files.
     let mut ring = CharacterAnimationPose::idle(0.0, 1.9635);
@@ -720,14 +748,28 @@ fn eriv_profiles_render_at_reference_scale_and_bounds() {
     let height = max_y - min_y;
     let width = max_x - min_x;
     // Reference map-eriv player box: x 255..281, y 232..291 (about 59 px tall).
+    // The upright source standing stance projects about 65 px tall at this
+    // calibrated camera (about 2.5 px taller than the old forward-leaning
+    // walk-start frame), so the reference tolerance covers that stance delta.
     assert!(
-        (height - 59.0).abs() <= 5.0,
+        (height - 59.0).abs() <= 7.0,
         "PCStage1 projected height {height} not near reference 59 px"
     );
     assert!(
         (width - 27.0).abs() <= 5.0,
         "PCStage1 projected width {width} not near reference 27 px"
     );
+    // The idle skeleton itself is upright in capture space (standing pose,
+    // not the forward-leaning walk-start frame).
+    let idle_skeleton = pc.sample_skeleton(&pose);
+    let torso_lean = (idle_skeleton.points[3][0] - idle_skeleton.points[4][0])
+        .atan2(idle_skeleton.points[3][1] - idle_skeleton.points[4][1])
+        .to_degrees();
+    let head_lean = (idle_skeleton.points[0][0] - idle_skeleton.points[3][0])
+        .atan2(idle_skeleton.points[0][1] - idle_skeleton.points[3][1])
+        .to_degrees();
+    assert!(torso_lean.abs() < 2.0, "PCStage1 idle torso lean {torso_lean}");
+    assert!(head_lean.abs() < 2.0, "PCStage1 idle head lean {head_lean}");
     assert!(min_y >= 226.0 && min_y <= 238.0, "top {min_y}");
     assert!(max_y >= 286.0 && max_y <= 300.0, "bottom {max_y}");
     assert!(min_x >= 247.0 && min_x <= 261.0, "left {min_x}");
